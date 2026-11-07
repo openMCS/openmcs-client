@@ -512,6 +512,9 @@ std::vector<std::string> Client::mcdata_interest(const std::vector<std::string> 
       out.push_back(group);
   };
   if (mcdata_desired_affiliation_) add(mcdata_group());
+  // Further groups of the configuration (mcdata.groups), such as an interworking group an IWF owns (TS 29.582 clause
+  // 8.3.3).
+  for (const auto &group : cfg_.at("mcdata").value("groups", std::vector<std::string>{})) add(group);
   for (const auto &group : mcdata_groups_) add(group);
   for (const auto &group : mcdata_extra_groups_) add(group);
   for (const auto &group : added)
