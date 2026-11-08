@@ -1231,6 +1231,13 @@ std::optional<SipResponse> Client::group_document_notify(const SipMessage &messa
             event("group_document_unreadable", {{"group", group}, {"reason", error.what()}});
           }
         }
+        // TS 24.481 clause 7.2.4.2: the text of <protect-floor-control-signalling> (whichever prefix or namespace
+        // declaration), false when absent.
+        std::string value;
+        if (const auto name = response.body.find("protect-floor-control-signalling"); name != std::string::npos)
+          if (const auto open = response.body.find('>', name); open != std::string::npos)
+            value = response.body.substr(open + 1, response.body.find('<', open) - open - 1);
+        document["protect_floor"] = value == "true" || value == "1";
       });
     }
   }
