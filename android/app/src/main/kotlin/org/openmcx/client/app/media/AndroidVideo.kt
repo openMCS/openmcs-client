@@ -143,7 +143,8 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1) // a receiver that lost a picture recovers within a second
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
                 setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
-                setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                // No KEY_PREPEND_HEADER_TO_SYNC_FRAMES: some encoders (the emulator's c2.android.avc.encoder) refuse the
+                // configuration with it; the drain puts the parameter sets before each IDR (H264Rtp.withParameterSets).
             }
             encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             encoder.configure(mediaFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -222,7 +223,7 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) parameterSets = nals
                     else {
                         // Parameter sets in-band before every IDR, as the receivers expect.
-                        val picture = if (H264Rtp.isKeyFrame(nals) && nals.none { H264Rtp.nalType(it) == 7 }) parameterSets + nals else nals
+                        val picture = H264Rtp.withParameterSets(nals, parameterSets)
                         runCatching { output(EncodedPicture(picture, info.presentationTimeUs)) }.onFailure { fail("send", it) }
                     }
                 }
@@ -270,7 +271,8 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
                 setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline)
                 setInteger(MediaFormat.KEY_LEVEL, MediaCodecInfo.CodecProfileLevel.AVCLevel31)
-                setInteger(MediaFormat.KEY_PREPEND_HEADER_TO_SYNC_FRAMES, 1)
+                // No KEY_PREPEND_HEADER_TO_SYNC_FRAMES: some encoders (the emulator's c2.android.avc.encoder) refuse the
+                // configuration with it; the drain puts the parameter sets before each IDR (H264Rtp.withParameterSets).
             }
             try {
                 encoder.configure(mediaFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -327,7 +329,7 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
                     val nals = H264Rtp.splitAnnexB(bytes)
                     if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) parameterSets = nals
                     else {
-                        val picture = if (H264Rtp.isKeyFrame(nals) && nals.none { H264Rtp.nalType(it) == 7 }) parameterSets + nals else nals
+                        val picture = H264Rtp.withParameterSets(nals, parameterSets)
                         runCatching { output(EncodedPicture(picture, info.presentationTimeUs)) }.onFailure { fail("send", it) }
                     }
                 }

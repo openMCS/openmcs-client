@@ -26,6 +26,15 @@ object H264Rtp {
     /** An IDR picture, or parameter sets that start one. */
     fun isKeyFrame(nals: List<ByteArray>) = nals.any { nalType(it) == 5 }
 
+    /**
+     * The picture with the encoder's parameter sets (SPS, PPS) in-band before an IDR that lacks them, so a receiver that
+     * joins or lost a picture can decode from the next IDR. An encoder gives them once, in its codec-config buffer; some
+     * repeat them (KEY_PREPEND_HEADER_TO_SYNC_FRAMES), but not every encoder takes that key: the emulator's software
+     * encoder refuses the whole configuration with it, so they are put in here instead.
+     */
+    fun withParameterSets(nals: List<ByteArray>, parameterSets: List<ByteArray>): List<ByteArray> =
+        if (isKeyFrame(nals) && nals.none { nalType(it) == 7 }) parameterSets + nals else nals
+
     /** Split an Annex B byte stream (as MediaCodec produces) into NAL units without start codes. */
     fun splitAnnexB(stream: ByteArray, offset: Int = 0, length: Int = stream.size - offset): List<ByteArray> {
         val end = offset + length
