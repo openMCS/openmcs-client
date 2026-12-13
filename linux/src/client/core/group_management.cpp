@@ -27,8 +27,8 @@ std::string Client::groups_xcap() const { return gms_xcap_root() + "/org.openmob
 
 //------------------------------------------------------------------------------
 // Helper: one XCAP request to the group management server; the answer is kept in status_["xcap_last"].
-void Client::xcap_request(const std::string &method, const std::string &url, const std::string &content_type,
-                          const std::string &body) {
+HttpResponse Client::xcap_request(const std::string &method, const std::string &url, const std::string &content_type,
+                                  const std::string &body) {
   std::map<std::string, std::string> headers{{"Authorization", bearer()}};
   if (!content_type.empty()) headers["Content-Type"] = content_type;
   const auto response = http_.request(method, url, body, headers);
@@ -40,6 +40,78 @@ void Client::xcap_request(const std::string &method, const std::string &url, con
                           {"etag", response.headers.contains("etag") ? response.headers.at("etag") : ""},
                           {"seq", ++xcap_seq_}};
   event("xcap_request", {{"method", method}, {"status", response.status}});
+  return response;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clause 6.3.16.2 with clause 7.3.4.2: the group document without its members: an HTTP POST at the document
+// addressed by the group ID, with a GMOP document whose <request> has a <get-excluding-memberlist>. A 2xx with a group
+// document (clause 7.2.6) is the group's document, whose settings the client keeps as those of a whole one.
+void Client::fetch_group_without_members(const std::string &group) {
+  const auto response = xcap_request("POST", groups_xcap() + "/global/byGroupID/" + xcap_segment(group),
+                                     "application/vnd.3gpp.GMOP+xml",
+                                     "<?xml version=\"1.0\" encoding=\"UTF-8\"?><document "
+                                     "xmlns=\"urn:3gpp:ns:mcpttGMOP:1.0\"><request><get-excluding-memberlist/></request>"
+                                     "</document>");
+  if (response.status < 200 || response.status > 299) return;
+  const auto type = response.headers.find("content-type");
+  if (type == response.headers.end() || !type->second.starts_with("application/vnd.oma.poc.groups+xml")) {
+    event("group_document_unreadable", {{"group", group}, {"reason", "another media type"}});
+    return;
+  }
+  note_group_document(group, response.body);
+  event("group_document_without_members", {{"group", group}, {"bytes", response.body.size()}});
+}
+
+//------------------------------------------------------------------------------
+// Helper: the URL of a configuration document of this user by the word of "config-fetch": profile, mcvideo-profile,
+// mcdata-profile (TS 24.484 clauses 8.3.1A, 9.3.1A, 10.3.1A), ue-config (clause 8.2.1A), service-config,
+// mcvideo-service-config, mcdata-service-config (clauses 8.4, 9.4, 10.4).
+std::string Client::configuration_document_url(const std::string &document) const {
+  const auto root = cms_xcap_root() + "/";
+  const auto profile = [&](const std::string &service, const std::string &id, unsigned index) {
+    return root + "org.3gpp." + service + ".user-profile/users/" + xcap_segment(id) + "/" + service + "-user-profile-" +
+           std::to_string(index) + ".xml";
+  };
+  if (document == "profile") return root + profile_document_path();
+  if (document == "mcvideo-profile" && mcvideo_enabled())
+    return profile("mcvideo", mcvideo_user(), mcvideo_profile_index_.value_or(configured_profile_index()));
+  if (document == "mcdata-profile" && mcdata_enabled())
+    return profile("mcdata", mcdata_user(), mcdata_profile_index_.value_or(configured_profile_index()));
+  if (document == "ue-config") return root + ue_configuration_document_path();
+  if (document == "service-config") return root + service_configuration_document_path;
+  if (document == "mcvideo-service-config")
+    return root + "org.3gpp.mcvideo.service-config/global/mcvideo-service-config.xml";
+  if (document == "mcdata-service-config")
+    return root + "org.3gpp.mcdata.service-config/global/mcdata-service-config.xml";
+  throw std::runtime_error("config-fetch: unknown document " + document);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clauses 6.3.8.2.2 and 6.3.11.2.2 (with TS 24.481 clauses 6.3.8.2.1 and 6.3.11.2.1): "config-fetch
+// <document> <node selector>" fetches an element or, when the last step is "@<name>", an attribute of a configuration
+// document (RFC 4825 sections 7.3 and 7.6): a GET whose Request-URI is the document's under the CMS XCAP root, "/~~/"
+// and the node selector. The value is kept in the status "configuration_nodes".
+void Client::configuration_fetch_command(const std::string &cmd) {
+  std::istringstream words(cmd);
+  std::string verb, document, selector;
+  words >> verb >> document;
+  std::getline(words >> std::ws, selector);
+  if (selector.empty()) throw std::runtime_error("config-fetch <document> <node selector>");
+  const auto step = selector.rfind('/');
+  const bool attribute = selector.compare(step == std::string::npos ? 0 : step + 1, 1, "@") == 0;
+  const auto response = xcap_request("GET", configuration_document_url(document) + "/~~/" + url_encode(selector));
+  // RFC 4825 sections 8.2.2 and 15.2: application/xcap-el+xml for an element, application/xcap-att+xml for an attribute.
+  const auto type = response.headers.find("content-type");
+  const bool good = response.status == 200 && type != response.headers.end() &&
+                    type->second.starts_with(attribute ? "application/xcap-att+xml" : "application/xcap-el+xml");
+  status_["configuration_nodes"][document + " " + selector] = {
+      {"status", response.status}, {"kind", attribute ? "attribute" : "element"}, {"value", good ? response.body : ""}};
+  event("configuration_node", {{"document", document},
+                               {"selector", selector},
+                               {"kind", attribute ? "attribute" : "element"},
+                               {"status", response.status},
+                               {"valid", good}});
 }
 
 //------------------------------------------------------------------------------
@@ -337,6 +409,7 @@ void Client::group_documents_unsubscribe() {
 // TS 24.481 clause 6.3: the group management client procedures, as test commands:
 // group-create <document> <group ID> <member>... [mcvideo|mcdata]   group-delete <document>
 // group-member add|remove <group ID> <member>
+// group-fetch <group ID>                           (the document without its members, clause 6.3.16.2)
 // group-subscribe <group ID>...                    group-unsubscribe
 // group-resubscribe <group ID>...
 // temporary-create ... [mcvideo|mcdata]           temporary-delete <document>
@@ -385,6 +458,9 @@ void Client::group_management_command(const std::string &cmd) {
                    "<entry xmlns=\"urn:oma:xml:poc:list-service\" uri=\"" + xml_escape(args[2]) + "\"/>");
     else
       xcap_request("DELETE", url);
+  } else if (verb == "group-fetch") { // TS 24.481 clause 6.3.16.2
+    if (args.size() != 1) throw std::runtime_error("group-fetch <group ID>");
+    fetch_group_without_members(args[0]);
   } else if (verb == "group-subscribe") { // TS 24.481 clause 6.3.13.2.1
     if (args.empty()) throw std::runtime_error("group-subscribe <group ID>...");
     group_documents_subscribe(args);
@@ -576,6 +652,13 @@ void Client::configuration_notified() {
       status_["configuration"]["etag"] = etag;
       event("configuration_refreshed", {{"etag", etag}, {"actions", profile_actions_.size()}});
     }
+  } else if (response.status == 404 && selected_profile_index_) {
+    // The profile the user selected was deleted: back to the one of the activation.
+    event("user_profile_unavailable", {{"service", "mcptt"}, {"index", *selected_profile_index_}, {"status", 404}});
+    selected_profile_index_.reset();
+    schedule([this] {
+      if (dialog_.empty()) select_profile_command("profile " + std::to_string(configured_profile_index()));
+    });
   }
   read_service_configurations({"mcptt"});
   status_["configuration"]["notifies"] = config_notifies_;

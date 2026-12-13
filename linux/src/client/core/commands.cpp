@@ -92,6 +92,9 @@ void Client::command(const std::string &command_line) {
 //   gdd-subscribe <group> [fetch] [status] [broadcast] [regroup] [call] [affiliated], gdd-resubscribe <group>,
 //     gdd-unsubscribe <group>: the subscription to group dynamic data (clause 9.2.1.6);
 //   options <SIP URI>: reachability probe (RFC 3261 section 11);
+//   profile <index>, mcvideo-profile <index>: the user selects another user profile (select_profile_command);
+//   config-fetch <document> <node selector>: an element or attribute of a configuration document (TS 24.484 clauses
+//     6.3.8.2.2, 6.3.11.2.2);
 //   log-off, log-on: log off every MC service (clause 7.2.1A step 4 and NOTE 3) and de-register, then back;
 //   quit; the other words go to the private call service, ad hoc, functional alias, MCData, MCVideo, SEAL, location,
 //   profile and group management commands.
@@ -313,10 +316,14 @@ void Client::run_command(const std::string &cmd) {
     mbms_command(cmd);
   } else if (cmd.starts_with("monitor ")) {
     monitor_command(cmd);
+  } else if (cmd.starts_with("profile ") || cmd.starts_with("mcvideo-profile ")) {
+    select_profile_command(cmd);
+  } else if (cmd.starts_with("config-fetch ")) {
+    configuration_fetch_command(cmd);
   } else if (cmd.starts_with("profile-revoke ") || cmd.starts_with("mcvideo-profile-set ")) {
     profile_command(cmd);
   } else if (cmd.starts_with("group-create ") || cmd.starts_with("group-delete ") || cmd.starts_with("group-member ") ||
-             cmd.starts_with("group-subscribe ") || cmd.starts_with("group-resubscribe ") ||
+             cmd.starts_with("group-fetch ") || cmd.starts_with("group-subscribe ") || cmd.starts_with("group-resubscribe ") ||
              cmd == "group-unsubscribe" || cmd.starts_with("temporary-create ") ||
              cmd.starts_with("temporary-delete ")) {
     group_management_command(cmd);

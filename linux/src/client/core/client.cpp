@@ -548,7 +548,7 @@ Client::Client(Json cfg, bool disable_tls)
 // TS 24.484 clause 9.3.1A: the MCVideo client reads its MCVideo user profile, of the
 // profile index in use.
 void Client::read_mcvideo_profile() {
-  const auto index = profile_index_;
+  const auto index = mcvideo_profile_index_.value_or(configured_profile_index());
   const auto path = "/org.3gpp.mcvideo.user-profile/users/" + xcap_segment(mcvideo_user()) +
                     "/mcvideo-user-profile-" + std::to_string(index) + ".xml";
   auto response = http_.request("GET", cms_xcap_root() + path, {},
@@ -602,7 +602,7 @@ void Client::read_mcvideo_profile() {
 // TS 24.484 clause 10.3.1A: the MCData client reads its MCData user profile, of the profile index in use; its
 // ruleset holds the MCData rights (clause 10.3.2.1 item 11 b) that TS 24.282 has the client check.
 void Client::read_mcdata_profile() {
-  const auto index = profile_index_;
+  const auto index = mcdata_profile_index_.value_or(configured_profile_index());
   const auto path = "/org.3gpp.mcdata.user-profile/users/" + xcap_segment(mcdata_user()) +
                     "/mcdata-user-profile-" + std::to_string(index) + ".xml";
   auto response = http_.request("GET", cms_xcap_root() + path, {},
@@ -701,11 +701,12 @@ void Client::sign_in_documents() {
     // documents decide; only the CSKs do, and they wait for those documents (provision_for_protection).
     provision_identity_keys();
     if (documents_on_notify())
-      profile_index_ = configured_profile_index();
+      profile_index_ = selected_profile_index_.value_or(configured_profile_index());
     else
-      load_user_documents();
-    if (mcvideo_enabled()) read_mcvideo_profile();
-    if (mcdata_enabled()) read_mcdata_profile();
+      read_selected_profile(selected_profile_index_, "mcptt", [this] { load_user_documents(); });
+    if (mcvideo_enabled())
+      read_selected_profile(mcvideo_profile_index_, "mcvideo", [this] { read_mcvideo_profile(); });
+    if (mcdata_enabled()) read_selected_profile(mcdata_profile_index_, "mcdata", [this] { read_mcdata_profile(); });
     std::vector<std::string> services;
     // With mcptt.documents_on_notify the MCPTT document comes with the configuration subscription, unless there is none.
     if (!documents_on_notify() || !cfg_.at("mcptt").value("subscribe_configuration", true)) services.push_back("mcptt");
@@ -896,7 +897,7 @@ void Client::load_user_documents() {
     event("document_retrieved", {{"resource", resource}, {"bytes", response.body.size()}});
     return response;
   };
-  profile_index_ = configured_profile_index();
+  profile_index_ = selected_profile_index_.value_or(configured_profile_index());
   const auto profile = retrieve(cms_xcap_root(), "/" + profile_document_path());
   profile_actions_ = parse_profile_actions(profile.body);
   take_profile_groups(profile.body);
@@ -910,6 +911,93 @@ void Client::load_user_documents() {
     note_group_document(group(), retrieve(gms_xcap_root(), "/org.openmobilealliance.groups/global/byGroupID/" +
                                                               xcap_segment(group()))
                                      .body);
+}
+
+//------------------------------------------------------------------------------
+// At a sign-in: the profile the user selected may be gone since; the one of the activation is read then.
+void Client::read_selected_profile(std::optional<unsigned> &selected, const char *service,
+                                   const std::function<void()> &read) {
+  if (!selected) return read();
+  try {
+    read();
+  } catch (const std::exception &error) {
+    event("user_profile_unavailable", {{"service", service}, {"index", *selected}, {"reason", error.what()}});
+    selected.reset();
+    read();
+  }
+}
+
+//------------------------------------------------------------------------------
+// TS 23.280 clause 10.1.1.1 ("The active MC service user profile can be changed by the MC service user to a different
+// MC service user profile during MC service"): "profile <index>" and "mcvideo-profile <index>" read the user's MCPTT or
+// MCVideo user profile document of that index (TS 24.484 clauses 6.3.3.2.2, 8.3.1A and 9.3.1A), whose rights the client
+// then applies, and tell the server with the PUBLISH for the service settings only (TS 24.379 and TS 24.281 clause
+// 7.2.3). A profile that cannot be read changes nothing. (MCData: "mcdata-profile", mcdata/settings_affiliation.cpp.)
+void Client::select_profile_command(const std::string &cmd) {
+  std::istringstream words(cmd);
+  std::string verb, value, more;
+  words >> verb >> value >> more;
+  const bool video = verb == "mcvideo-profile";
+  if (value.empty() || value.size() > 3 || value.find_first_not_of("0123456789") != std::string::npos ||
+      std::stoul(value) > 255 || !more.empty())
+    throw std::runtime_error(verb + " <user profile index>");
+  if (token_.empty()) throw std::runtime_error("a user profile is selected once signed in");
+  const auto index = static_cast<unsigned>(std::stoul(value));
+  if (video) {
+    if (!mcvideo_enabled()) throw std::runtime_error("MCVideo is not configured");
+    const auto previous = mcvideo_profile_index_;
+    mcvideo_profile_index_ = index;
+    try {
+      read_mcvideo_profile();
+    } catch (...) {
+      mcvideo_profile_index_ = previous;
+      throw;
+    }
+    event("mcvideo_profile_selected", {{"index", index}});
+    if (mcvideo_authorized_) settings_publish(mcvideo_service, false);
+    return;
+  }
+  if (!dialog_.empty()) throw std::runtime_error("a user profile is selected in the idle state");
+  const auto previous = profile_index_;
+  profile_index_ = index;
+  try {
+    const auto response =
+        http_.request("GET", cms_xcap_root() + "/" + profile_document_path(), {}, {{"Authorization", bearer()}});
+    if (response.status != 200) throw std::runtime_error("MCPTT user profile: " + std::to_string(response.status));
+    if (parse_profile_index(response.body) != index) throw std::runtime_error("MCPTT user profile of another index");
+    profile_actions_ = parse_profile_actions(response.body);
+    take_profile_groups(response.body);
+    status_["configuration"]["etag"] = response.headers.contains("etag") ? response.headers.at("etag") : std::string{};
+    profile_loaded_ = true;
+    event("document_retrieved", {{"resource", "/" + profile_document_path()}, {"bytes", response.body.size()}});
+  } catch (...) {
+    profile_index_ = previous;
+    throw;
+  }
+  selected_profile_index_ = index;
+  status_["configuration"]["profile_index"] = index;
+  event("mcptt_profile_selected", {{"index", index}, {"actions", profile_actions_.size()}});
+  if (authorized_) settings_publish(mcptt_service, false);
+  follow_selected_profile();
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2: the configuration subscription names the user profile document in use: it ends (RFC 6665
+// section 4.1.2.3) and a new one follows the document of the selected profile.
+void Client::follow_selected_profile() {
+  if (config_subscription_.empty() || awaiting_mcptt_configuration_) return;
+  try {
+    sip_.request_in_dialog(config_subscription_, "SUBSCRIBE", {}, {},
+                           {{"Event", "xcap-diff"}, {"Accept", "application/xcap-diff+xml"}, {"Expires", "0"},
+                            {"P-Preferred-Service", mcptt_icsi}},
+                           [](const SipResponse &) {});
+    ending_subscriptions_.insert(config_subscription_);
+  } catch (const std::exception &error) {
+    event("configuration_subscription_ended", {{"reason", error.what()}});
+  }
+  config_subscription_.clear();
+  config_expires_at_ = 0;
+  subscribe_configuration();
 }
 
 //------------------------------------------------------------------------------
