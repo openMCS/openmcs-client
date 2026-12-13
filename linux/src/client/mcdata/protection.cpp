@@ -367,8 +367,8 @@ std::pair<keying::KeyMessage, std::string> Client::mcdata_pck_for(const std::str
 //   2)  <mcdata-allow-transmit-data-in-this-group> not granted to the user: "not allowed to send group MCData
 //       communications on this group identity";
 //   9.2.2.2.1 3)a) (and 9.2.3.2.3 8)a), 9.2.4.2.3 8)a)): <AllowedSDS> "false" refuses the SDS; that leaf is of the
-//       group configuration MO (TS 24.483), whose group document element is <mcdata-allow-short-data-service>; 11.1
-//       10) refuses an SDS session when that element is absent or "false";
+//       group configuration MO (TS 24.483), whose group document element is <mcdata-allow-short-data-service>, "true"
+//       when absent (TS 24.481 clause 7.2.8); 11.1 10) refuses an SDS session when it is absent or "false";
 //   5)  a payload larger than <mcdata-on-network-max-data-size-for-SDS>;
 //   9.2.3.2.3 (pre-check) and 9.2.4.2.3 8)a1): <preconfigured-group-use-only> "true": no standalone SDS over the
 //       media plane and no SDS session on the group.
@@ -384,7 +384,7 @@ void Client::mcdata_group_sds_allowed(const std::string &group, std::size_t size
     // its <mcdata-mcdata-id>
     if (!group_document_allows(response.body, "mcdata-allow-transmit-data-in-this-group", {mcdata_user(), user()}))
       reason = "mcdata-allow-transmit-data-in-this-group";
-    else if (!sds.allow_sds)
+    else if (!(session ? sds.allow_sds_session : sds.allow_sds))
       reason = "mcdata-allow-short-data-service";
     else if (sds.max_sds_bytes && size > *sds.max_sds_bytes)
       reason = "mcdata-on-network-max-data-size-for-SDS";
