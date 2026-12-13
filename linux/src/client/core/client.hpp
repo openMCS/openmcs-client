@@ -822,6 +822,10 @@ class Client {
   UeConfiguration ue_settings_;
   bool take_ue_configuration(const std::string &document);
   Json ue_configuration_settings() const;
+  // TS 24.484 clauses 9.2.2.7 and 10.2.2.7: those of the MCVideo and MCData documents read, by service.
+  std::map<std::string, ServiceUeConfiguration> service_ue_settings_;
+  bool note_priority_video_call(const std::string &from, const std::string &to);
+  bool take_service_ue_configuration(const std::string &service, const std::string &document);
   void limit_talkers();
   bool yield_to_priority_group(const SipMessage &message, const McpttInfo &info);
   void private_duration_tick(std::uint64_t now);
@@ -1354,8 +1358,9 @@ class Client {
   void configuration_notified();
 
   // TS 24.484 clause 8.2.1A: the MCPTT UE configuration document of this UE, and its retrieval.
-  std::string ue_configuration_document_path() const;
-  void read_ue_configuration();
+  std::string ue_configuration_document_path(const std::string &service = "mcptt") const;
+  void read_ue_configuration(const std::string &service = "mcptt");
+  std::vector<std::string> ue_configuration_services() const;
 
   // TS 24.484 clause 8.4.1: the MCPTT service configuration document.
   static constexpr const char *service_configuration_document_path =

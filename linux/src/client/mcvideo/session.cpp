@@ -517,7 +517,9 @@ SipResponse Client::mcvideo_invite(const SipMessage &message) {
     // maximum number of private calls reached". The user is not authorised to restrict the reason (no SIP 480).
     std::string session_type;
     try {
-      session_type = message_info(message, mcvideo_service).session_type;
+      const auto offered = message_info(message, mcvideo_service);
+      session_type = offered.session_type;
+      note_priority_video_call(mcvideo_call_->group, offered.calling_group);
     } catch (const std::exception &) {
     }
     response.headers = {{"Warning", one_to_one_video(session_type)

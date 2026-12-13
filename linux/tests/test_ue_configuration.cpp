@@ -68,6 +68,31 @@ void document_read() {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.484 clauses 9.2.1A, 9.2.2.7 and 10.2.1A: the MCVideo document of this UE is read and kept apart; one of another
+// service changes nothing; a busy client reports a call on a group of a higher priority.
+void service_documents() {
+  auto c = in_call("prearranged");
+  const auto entry = [](const std::string &group, const std::string &priority) {
+    return "<MCVIDEO-Group-Priority><MCVIDEO-Group-ID>" + group + "</MCVIDEO-Group-ID><group-priority-hierarchy>" +
+           priority + "</group-priority-hierarchy></MCVIDEO-Group-Priority>";
+  };
+  const std::string video =
+      "<mcvideo-UE-configuration xmlns=\"urn:3gpp:mcvideo:mcvideoUEConfig:1.0\" domain=\"mcx.test\"><common>"
+      "<MCVIDEO-Private-Call><Max-Simul-Call-Nc10>2</Max-Simul-Call-Nc10></MCVIDEO-Private-Call><MCVIDEO-Group-Call>"
+      "<Max-Simul-Call-Nc4>3</Max-Simul-Call-Nc4><Max-Simul-Trans-Nc5>4</Max-Simul-Trans-Nc5>"
+      "<Prioritized-MCVIDEO-Group>" + entry(operations, "2") + entry(fire, "6") +
+      "</Prioritized-MCVIDEO-Group></MCVIDEO-Group-Call></common><on-network><IPv6Preferred>false</IPv6Preferred>"
+      "<Relay-Service>false</Relay-Service></on-network></mcvideo-UE-configuration>";
+  check(c->take_service_ue_configuration("mcvideo", video) &&
+            c->service_ue_settings_.at("mcvideo").limits.at("Max-Simul-Trans-Nc5") == 4,
+        "the MCVideo document is taken");
+  check(!c->take_service_ue_configuration("mcdata", video) && !c->service_ue_settings_.contains("mcdata"),
+        "the document of another service is not");
+  check(!c->note_priority_video_call(fire, operations), "a lower priority is not reported");
+  check(c->note_priority_video_call(operations, fire), "a higher one is");
+}
+
+//------------------------------------------------------------------------------
 // <Max-Simul-Trans-N5>: the talkers received at once; the ones received already go on, a place that becomes free is
 // taken, and in a dual floor the overriding talker is the one heard.
 void transmissions_limited() {
@@ -171,6 +196,7 @@ void transmission_timers() {
 
 int main() {
   document_read();
+  service_documents();
   transmissions_limited();
   group_priority();
   private_duration();

@@ -14,6 +14,11 @@
 //     the user, or with mcptt.group_priority_switch taken in its place. No 3GPP procedure says which: the default
 //     leaves the current call alone.
 //   - <IPv6Preferred>: concerns a UE that has both IPv4 and IPv6; this client has IPv4 only and uses it (item 2) b)).
+// The MCVideo document (clause 9.2, status "mcvideo_ue_configuration"): this client has one MCVideo call at a time and
+// receives one transmission of it, within every <Max-Simul-Call-Nc10>, <Max-Simul-Call-Nc4> and <Max-Simul-Trans-Nc5>;
+// a call on a group of a higher priority than the current call's is reported, and the current one stays. The MCData
+// document (clause 10.2, status "mcdata_ue_configuration") is read and shown: the client does not count its
+// simultaneous transactions, and it presents messages in the order they arrive.
 //
 // Specifications: TS 24.484 V19.6.0 (Rel-19).
 
@@ -33,6 +38,21 @@ bool Client::take_ue_configuration(const std::string &document) {
   }
   limit_talkers();
   talkers_status();
+  return true;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clauses 9.2.2.7 and 10.2.2.7: keep the settings of the MCVideo or MCData UE configuration document; one
+// that cannot be read, or that is another service's, changes nothing.
+bool Client::take_service_ue_configuration(const std::string &service, const std::string &document) {
+  try {
+    auto settings = parse_service_ue_configuration(document);
+    if (settings.service != service) throw std::runtime_error("the document of another MC service");
+    service_ue_settings_[service] = std::move(settings);
+  } catch (const std::exception &error) {
+    event("ue_configuration_invalid", {{"service", service}, {"reason", error.what()}});
+    return false;
+  }
   return true;
 }
 
@@ -108,6 +128,24 @@ bool Client::yield_to_priority_group(const SipMessage &message, const McpttInfo 
   const auto left = dialog_;
   sip_.bye(left);
   call_state(left, SipCallState::disconnected, 200);
+  return true;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 9.2.2.7 <group-priority-hierarchy>: an MCVideo group call this client is too busy to take: told to
+// the user when its group has a higher priority than the current call's (true).
+bool Client::note_priority_video_call(const std::string &from, const std::string &to) {
+  const auto settings = service_ue_settings_.find("mcvideo");
+  if (settings == service_ue_settings_.end()) return false;
+  const auto list = settings->second.priorities.find("Prioritized-MCVIDEO-Group");
+  if (list == settings->second.priorities.end()) return false;
+  const auto current = list->second.find(from), offered = list->second.find(to);
+  if (current == list->second.end() || offered == list->second.end()) return false;
+  if (offered->second <= current->second) return false;
+  event("mcvideo_higher_priority_group_call", {{"group", to},
+                                               {"priority", offered->second},
+                                               {"current_group", from},
+                                               {"current_priority", current->second}});
   return true;
 }
 
