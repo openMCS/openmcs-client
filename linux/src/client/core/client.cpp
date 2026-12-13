@@ -820,7 +820,8 @@ std::string Client::service_state() const { return authorized_ ? "full" : regist
 // TS 24.379, TS 24.281 and TS 24.282 clause 6.2.8.1.15: the client reads the service configuration document of each
 // of its services (TS 24.484 clauses 8.4.2.8, 9.4.2.8, 10.4.2.8) for the Resource-Priority values of its requests;
 // all of them when none is named.
-// A document that cannot be read leaves the service without them: its emergency and imminent peril requests fail.
+// A document without resource priorities, or one that cannot be read, gives none: the requests then go without the
+// header field.
 void Client::read_service_configurations(std::vector<std::string> services) {
   if (services.empty()) {
     services.push_back("mcptt");
