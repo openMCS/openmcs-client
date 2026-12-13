@@ -210,7 +210,7 @@ sequenceDiagram
   C->>CMS: GET MCPTT user profile document (load_user_documents)
   C->>G: GET group document of mcptt.group_id
   C->>CMS: GET MCVideo / MCData user profiles (if configured)
-  C->>CMS: GET service-config.xml per service (read_service_configurations)
+  C->>CMS: GET service configuration document per service (read_service_configurations)
   opt security.protect_media or protect_floor
     C->>K: provision_keys(): KMS key material, CSKs
   end

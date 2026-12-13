@@ -829,7 +829,8 @@ void Client::read_service_configurations(std::vector<std::string> services) {
     if (mcdata_enabled()) services.push_back("mcdata");
   }
   for (const auto &service : services) {
-    const auto path = "/org.3gpp." + service + ".service-config/global/service-config.xml";
+    const auto path = "/org.3gpp." + service + ".service-config/global/" +
+                      (service == "mcptt" ? "" : service + "-") + "service-config.xml";
     try {
       auto response = http_.request("GET", cms_xcap_root() + path, {},
                                     {{"Authorization", bearer()}});
