@@ -1107,13 +1107,16 @@ void Client::mcvideo_send_packet(const transmission::Packet &packet) {
 }
 
 //------------------------------------------------------------------------------
-// TS 24.581 clauses 11.1.1 and 11.2.1: T100 to T104 and C100 to C104. The values are provisioned (TS 24.484 clause
-// 9.4.2.7); mcvideo.transmission_timers gives them in ms ("t100" to "t104") and the counter limits ("c100" to "c104").
+// TS 24.581 clauses 11.1.1 and 11.2.1: T100 to T104 and C100 to C104. T100 to T104 are those of the MCVideo service
+// configuration document (TS 24.484 clause 9.4.2.7); mcvideo.transmission_timers overrides them, in ms ("t100" to
+// "t104"), and gives the counter limits ("c100" to "c104").
 transmission::ParticipantTimerOptions Client::mcvideo_timer_options() const {
   transmission::ParticipantTimerOptions options;
-  const auto &mv = cfg_.at("mcvideo");
-  if (!mv.contains("transmission_timers")) return options;
-  const auto &t = mv.at("transmission_timers");
+  Json t = Json::object();
+  if (const auto read = service_calls_.find("mcvideo"); read != service_calls_.end())
+    for (const auto &[name, value] : read->second.transmission_timers)
+      if (value && name.size() == 4) t[name] = value; // "t100" to "t104"; the others are the server's
+  if (const auto &mv = cfg_.at("mcvideo"); mv.contains("transmission_timers")) t.update(mv.at("transmission_timers"));
   options.t100_request_ms = t.value("t100", options.t100_request_ms);
   options.t101_end_request_ms = t.value("t101", options.t101_end_request_ms);
   options.t102_queue_position_ms = t.value("t102", options.t102_queue_position_ms);

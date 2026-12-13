@@ -87,6 +87,7 @@ void Client::tick() {
     event("access_token_expired", {{"expires_at", expires_}});
   }
   if (remote_ && !no_floor()) floor_participant_tick(now);
+  private_duration_tick(now);
   speech_capture_tick(now);
   if (!held_rtp_.empty()) release_held_rtp(now);
   nat_keepalive_tick(now);
@@ -838,6 +839,7 @@ void Client::read_service_configurations(std::vector<std::string> services) {
       service_priorities_[service] = parse_service_resource_priorities(response.body);
       service_protection_[service] = parse_service_protection(response.body);
       service_adhoc_[service] = parse_service_adhoc(response.body);
+      if (service != "mcdata") service_calls_[service] = parse_service_call_settings(response.body);
       if (service == "mcdata") mcdata_tx_limits_ = parse_mcdata_tx_limits(response.body);
       event("document_retrieved", {{"resource", path}, {"bytes", response.body.size()}});
     } catch (const std::exception &error) {

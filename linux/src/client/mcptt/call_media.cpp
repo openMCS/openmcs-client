@@ -805,6 +805,7 @@ void Client::floor_taken_talkers(const FloorPacket &packet, const std::string &p
     floor_overridden_ = true;
     floor_event("floor_overridden", {{"by", status_.value("floor_owner", std::string{})}});
   }
+  limit_talkers();
   talkers_status();
   if (multi || dual) {
     Json names = Json::array();
@@ -830,6 +831,7 @@ void Client::floor_release_multi_talker(const FloorPacket &packet) {
   if (talkers_.empty()) receive_ssrc_ = 0;
   const Json released{{"user", user_id}, {"ssrc", ssrc}, {"own", user_id == user()}};
   status_["last_multi_talker_release"] = released;
+  limit_talkers();
   talkers_status();
   floor_event("floor_release_multi_talker", released);
 }
@@ -875,7 +877,7 @@ void Client::talkers_status() {
   Json names = Json::array(), details = Json::array();
   for (const auto &talker : talkers_) {
     names.push_back(talker.user);
-    Json detail{{"user", talker.user}, {"ssrc", talker.ssrc}, {"packets", talker.packets}};
+    Json detail{{"user", talker.user}, {"ssrc", talker.ssrc}, {"packets", talker.packets}, {"received", talker.received}};
     if (!talker.functional_alias.empty()) detail["functional_alias"] = talker.functional_alias;
     if (!talker.location.is_null()) detail["location"] = talker.location;
     details.push_back(detail);
@@ -988,6 +990,7 @@ void Client::audio_packet(const Datagram &datagram, bool multicast) {
   if (talkers_.size() > 1)
     for (auto &candidate : talkers_)
       if (candidate.ssrc && candidate.ssrc == ssrc && candidate.ssrc != audio_ssrc_) talker = &candidate;
+  if (talker && !talker->received) return; // above the UE configuration's <Max-Simul-Trans-N5>
   if (!talker && (!receive_ssrc_ || ssrc != receive_ssrc_)) return;
   if (duplicate_rtp(datagram.bytes, multicast) || hold_rtp(datagram, multicast)) return;
   const auto sender = talker      ? talker->user

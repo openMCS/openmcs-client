@@ -495,6 +495,7 @@ class Client {
     std::string user, functional_alias;
     std::uint32_t ssrc = 0;
     Json location;
+    bool received = true; // within the <Max-Simul-Trans-N5> of the UE configuration (limit_talkers)
     std::uint64_t packets = 0;
     std::unique_ptr<AmrWbCodec> codec;
     std::deque<std::vector<std::int16_t>> frames;
@@ -811,6 +812,16 @@ class Client {
   std::map<std::string, ServiceProtection> service_protection_;
   // TS 24.484 clause 9.4.2.1 item c: the ad hoc group call support of each service configuration read.
   std::map<std::string, ServiceAdhoc> service_adhoc_;
+  // TS 24.484 clauses 8.4.2.7 and 9.4.2.7: the call values of each service configuration read (core/ue_configuration.cpp).
+  std::map<std::string, ServiceCallSettings> service_calls_;
+  std::uint64_t private_call_since_ = 0; // a private call without floor control is active since (private_duration_tick)
+  // TS 24.484 clause 8.2.2.7: the settings of the MCPTT UE configuration document (core/ue_configuration.cpp).
+  UeConfiguration ue_settings_;
+  bool take_ue_configuration(const std::string &document);
+  Json ue_configuration_settings() const;
+  void limit_talkers();
+  bool yield_to_priority_group(const SipMessage &message, const McpttInfo &info);
+  void private_duration_tick(std::uint64_t now);
   // TS 24.484 clause 10.4.2.1 item 2: the <tx-and-rx-control> limits of the MCData service configuration (TS 24.282
   // clause 9.2.1.1 2): the plane of a standalone SDS by <max-payload-size-sds-cplane-bytes>).
   McDataTxRxLimits mcdata_tx_limits_;

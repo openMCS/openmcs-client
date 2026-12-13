@@ -529,7 +529,7 @@ std::string Client::ue_configuration_document_path() const {
 //------------------------------------------------------------------------------
 // TS 24.484 clauses 6.3.3.2.2 and 8.2.1A: retrieve the MCPTT UE configuration document (test view TS 37.579-1 table
 // 5.3.2.6.1-1 step 5). A CMS that has none for this UE (404) or that cannot be reached leaves the client as it is:
-// the preconfigured values stay in use.
+// the preconfigured values, or those of the document read last, stay in use.
 void Client::read_ue_configuration() {
   const auto path = "/" + ue_configuration_document_path();
   Json state{{"document", ue_configuration_document_path()}};
@@ -540,8 +540,7 @@ void Client::read_ue_configuration() {
     if (response.status == 200) {
       state["etag"] = response.headers.contains("etag") ? response.headers.at("etag") : std::string{};
       state["bytes"] = response.body.size();
-      // TS 24.484 clause 8.2.2.1: the document's root element is <mcptt-UE-configuration>.
-      state["valid"] = response.body.find("mcptt-UE-configuration") != std::string::npos;
+      state["valid"] = take_ue_configuration(response.body);
       event("document_retrieved", {{"resource", path}, {"bytes", response.body.size()}});
     } else {
       event("ue_configuration_unavailable", {{"status", response.status}});
@@ -550,6 +549,7 @@ void Client::read_ue_configuration() {
     state["status"] = 0;
     event("ue_configuration_unavailable", {{"reason", error.what()}});
   }
+  state["settings"] = ue_configuration_settings();
   status_["ue_configuration"] = state;
 }
 
