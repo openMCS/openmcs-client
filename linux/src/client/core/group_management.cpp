@@ -55,10 +55,10 @@ static std::string mcvideo_supported_services() {
 
 //------------------------------------------------------------------------------
 // Helper: TS 24.481 clause 7.2.2: the <supported-services> of an MCData group document: a <service> with the
-// "enabler" attribute the MCData ICSI (TS 24.282).
+// "enabler" attribute the ICSI of the short data service (TS 24.282), one of the three values that clause allows.
 static std::string mcdata_supported_services() {
   return std::string("<oxe:supported-services xmlns:oxe=\"urn:oma:xml:xdm:extensions\"><oxe:service enabler=\"") +
-         mcdata::icsi + "\"/></oxe:supported-services>";
+         mcdata::icsi + ".sds\"/></oxe:supported-services>";
 }
 
 //------------------------------------------------------------------------------
