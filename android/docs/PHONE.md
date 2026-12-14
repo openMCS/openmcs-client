@@ -9,7 +9,7 @@ redroid containers. So you can call and message between your phone and the Andro
   "client isolation" or "AP isolation" on the access point block this. The MCPTT server can't work through NAT (see
   below), so a phone on mobile data or behind another router won't work.
 - Android 11 (API 30) or later, with an AMR-WB encoder. Stock Android has `c2.android.amrwb.encoder`.
-- Incoming TCP 5061, 8443 and 8444, and UDP 4000–4199 and 5000–5199, allowed by the host's firewall, if it has one
+- Incoming TCP 5061, 8443, 8444 and 8081, and UDP 4000–4199 and 5000–5199, allowed by the host's firewall, if it has one
   (for example `sudo ufw allow from <phone-ip>`).
 - Everything the redroid lab needs: `binder_linux`, and the `mcx-nettools:1` image (see the [README](../README.md)).
 
@@ -49,8 +49,8 @@ provisioning, the endpoints in use and the client's event log.
 
 | Where | Change | Why |
 |---|---|---|
-| Docker | Publishes `sip-core` 5061, `idms` 8443, `http-proxy` as host port 8444, and the MCPTT server's UDP 4000–4199 (RTP) and 5000–5199 (floor control) | The phone isn't on the Docker network |
-| Phone provisioning | `"endpoints": {"sip-core:5061": "<host>:5061", "idms:8443": "<host>:8443", "http-proxy:8443": "<host>:8444"}` | The phone can't resolve the lab names. The client connects to the mapped address but still presents and verifies the names over TLS, so the lab certificates stay valid and the phone needs no DNS changes |
+| Docker | Publishes `sip-core` 5061, `idms` 8443, `http-proxy` as host port 8444, `crl` as host port 8081, and the MCPTT server's UDP 4000–4199 (RTP) and 5000–5199 (floor control) | The phone isn't on the Docker network |
+| Phone provisioning | `"endpoints": {"sip-core:5061": "<host>:5061", "idms:8443": "<host>:8443", "http-proxy:8443": "<host>:8444", "crl:8080": "<host>:8081"}` | The phone can't resolve the lab names. The client connects to the mapped address but still presents and verifies the names over TLS, so the lab certificates stay valid and the phone needs no DNS changes |
 | `mcptt-server.json` | `media.advertise` = the host's LAN address | The server puts this address in its SDP, and the phone sends RTP and floor control to it |
 | `mcptt-server.json` | `peers[<phone's MCPTT ID>]` = the phone's address | The server accepts an SDP address only if it equals the address it has for the user |
 | Redroid clients | NAT in each container's namespace (`lab/nettools`, iptables-nft in chains of its own). Traffic to `<host>:4000–4199,5000–5199` is DNATed to the MCPTT server, and traffic from the server's media ports is SNATed to appear from `<host>` | From inside the lab network, the published ports go through Docker's userland proxy, which replaces the source address, and the server drops media whose source isn't the SDP address. Both directions are needed: with only the DNAT, a server packet that arrives first leaves a conntrack entry that clashes with the client's reply, and netfilter changes the client's source port |

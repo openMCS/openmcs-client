@@ -9,6 +9,8 @@
 
 #include "client.hpp"
 
+#include "mcx/crl.hpp"
+
 //------------------------------------------------------------------------------
 // Helper: parse the arguments, activate from MCX Admin once when asked, run a control command, print an authorization
 // request or else run the client.
@@ -22,6 +24,7 @@ int main(int argc, char **argv) {
         mcx::event("activated", {{"config", args.config}});
     }
     auto cfg = mcx::load_config(args.config, args.disable_tls);
+    mcx::set_crl_address_map(mcx::address_map(cfg));
     if (mcx::dispatch_control(args, cfg)) return 0;
     // A sign-in in the user's browser (the dispatcher): the authorization request for the browser, whose code the
     // client then exchanges (oauth.authorization).

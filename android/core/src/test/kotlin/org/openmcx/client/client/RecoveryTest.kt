@@ -187,4 +187,44 @@ class RecoveryTest {
         assertNull(client.status.value.signedOut)
         client.stop()
     }
+
+    /**
+     * TS 33.180 §5.11.2, last paragraph: when the access token expires because IdMS cannot refresh it, the services' keys
+     * and the access token are deleted. The refresh token stays (IdMS did not refuse it), and the client registers again
+     * and tries to sign in.
+     */
+    @Test
+    fun keysGoWhenTheAccessTokenExpiresWithoutANewOne() = runBlocking {
+        val requests = AtomicInteger()
+        val unreachable = object : HttpClient {
+            override suspend fun request(method: String, url: String, headers: Map<String, String>, body: ByteArray?): HttpResponse {
+                if (url.startsWith(issuer)) { requests.incrementAndGet(); throw IOException("IdMS unreachable") }
+                return HttpResponse(404, emptyMap(), ByteArray(0))
+            }
+        }
+        val connects = AtomicInteger()
+        val ended = AtomicInteger()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val client = McxClient(scope, config(null), unreachable, connector = { _, _ -> connects.incrementAndGet(); FakeSipCore() })
+        client.handlers.add(object : ServiceHandler {
+            override suspend fun handle(tx: org.openmcx.client.sip.ServerTransaction) = false
+            override fun accessEnded() { ended.incrementAndGet() }
+        })
+        client.tokens = tokens(605) // enough for the start: renewed at the sign-in with less than 10 minutes left
+        client.start()
+        waitFor("registered") { client.status.value.registered }
+        // The core gives no service configuration document, so no service starts; the client stays registered and goes on.
+        waitFor("start finished") { client.status.value.mcptt.refused != null }
+        assertEquals(0, ended.get())
+        assertEquals("AT", client.tokens?.accessToken)
+        client.tokens = tokens(1) // it runs out now
+        waitFor("keys deleted", 20) { ended.get() > 0 }
+        waitFor("registered again, sign-in failed", 20) { connects.get() == 2 && client.status.value.lastError == "IdMS unreachable" }
+        assertTrue(client.status.value.registered && client.status.value.limitedService)
+        assertEquals("", client.tokens?.accessToken)
+        assertEquals("RT", client.tokens?.refreshToken)
+        assertTrue(requests.get() > 0)
+        assertNull(client.status.value.signedOut)
+        client.stop()
+    }
 }

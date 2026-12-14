@@ -165,7 +165,7 @@ For a phone on your Wi-Fi against the lab, see [PHONE.md](docs/PHONE.md). Provis
 (`provisioning/bundle.json`, `ca.crt`, `client.crt`, `client.key`). `androidlab.py` pushes it over adb, or the user
 imports a single `.mcxprov` file on the **Logs** tab. An optional `endpoints` map tells the client where to connect for
 a server name, while TLS still checks the name. On first start the client key is imported into the Android Keystore and the PEM file is
-deleted. If the bundle has no IdMS username, sign-in is interactive: the IdMS login page opens in a Custom Tab and the app
+deleted, and `bundle.json` is encrypted with a key of the Keystore; the app takes no part in Android's backup or device transfer. If the bundle has no IdMS username, sign-in is interactive: the IdMS login page opens in a Custom Tab and the app
 receives the redirect on its loopback redirect URI (RFC 8252 §7.3). The app reaches IdMS trusting the provisioned
 `ca.crt` and the system's CAs, the other servers `ca.crt` only. The Custom Tab is the system browser: it trusts the
 system's CAs and those the user installed, so an IdMS with a certificate of a private CA needs that CA installed on

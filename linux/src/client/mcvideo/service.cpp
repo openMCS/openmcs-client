@@ -10,6 +10,8 @@
 
 #include "client.hpp"
 
+#include <openssl/crypto.h>
+
 #include <cstdlib>
 #include <fstream>
 
@@ -136,7 +138,13 @@ SipResponse Client::mcvideo_key_notify(const SipMessage &message) {
   }
   const auto in_use = mcvideo_call_key_group();
   if (get_header(message.headers, "Subscription-State").starts_with("terminated")) {
-    mcvideo_group_keys_.erase(key_group);
+    // TS 33.180 clause 5.7.3: the GMK is deleted, also in the key client when the user was removed from the group.
+    if (const auto held = mcvideo_group_keys_.find(key_group); held != mcvideo_group_keys_.end()) {
+      OPENSSL_cleanse(held->second.key.data(), held->second.key.size());
+      mcvideo_group_keys_.erase(held);
+    }
+    if (mcvideo_keys_ && client_rules::group_key_revoked(get_header(message.headers, "Subscription-State")))
+      mcvideo_keys_->forget_group(key_group);
     mcvideo_wanted_key_groups_.erase(key_group); // asked again only when called again
     if (key_group == in_use) mcvideo_protection_.clear_group();
     if (selected) {
@@ -153,8 +161,18 @@ SipResponse Client::mcvideo_key_notify(const SipMessage &message) {
     response.status_code = 400;
     return response;
   }
-  const auto document = keying::parse_gktp_xcap_diff(message.body, key_group, xcap_root());
-  const auto key = mcvideo_keys_->open_group(gms_identity(), key_group, document);
+  keying::KeyMessage key;
+  try {
+    key = mcvideo_keys_->open_group(gms_identity(), key_group,
+                                    keying::parse_gktp_xcap_diff(message.body, key_group, xcap_root()));
+  } catch (const std::exception &error) {
+    // TS 33.180 clause 5.7.2 step 2: "Should any of these checks fail, an error shall be returned to the GMS."
+    event("mcvideo_group_key_refused", {{"group_id", key_group}, {"reason", error.what()}});
+    (selected ? mcvideo_key_refresh_at_ : mcvideo_extra_key_refresh_at_[message.dialog_id]) =
+        std::time(nullptr) + key_retry_s;
+    response.status_code = 400;
+    return response;
+  }
   mcvideo_group_keys_[key_group] = key;
   mcvideo_wanted_key_groups_.erase(key_group);
   if (key_group == in_use) mcvideo_protection_.set_group(key);

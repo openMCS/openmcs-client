@@ -182,10 +182,15 @@ object Engine {
         // distribution point is checked against its CRL, fetched over plain HTTP and cached (CrlRevocation).
         val revocation = CrlRevocation(HttpCrlFetcher(endpoints), events = { kind, uri, detail -> log.add("$kind $uri: $detail") })
         val ssl = provisioning.sslContext(revocation)
-        val trace = File(context.filesDir, "sip-trace.log").also { traceFile = it }
-        log.tracer = { direction, message ->
-            runCatching { trace.appendText("----- ${java.time.Instant.now()} $direction\n$message\n") }
-        }
+        // SIP messages can carry the access token (TS 33.180 clause 5.11.1: tokens are stored in a protected state): only
+        // the debug and develop builds write them to a file, for the tests.
+        val trace = File(context.filesDir, "sip-trace.log")
+        if (BuildConfig.DEBUG) {
+            traceFile = trace
+            log.tracer = { direction, message ->
+                runCatching { trace.appendText("----- ${java.time.Instant.now()} $direction\n$message\n") }
+            }
+        } else trace.delete()
         if (config.endpoints.isNotEmpty()) log.add("endpoints: ${config.endpoints}")
         // The functional aliases of this user's last user profile, so that Settings shows them while the servers cannot be
         // reached (the profile read at sign-in replaces them).

@@ -271,23 +271,11 @@ class HttpCrlFetcher(private val endpoints: Endpoints = Endpoints.DIRECT) : CrlF
  * identification it does in it; a plain [X509TrustManager] stays plain, so that the platform adds it.
  */
 object CrlTrust {
-    fun wrap(inner: X509TrustManager, revocation: CrlRevocation): X509TrustManager =
-        if (inner is X509ExtendedTrustManager) Extended(inner, revocation) else Plain(inner, revocation)
+    /** An extended trust manager only: a plain one is not given the connection, and Android then checks no server name. */
+    fun wrap(inner: X509ExtendedTrustManager, revocation: CrlRevocation): X509ExtendedTrustManager = Extended(inner, revocation)
 
     /** The trust anchors, read only for a certificate with a distribution point (a system trust store's are many). */
     private fun X509TrustManager.anchors(): () -> List<X509Certificate> = { acceptedIssuers.toList() }
-
-    private class Plain(private val inner: X509TrustManager, private val revocation: CrlRevocation) : X509TrustManager {
-        override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {
-            inner.checkClientTrusted(chain, authType)
-            revocation.check(chain.toList(), inner.anchors())
-        }
-        override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-            inner.checkServerTrusted(chain, authType)
-            revocation.check(chain.toList(), inner.anchors())
-        }
-        override fun getAcceptedIssuers(): Array<X509Certificate> = inner.acceptedIssuers
-    }
 
     private class Extended(private val inner: X509ExtendedTrustManager, private val revocation: CrlRevocation) : X509ExtendedTrustManager() {
         private fun revoked(chain: Array<X509Certificate>) = revocation.check(chain.toList(), inner.anchors())

@@ -9,6 +9,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.openmcx.client.app.security.ClientCredentials
+import org.openmcx.client.app.security.SealedFile
 import org.openmcx.client.app.security.TransportKeyStore
 import org.openmcx.client.security.TransportKeyEntries
 import org.openmcx.client.security.UserTransportKeys
@@ -22,7 +23,8 @@ import javax.net.ssl.SSLContext
 
 /**
  * The provisioning bundle in the app's files: `provisioning/bundle.json`, the lab CA
- * (`ca.crt`) and, until imported into the Keystore, the client certificate and key.
+ * (`ca.crt`) and, until imported into the Keystore, the client certificate and key. The bundle, which may hold
+ * passwords, and the keys are encrypted with a key of the Android Keystore ([SealedFile]).
  */
 class Provisioning(context: Context) {
     companion object {
@@ -38,7 +40,7 @@ class Provisioning(context: Context) {
     val present: Boolean get() = File(dir, "bundle.json").exists()
 
     /** The profile as imported, without the user's server address. */
-    fun importedConfig(): ClientConfig = ClientConfig.parse(File(dir, "bundle.json").readText())
+    fun importedConfig(): ClientConfig = ClientConfig.parse(SealedFile.read(File(dir, "bundle.json")))
 
     /** The profile with the server address the user set, if any: only the addresses the servers are reached at change. */
     fun config(): ClientConfig = importedConfig().let { c -> serverAddress?.let { ServerAddress.apply(c, it) } ?: c }
@@ -77,11 +79,11 @@ class Provisioning(context: Context) {
         dir.deleteRecursively()
         TransportKeyStore.clearKeystore()
         dir.mkdirs()
-        transport?.let { File(dir, PENDING_TRANSPORT_KEYS).writeText(it.toString()) }
-        File(dir, "bundle.json").writeText(bundle.toString())
+        transport?.let { SealedFile.write(File(dir, PENDING_TRANSPORT_KEYS), it.toString()) }
+        SealedFile.write(File(dir, "bundle.json"), bundle.toString())
         File(dir, "ca.crt").writeText(pem("ca"))
         File(dir, "client.crt").writeText(pem("cert"))
-        File(dir, "client.key").writeText(pem("key"))
+        SealedFile.write(File(dir, "client.key"), pem("key"))
         return config
     }
 
@@ -94,7 +96,7 @@ class Provisioning(context: Context) {
         // MCX Admin holds no keys: an activation carries no TrK or InK, and earlier ones go.
         TransportKeyStore.clearKeystore()
         dir.mkdirs()
-        File(dir, "bundle.json").writeText(result.bundle.toString())
+        SealedFile.write(File(dir, "bundle.json"), result.bundle.toString())
         File(dir, "ca.crt").writeText(result.caPem)
     }
 
@@ -106,7 +108,7 @@ class Provisioning(context: Context) {
         val key = File(dir, "client.key")
         val cert = File(dir, "client.crt")
         if (key.exists() && cert.exists()) {
-            ClientCredentials.import(key.readText(), cert.readText())
+            ClientCredentials.import(SealedFile.read(key), cert.readText())
             key.delete()
         }
         return ClientCredentials.sslContext(File(dir, "ca.crt").readText(), revocation)
@@ -122,7 +124,7 @@ class Provisioning(context: Context) {
     fun transportKeys(): (String) -> UserTransportKeys? {
         val pending = File(dir, PENDING_TRANSPORT_KEYS)
         if (pending.exists()) {
-            val text = pending.readText()
+            val text = SealedFile.read(pending)
             pending.delete()
             transportStore.import(TransportKeyEntries.parse(Json.parseToJsonElement(text).jsonObject))
         }

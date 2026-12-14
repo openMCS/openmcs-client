@@ -28,6 +28,7 @@
 // Specifications: TS 24.281 V19.6.0 (Rel-19).
 
 #include "client_harness.hpp"
+#include "test_crl.hpp"
 
 #include <array>
 #include <arpa/inet.h>
@@ -53,13 +54,14 @@ const std::string me = "sip:alice.mcvideo@mcx.test", psi = "sip:mcvideo@mcx.test
 // group documents (404): the group call procedures read the called group's document (clause 9.2.1.2.1.1 steps 1, 2)
 // and go on without one.
 struct GmsStandIn {
-  std::string ca_file;
+  std::string ca_file, crl_file;
   int port = 0;
 
   GmsStandIn() {
     const auto dir = std::filesystem::temp_directory_path() / ("mcx-gms-" + std::to_string(getpid()));
     std::filesystem::create_directories(dir);
     ca_file = (dir / "gms.crt").string();
+    crl_file = (dir / "gms.crl").string();
     key_ = EVP_EC_gen("P-256");
     cert_ = X509_new();
     X509_set_version(cert_, 2);
@@ -76,7 +78,8 @@ struct GmsStandIn {
     X509V3_set_ctx(&v3, cert_, cert_, nullptr, nullptr, 0);
     for (const auto &[nid, value] : {std::pair{NID_basic_constraints, "critical,CA:TRUE"},
                                      std::pair{NID_subject_alt_name, "DNS:gms.test"},
-                                     std::pair{NID_key_usage, "digitalSignature,keyCertSign"}}) {
+                                     std::pair{NID_key_usage, test_crl::key_usage},
+                                     std::pair{NID_crl_distribution_points, test_crl::distribution_point}}) {
       auto *extension = X509V3_EXT_conf_nid(nullptr, &v3, nid, value);
       X509_add_ext(cert_, extension, -1);
       X509_EXTENSION_free(extension);
@@ -85,6 +88,7 @@ struct GmsStandIn {
     auto *file = std::fopen(ca_file.c_str(), "w");
     PEM_write_X509(file, cert_);
     std::fclose(file);
+    test_crl::write(crl_file, cert_, key_);
     ctx_ = SSL_CTX_new(TLS_server_method());
     SSL_CTX_use_certificate(ctx_, cert_);
     SSL_CTX_use_PrivateKey(ctx_, key_);
@@ -156,6 +160,7 @@ std::unique_ptr<mcx::Client> video_client() {
     cfg["media"]["rtp_port"] = base + 6;
     cfg["media"]["floor_port"] = base + 10;
     cfg["tls"]["ca_file"] = gms->ca_file;
+    cfg["tls"]["crl_file"] = gms->crl_file;
     cfg["address_map"] = {{"gms.test:8443", "127.0.0.1:" + std::to_string(gms->port)}};
     cfg["endpoints"] = {{"gms", "https://gms.test:8443/gms"}, {"cms", "https://gms.test:8443/cms"}};
     cfg["mcvideo"] = {{"user_id", me},

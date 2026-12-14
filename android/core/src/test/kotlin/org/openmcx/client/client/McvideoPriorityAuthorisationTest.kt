@@ -8,6 +8,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -38,8 +41,12 @@ import org.openmcx.client.mcvideo.McvideoAuthorisationTest
 import org.openmcx.client.mcvideo.McvideoInfo
 import org.openmcx.client.mcvideo.McvideoService
 import org.openmcx.client.body.McService
+import org.openmcx.client.security.IdentityKeys
+import org.openmcx.client.security.KeyClient
 import org.openmcx.client.security.KeyMessage
+import org.openmcx.client.security.KmsDocuments
 import org.openmcx.client.security.Mikey
+import org.openmcx.client.security.WireProfile
 import org.openmcx.client.sip.SipRequest
 import java.util.concurrent.CopyOnWriteArrayList
 
@@ -255,14 +262,34 @@ class McvideoPriorityAuthorisationTest {
         if (csk != null) csks[McService.MCVIDEO] = csk
     }
 
+    /** An MCVideo key client in [client] holding alice's keys of the keytool vectors, taken as those of the period now. */
+    private fun holdKeys(client: McxClient) {
+        val v = kotlinx.serialization.json.Json.parseToJsonElement(javaClass.getResource("/keytool-vectors.json")!!.readText()).jsonObject
+        fun s(k: String) = v[k]!!.jsonPrimitive.content
+        val at = v["ntp"]!!.jsonPrimitive.long
+        val kms = KmsDocuments.parseInit(s("init_xml"), s("init_user"), s("kms_uri"), s("init_request"), at)
+        val own = KmsDocuments.parseKeyProv(s("alice_keyprov_xml"), kms, alice, s("alice_keyprov_request"), at)
+        val keys = KeyClient(object : HttpClient {
+            override suspend fun request(method: String, url: String, headers: Map<String, String>, body: ByteArray?) = throw IllegalStateException("no KMS here")
+        }, kms.kmsUri, alice, alice, WireProfile(10, 1, 0x79, 0x78))
+        fun set(field: String, value: Any) = KeyClient::class.java.getDeclaredField(field).apply { isAccessible = true }.set(keys, value)
+        set("kms", kms)
+        set("keys", IdentityKeys(own.uri, kms.periodNumber(Mikey.nowNtp()), own.ssk, own.pvt, own.rsk))
+        @Suppress("UNCHECKED_CAST")
+        (McxClient::class.java.getDeclaredField("keyClients").apply { isAccessible = true }.get(client) as MutableMap<McService, KeyClient>)[McService.MCVIDEO] = keys
+    }
+
     /**
-     * TS 24.581 §13.3.2 2.: a push to or a pull from the MCVideo server has its transmission control under the CSK when
-     * transmission control is protected, its media in the clear (no PCK or GMK); without the CSK it is not sent.
+     * TS 33.180 §7.2.7.2 and §7.2.8.2 with TS 24.581 §13.3.2 2.: a push to or a pull from the MCVideo server has its media
+     * under a PCK encrypted to the server's PSI and its transmission control under the CSK; without either key it is
+     * not sent.
      */
-    @Test fun serverCallsProtectTheirTransmissionControl() {
+    @Test fun serverCallsAreProtected() {
         val lab = start(McvideoAuthorisationTest.profile(alice, emptyMap()))
         try {
             protectFloor(lab.client, null)
+            assertTrue(runCatching { runBlocking { lab.video.pushToServer() } }.exceptionOrNull()?.message?.contains("no MCVideo keys") == true)
+            holdKeys(lab.client)
             for (call in listOf<suspend () -> Any>({ lab.video.pushToServer() }, { lab.video.pullFromServer("https://video/1") })) {
                 val error = runCatching { runBlocking { call() } }.exceptionOrNull()
                 assertTrue("$error", error?.message?.contains("CSK") == true)
@@ -274,11 +301,13 @@ class McvideoPriorityAuthorisationTest {
                 assertTrue("$error", error?.message?.contains("403") == true)
                 val protection = lab.video.history.last().media!!.protection
                 assertTrue("transmission control in the clear", protection!!.protectsControl)
-                assertFalse(protection.protectsMedia)
+                assertTrue("media in the clear", protection.protectsMedia)
             }
             for (invite in lab.sent("INVITE")) {
                 val sdp = Multipart.parse(invite.contentType, invite.body).first { it.mediaType == "application/sdp" }.text
-                assertTrue(sdp, sdp.contains("RTP/AVP") && !sdp.contains("RTP/SAVP"))
+                assertTrue(sdp, sdp.contains("RTP/SAVP") && !sdp.contains("RTP/AVP"))
+                val message = KeyClient.decode(Regex("a=key-mgmt:mikey (\\S+)").find(sdp)!!.groupValues[1])
+                assertTrue("the PCK is not for the server", String(message, Charsets.ISO_8859_1).contains("sip:mcvideo@mcx.test"))
             }
             assertEquals(2, lab.sent("INVITE").size)
         } finally { lab.client.stop() }

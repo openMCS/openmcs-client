@@ -245,8 +245,8 @@ In a lab created with `androidlab.py create --protected`, video calls are protec
   (ECCSI), opens it (SAKKE), and refuses a call whose PCK fails with 488 and warning 136. Both then send
   SRTP (AEAD_AES_128_GCM, RFC 7714) under the PCK: the initiator's streams on CS-ID 2, the receiver's on 3,
   MKI the PCK-ID.
-- **Recording and playback** (push to and pull from the server): the audio and video stay in the clear, as the server
-  requires; transmission control is under the CSK like any other call's (TS 24.581 13.3.2).
+- **Recording and playback** (push to and pull from the server): as a one-to-one call, with the PCK encrypted to the
+  MCVideo server's PSI (TS 33.180 7.2.7.2, 7.2.8.2); transmission control is under the CSK like any other call's (TS 24.581 13.3.2).
 - **Group and chat calls**: once authorised, the phone subscribes at the MCVideo server to each of its groups'
   and chat groups' GMK (SUBSCRIBE `xcap-diff` with the GKTP selector, TS 33.180 5.7). The GMS's I_MESSAGE in the
   NOTIFY is authenticated as from the GMS (`gms_uri`) and must name the group and be neither revoked nor expired.

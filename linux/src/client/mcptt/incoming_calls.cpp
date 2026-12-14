@@ -602,7 +602,24 @@ SipResponse Client::group_key_notify(const SipMessage &message) {
   // (TS 24.229 clause 5.1.2A.2). No P-Asserted-Identity is checked: no text asks the notifier for one (TS 24.229
   // table A.63 item 17B: n/a for an AS acting as terminating UA) and nothing in the network inserts one.
   if (get_header(message.headers, "Subscription-State").starts_with("terminated")) {
+    const auto extra_of_group = extra_key_subscriptions_.find(found->second);
+    const bool own = message.dialog_id == key_subscription_ ||
+                     (extra_of_group != extra_key_subscriptions_.end() && extra_of_group->second == message.dialog_id);
+    // TS 33.180 clause 5.7.3: removed from the group. A subscription that this client ended itself says nothing.
+    const bool removed = own && client_rules::group_key_revoked(get_header(message.headers, "Subscription-State"));
+    if (removed) {
+      const bool in_call = !dialog_.empty() && !call_group_.empty() && call_key_group_of(call_group_) == found->second;
+      if (in_call && message.dialog_id != key_subscription_) { // the selected group's call ends below
+        protection_.clear_group();
+        schedule([this] {
+          if (!dialog_.empty()) sip_.bye(dialog_);
+        });
+      }
+      forget_group_key(found->second);
+    }
     if (message.dialog_id == key_subscription_) {
+      key_subscription_.clear(); // ended: made again when the user is back in the group (group_access_given)
+      key_refresh_at_ = 0;
       protection_.clear_group();
       status_["protected_ready"] = false;
       talking_ = requesting_ = false;
@@ -627,8 +644,17 @@ SipResponse Client::group_key_notify(const SipMessage &message) {
     response.status_code = 400;
     return response;
   }
-  auto document = keying::parse_gktp_xcap_diff(message.body, key_group, xcap_root());
-  auto key = keys_->open_group(gms_identity(), key_group, document);
+  keying::KeyMessage key;
+  try {
+    key = keys_->open_group(gms_identity(), key_group,
+                            keying::parse_gktp_xcap_diff(message.body, key_group, xcap_root()));
+  } catch (const std::exception &error) {
+    // TS 33.180 clause 5.7.2 step 2: "Should any of these checks fail, an error shall be returned to the GMS."
+    event("group_key_refused", {{"group_id", key_group}, {"reason", error.what()}});
+    (selected ? key_refresh_at_ : extra_key_refresh_at_[message.dialog_id]) = std::time(nullptr) + key_retry_s;
+    response.status_code = 400;
+    return response;
+  }
 
   // The GMK also protects MCData payloads for its MC group IDs (TS 33.180 clause 8.4).
   group_keys_[key.csb_id] = key;

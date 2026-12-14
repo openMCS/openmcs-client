@@ -1544,6 +1544,73 @@ class McpttPreSessionTest {
         waitFor("released") { lab.service.preSession.usable && lab.service.calls.value.isEmpty() }
     }
 
+    private fun keyNotify(lab: Lab, state: String, body: String? = null): Int {
+        val subscriptions = McpttService::class.java.getDeclaredField("keySubscriptions").apply { isAccessible = true }
+            .get(lab.service) as org.openmcx.client.mcvideo.GroupKeySubscriptions
+        subscriptions.sent("gktp", group)
+        lab.core.answers.clear()
+        lab.core.notify(lab.core.requests.first { it.method == "REGISTER" }, "xcap-diff", state, body?.let { "application/xcap-diff+xml" }, body, "gktp")
+        return generateSequence { lab.core.answers.poll(5, java.util.concurrent.TimeUnit.SECONDS) }.first { it.callId == "gktp" }.status
+    }
+
+    /**
+     * TS 33.180 clause 5.7.3: removed from the group (the GKTP subscription ended with "noresource"), the client ends its
+     * call under the GMK and deletes the key; a subscription that only ran out leaves both.
+     */
+    @Test fun theGmkOfAGroupLeftIsDeletedAndItsCallEnds() = runBlocking {
+        val lab = start()
+        protect(lab, media = true)
+        val gmk = KeyMessage(ByteArray(16) { 1 }, ByteArray(16) { 2 }, 0x00000021, Mikey.nowNtp() - 100)
+        groupKeysOf(lab).add(group, gmk)
+        lab.service.preSession.establish()
+        val function = Function(lab)
+        function.send(connect(McpcSessionType.PREARRANGED, group = group, from = bob).copy(ssrc = function.ssrc).encode())
+        assertEquals(McpcReasonCode.ACCEPTED, ackOf(function))
+        waitFor("call") { lab.service.calls.value.singleOrNull()?.state == "established" }
+        assertEquals(200, keyNotify(lab, "terminated;reason=timeout"))
+        Thread.sleep(200)
+        assertEquals("established", lab.service.calls.value.single().state)
+        assertEquals(gmk.csbId, groupKeysOf(lab).active(group)?.csbId)
+        assertEquals(200, keyNotify(lab, "terminated;reason=noresource"))
+        waitFor("the call ended") { lab.service.calls.value.isEmpty() }
+        waitFor("the GMK deleted") { groupKeysOf(lab).active(group) == null }
+        assertTrue(gmk.key.all { it == 0.toByte() })
+    }
+
+    /**
+     * TS 33.180 clause 5.7: back in the group while the client runs (its changed document is readable again), the client
+     * subscribes to the GMK again, once; another group's document, or one whose subscription lives, changes nothing.
+     */
+    @Test fun aUserAddedBackToAGroupSubscribesToItsGmkAgain() = runBlocking {
+        val lab = start()
+        protect(lab, media = true)
+        val mcptt = lab.client.config.mcptt!!
+        mcptt.javaClass.getDeclaredField("gmsSubscriptionPsi").apply { isAccessible = true }.set(mcptt, "sip:gms-proxy@mcx.test")
+        mcptt.javaClass.getDeclaredField("groups").apply { isAccessible = true }.set(mcptt, listOf(group))
+        fun subscribes() = lab.core.requests.count { it.method == "SUBSCRIBE" && it.headers["Event"] == "xcap-diff" && it.uri == "sip:gms-proxy@mcx.test" }
+        fun given(of: String) = lab.client.groupAccessGiven.forEach { it(of) }
+        val before = subscribes()
+        assertEquals(200, keyNotify(lab, "terminated;reason=noresource"))
+        given("sip:another@mcx.test")
+        Thread.sleep(200)
+        assertEquals(before, subscribes())
+        given(group)
+        waitFor("the GKTP SUBSCRIBE") { subscribes() == before + 1 }
+        given(group)
+        Thread.sleep(300)
+        assertEquals(before + 1, subscribes())
+    }
+
+    /** TS 33.180 clause 5.7.2 step 2: a GMK that fails its checks is answered with an error, and the one held stays. */
+    @Test fun aGmkThatFailsItsChecksIsRefused() = runBlocking {
+        val lab = start(security = protectedMedia.replace("\"protect_media\"", "\"gms_uri\": \"https://gms/org.openmobilealliance.groups\", \"protect_media\""))
+        assertTrue(lab.client.config.security?.xcapRoot != null && lab.client.keysOf(org.openmcx.client.body.McService.MCPTT) != null)
+        val gmk = KeyMessage(ByteArray(16) { 1 }, ByteArray(16) { 2 }, 0x00000021, Mikey.nowNtp() - 100)
+        groupKeysOf(lab).add(group, gmk)
+        assertEquals(400, keyNotify(lab, "active;expires=3600", "<xcap-diff/>"))
+        assertEquals(gmk.csbId, groupKeysOf(lab).active(group)?.csbId)
+    }
+
     /**
      * TS 24.380 §9.2.2.3.2 with §8.3.3.10 and TS 24.379 §11.1.1.2.1.2 step 4 (as the Linux client): a protected private
      * call offered by Connect is keyed with the caller's PCK of its PCK I_MESSAGE field, authenticated as from the

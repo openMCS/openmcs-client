@@ -104,6 +104,10 @@ has it: the lab scenarios run each server feature through this client.
   subscribes to the group's `<GKTPs>` (TS 24.481 clause 6.3.13.2.1), and answers the call once the GMK is installed;
   a refused subscription, or no GMK within 10 s, refuses the call with 488. The subscription is kept for later calls
   on the group (status `broadcast_key_groups`)
+- Removed from a group (TS 33.180 clause 5.7.3): the final NOTIFY of the key subscription says it, the call under the
+  GMK ends and the GMK is wiped. A GMK that fails its checks (clause 5.7.2) is answered 400; 40 s later the client
+  subscribes again. A user added back while the client runs gets the GMK again: the changed group document is
+  readable again, and the client subscribes to the key again.
 - Private calls: automatic, manual and forced commencement, with and without floor control; first-to-answer
 - Ambient listening (locally and remotely initiated); remotely initiated private and group calls
 - Emergency and imminent-peril calls (group and private), emergency alerts and their cancellation by an authorised

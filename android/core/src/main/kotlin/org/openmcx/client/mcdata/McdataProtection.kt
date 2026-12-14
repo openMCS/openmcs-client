@@ -109,6 +109,12 @@ class McdataProtection(
     /** Debug builds: name the next PCK's receiver KMS as this URI, to see the server's KMS Redirect Response. */
     @Volatile var mislabelNextPckKms: String? = null
 
+    /** TS 33.180 clause 5.11.2, last paragraph: wipes and drops every PCK. */
+    fun accessEnded() {
+        pcks.values.forEach { it.key.key.fill(0) }
+        pcks.clear()
+    }
+
     private fun keep(key: KeyMessage, peer: String): KeyMessage {
         if (pcks.size >= MAX_PCK_CONTEXTS) throw KeyError("MCData PCK context capacity reached")
         pcks[key.csbId] = PckContext(key, peer, pckEnd(key))

@@ -74,18 +74,7 @@ void Client::tick() {
     if (!dialog_.empty()) sip_.bye(dialog_);
     schedule([this] { authorize(); });
   }
-  if (authorized_ && std::time(nullptr) >= expires_) {
-    authorized_ = affiliated_ = false;
-    release();
-    if (!dialog_.empty()) sip_.bye(dialog_);
-    failure("service authorization expired");
-  }
-  // TS 33.180 annex B.12: the expired access token is no longer considered valid, and no request carries it again
-  // (access_token()); the SIP bodies built from now on have none. The refresh token stays for a renewal.
-  if (!token_.empty() && std::time(nullptr) > expires_) {
-    token_.clear();
-    event("access_token_expired", {{"expires_at", expires_}});
-  }
+  if (!token_.empty() && std::time(nullptr) >= expires_) access_ended();
   if (remote_ && !no_floor()) floor_participant_tick(now);
   private_duration_tick(now);
   speech_capture_tick(now);

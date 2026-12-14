@@ -164,9 +164,8 @@ class CrlTest {
     fun theTrustManagerChecksAfterThePlatformsVerification() {
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null); setCertificateEntry("ca", ca) }
         val inner = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
-            .trustManagers.filterIsInstance<X509TrustManager>().first()
+            .trustManagers.filterIsInstance<X509ExtendedTrustManager>().first()
         val trust = CrlTrust.wrap(inner, revocation())
-        assertTrue("an extended trust manager stays extended", trust is X509ExtendedTrustManager)
         point.answer(200, valid)
         trust.checkServerTrusted(arrayOf(leaf), "ECDHE_ECDSA")
         val listed = CrlTrust.wrap(inner, revocation())

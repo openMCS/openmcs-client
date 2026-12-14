@@ -275,6 +275,7 @@ def host_ip() -> str:
 
 # Phone mode: what the host publishes (host port -> container port), and the MCPTT server's media ports.
 PHONE_SIP_PORT, PHONE_IDMS_PORT, PHONE_PROXY_PORT, PHONE_KMS_PORT = 5061, 8443, 8444, 8445
+PHONE_CRL_PORT = 8081
 MEDIA_PORTS = ("4000-4199", "5000-5199")  # the MCPTT server's RTP and floor ports (4000+2k, 5000+2k per leg)
 # The MCVideo server's audio, transmission control and video bases, moved off the MCPTT server's for phones.
 MCVIDEO_BASES = {"rtp_port": 7000, "floor_port": 7200, "video_port": 7400}
@@ -373,7 +374,9 @@ def keycloak_at_host(fixture: Path, compose: dict, hostip: str, port: int) -> No
                        for arg in idms["command"]]
     tls = generated / "tls"
     (tls / "idms-host.ext").write_text(f"subjectAltName=DNS:idms,IP:{hostip}\nextendedKeyUsage=serverAuth\n"
-                                       "basicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n")
+                                       "basicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                                       # TS 33.310 clause 6.1.3a, as tools/provision.py of openmcs-server.
+                                       "crlDistributionPoints=URI:http://crl:8080/lab.crl\n")
     subprocess.run(["openssl", "req", "-new", "-key", str(tls / "idms.key"), "-subj", "/CN=idms",
                     "-out", str(tls / "idms-host.csr")], check=True, capture_output=True)
     subprocess.run(["openssl", "x509", "-req", "-in", str(tls / "idms-host.csr"), "-CA", str(tls / "ca.crt"),
@@ -698,7 +701,9 @@ def create(args) -> None:
             sip_port = 5060 if args.debug_sip else 5061
             config["endpoints"] = {f"sip-core:{sip_port}": f"{hostip}:{args.sip_port if not args.debug_sip else 5060}",
                                    "idms:8443": f"{hostip}:{args.idms_port}",
-                                   "http-proxy:8443": f"{hostip}:{args.proxy_port}"}
+                                   "http-proxy:8443": f"{hostip}:{args.proxy_port}",
+                                   # The CRL distribution point of the servers' certificates (TS 33.310 clause 6.1.3a).
+                                   "crl:8080": f"{hostip}:{args.crl_port}"}
             if args.protected:
                 config["endpoints"]["kms:8443"] = f"{hostip}:{args.kms_port}"
         (bundle / "bundle.json").write_text(json.dumps(config, indent=2) + "\n")
@@ -757,6 +762,7 @@ def create(args) -> None:
         services["sip-core"]["ports"] = [f"{args.sip_port if not args.debug_sip else 5060}:{sip_port}"]
         services["idms"]["ports"] = [f"{args.idms_port}:8443"]
         services["http-proxy"]["ports"] = [f"{args.proxy_port}:8443"]
+        services["crl"]["ports"] = [f"{args.crl_port}:8080"]
         if args.protected:
             services["kms"]["ports"] = [f"{args.kms_port}:8443"]
         mcptt_server = mcptt_server_name(services)
@@ -773,6 +779,7 @@ def create(args) -> None:
                 f"sip-core:{sip_port}": f"{hostip}:{args.sip_port if not args.debug_sip else 5060}",
                 "idms:8443": f"{hostip}:{args.idms_port}", "http-proxy:8443": f"{hostip}:{args.proxy_port}",
                 "credentials:8443": f"{hostip}:{args.credentials_port}", "mcxadmin:8443": f"{hostip}:{args.admin_port}",
+                "crl:8080": f"{hostip}:{args.crl_port}",
                 **({"kms:8443": f"{hostip}:{args.kms_port}"} if args.protected else {})}
             # The console, and IdMS's password links, for a browser on this computer: at the host's address.
             console = f"https://{hostip}:{args.admin_port}/ui/callback"
@@ -1209,6 +1216,7 @@ def main() -> None:
     c.add_argument("--sip-port", type=int, default=PHONE_SIP_PORT, help="host port published for the SIP core")
     c.add_argument("--idms-port", type=int, default=PHONE_IDMS_PORT, help="host port published for the IdMS")
     c.add_argument("--proxy-port", type=int, default=PHONE_PROXY_PORT, help="host port published for the HTTP proxy")
+    c.add_argument("--crl-port", type=int, default=PHONE_CRL_PORT, help="host port published for the CRL distribution point")
     c.add_argument("--keycloak", metavar="IMAGE",
                    help="Keycloak (this image) as IdMS, at the host's address; phones sign in on its page (--phones-only)")
     c.add_argument("--extra-ca", action="append", metavar="PEM",

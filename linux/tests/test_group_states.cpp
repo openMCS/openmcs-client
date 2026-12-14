@@ -1424,6 +1424,34 @@ void test_broadcast_hierarchy_key_wait() {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.379 clause 7.2.2 and TS 33.180 annex B.12: a service authorisation that cannot be renewed with the renewed
+// token (no new CSK: the key management client has no keys) is reported and tried again; a renewal of the token
+// meanwhile takes the retry's place.
+void test_authorization_renewal_retry() {
+  const mcx::Json security{
+      {"kms_uri", "https://kms.mcx.test"},
+      {"key_parameter_profile",
+       {{"message_type", 10}, {"algorithm", 1}, {"key_parameters_iei", 121}, {"encrypted_payload_iei", 120}}}};
+  auto c = ready_client(true);
+  c->cfg_["oauth"]["token_renewal_retry_ms"] = 0; // at once, through the run loop
+  c->token_ = "token";
+  c->keys_ = std::make_unique<mcx::KeyClient>(c->kms_http_, security, alice);
+  const auto before = mcx::fake_sip::count("PUBLISH");
+  c->renew_authorizations({"mcptt"});
+  check(mcx::fake_sip::count("PUBLISH") == before && c->pending_.size() == 1,
+        "a renewal without a CSK is not sent, and a retry is planned");
+  c->keys_.reset(); // the harness has no KMS: the retry goes without a CSK
+  drain(*c);
+  check(mcx::fake_sip::count("PUBLISH") == before + 1 && c->pending_.empty(), "the retry renews the authorisation");
+  c->keys_ = std::make_unique<mcx::KeyClient>(c->kms_http_, security, alice);
+  c->renew_authorizations({"mcptt"});
+  c->keys_.reset();
+  ++c->token_renewals_;
+  drain(*c);
+  check(mcx::fake_sip::count("PUBLISH") == before + 1, "a token renewed meanwhile drops the retry");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 17.2.2.2.2: "Upon receiving a SIP re-INVITE request within a pre-established Session without an
 // associated MCPTT session [...], the MCPTT client shall follow the procedures as specified in clause 17.2.2.1.2";
 // clause 17.2.2.1.2: "1) may reject the SIP INVITE request if [...] c) any other reason outside the scope of this
@@ -1987,6 +2015,7 @@ int main() {
   test_adhoc_terminating_priority();
   test_adhoc_terminating_security();
   test_broadcast_hierarchy_key_wait();
+  test_authorization_renewal_retry();
   test_adhoc_pre_session_offer();
   test_pre_session_modification();
   test_pre_session_release();

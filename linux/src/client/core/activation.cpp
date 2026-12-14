@@ -8,6 +8,7 @@
 
 #include "activation.hpp"
 
+#include "mcx/crl.hpp"
 #include "mcx/http.hpp"
 #include "mcx/protocol.hpp"
 
@@ -82,12 +83,13 @@ void write_private(const std::filesystem::path &path, const std::string &text, b
   {
     std::ofstream out(path, std::ios::trunc);
     require(static_cast<bool>(out), "cannot write " + path.string());
+    // Before anything is in it (TS 33.180 clause 5.11.1: private keys are stored in a protected state).
+    using std::filesystem::perms;
+    std::filesystem::permissions(path, secret ? perms::owner_read | perms::owner_write
+                                              : perms::owner_read | perms::owner_write | perms::group_read |
+                                                    perms::others_read);
     out << text;
   }
-  using std::filesystem::perms;
-  std::filesystem::permissions(path, secret ? perms::owner_read | perms::owner_write
-                                            : perms::owner_read | perms::owner_write | perms::group_read |
-                                                  perms::others_read);
 }
 
 //------------------------------------------------------------------------------
@@ -180,6 +182,7 @@ nlohmann::json activate(nlohmann::json cfg, const std::string &link, const std::
   // The package's address map: where this client reaches each server the package names (through a host's published
   // ports); every HTTPS request of the client applies it.
   if (boot.contains("address_map")) cfg["address_map"] = boot.at("address_map");
+  set_crl_address_map(address_map(cfg));
   HttpClient http(cfg.at("tls").at("ca_file").get<std::string>(), {}, address_map(cfg), HttpTrust::configured,
                   crl_file(cfg));
 
@@ -307,9 +310,9 @@ void save_config(const std::string &path, const nlohmann::json &cfg) {
   {
     std::ofstream out(tmp, std::ios::trunc);
     require(static_cast<bool>(out), "cannot write the configuration");
+    std::filesystem::permissions(tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     out << cfg.dump(2) << '\n';
   }
-  std::filesystem::permissions(tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
   std::filesystem::rename(tmp, path);
 }
 

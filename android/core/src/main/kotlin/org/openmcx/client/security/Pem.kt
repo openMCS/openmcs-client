@@ -5,17 +5,20 @@
 package org.openmcx.client.security
 
 import java.io.ByteArrayInputStream
+import java.net.Socket
 import java.security.KeyFactory
 import java.security.KeyStore
 import java.security.PrivateKey
+import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.PKCS8EncodedKeySpec
 import java.util.Base64
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLEngine
 import javax.net.ssl.TrustManagerFactory
-import javax.net.ssl.X509TrustManager
+import javax.net.ssl.X509ExtendedTrustManager
 
 /** PEM certificates and PKCS#8 keys, and TLS contexts built from them. */
 object Pem {
@@ -52,10 +55,20 @@ object Pem {
         return SSLContext.getInstance("TLS").apply { init(kmf?.keyManagers, trustManagers(trust, revocation), null) }
     }
 
-    /** The trust managers of [trust], with the revocation check of [revocation] when given (TS 33.310 clause 6.3.1). */
+    /**
+     * The trust managers of [trust]: server certificates in the profile of TS 33.310 clause 6.1 only ([CertificateProfile]),
+     * with the revocation check of [revocation] when given (clause 6.3.1).
+     */
     fun trustManagers(trust: KeyStore, revocation: CrlRevocation? = null): Array<javax.net.ssl.TrustManager> =
-        TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }.trustManagers
-            .map { if (revocation != null && it is X509TrustManager) CrlTrust.wrap(it, revocation) else it }.toTypedArray()
+        arrayOf(checked(platformManager(trust), revocation))
+
+    /** The platform's trust manager of [store] (null: the system's CAs). It is an extended one, on Android and on the JVM. */
+    private fun platformManager(store: KeyStore?): X509ExtendedTrustManager =
+        TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(store) }
+            .trustManagers.filterIsInstance<X509ExtendedTrustManager>().first()
+
+    private fun checked(inner: X509ExtendedTrustManager, revocation: CrlRevocation?): X509ExtendedTrustManager =
+        CertificateProfile.wrap(inner).let { if (revocation != null) CrlTrust.wrap(it, revocation) else it }
 
     /**
      * A TLS context trusting [ca] and the system's CAs, for IdMS: an external IdMS (Keycloak, for example) may have a
@@ -64,25 +77,35 @@ object Pem {
      */
     fun sslContextWithSystem(ca: List<X509Certificate>, revocation: CrlRevocation? = null): SSLContext =
         SSLContext.getInstance("TLS").apply {
-            init(null, arrayOf(trustWithSystem(ca).let { if (revocation != null) CrlTrust.wrap(it, revocation) else it }), null)
+            init(null, arrayOf(checked(trustWithSystem(ca), revocation)), null)
         }
 
-    /** The trust of [sslContextWithSystem]: a server certificate [ca] or the system's CAs issued. */
-    fun trustWithSystem(ca: List<X509Certificate>): X509TrustManager {
-        fun manager(store: KeyStore?) = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-            .apply { init(store) }.trustManagers.filterIsInstance<X509TrustManager>().first()
-        val own = manager(trustStore(ca))
-        val system = manager(null)
-        return object : X509TrustManager {
-            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) =
-                throw java.security.cert.CertificateException("no client certificates here")
-            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) {
-                try {
-                    own.checkServerTrusted(chain, authType)
-                } catch (e: java.security.cert.CertificateException) {
-                    system.checkServerTrusted(chain, authType)
-                }
+    /**
+     * The trust of [sslContextWithSystem]: a server certificate [ca] or the system's CAs issued. An extended trust manager,
+     * which hands the connection on: Android's checks the server's name against the certificate (TS 24.482 annex A.2.1.2,
+     * RFC 9110 section 4.3.4) only when it is given the connection, and a plain X509TrustManager is never given it.
+     */
+    fun trustWithSystem(ca: List<X509Certificate>): X509ExtendedTrustManager {
+        val own = platformManager(trustStore(ca))
+        val system = platformManager(null)
+        fun either(check: (X509ExtendedTrustManager) -> Unit) {
+            try {
+                check(own)
+            } catch (e: CertificateException) {
+                check(system)
             }
+        }
+        fun refuse(): Nothing = throw CertificateException("no client certificates here")
+        return object : X509ExtendedTrustManager() {
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) = refuse()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) = refuse()
+            override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) = refuse()
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String) =
+                either { it.checkServerTrusted(chain, authType) }
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, socket: Socket?) =
+                either { it.checkServerTrusted(chain, authType, socket) }
+            override fun checkServerTrusted(chain: Array<X509Certificate>, authType: String, engine: SSLEngine?) =
+                either { it.checkServerTrusted(chain, authType, engine) }
             override fun getAcceptedIssuers() = own.acceptedIssuers + system.acceptedIssuers
         }
     }

@@ -11,6 +11,7 @@
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19), IETF RFC 3261.
 
 #include "client_harness.hpp"
+#include "test_crl.hpp"
 
 #include "mcx/key_documents.hpp"
 #include "mcx/keying.hpp"
@@ -62,7 +63,7 @@ std::string url_decode(const std::string &text) {
 // management client), else for the identity of the access token.
 struct KmsStandIn {
   mcx::keying::Authority authority = mcx::keying::create_authority({kms_uri, 2592000, 0});
-  std::string ca_file;
+  std::string ca_file, crl_file;
   int port = 0;
   std::map<std::string, std::vector<std::string>> requests; // identity -> request paths
   std::mutex mutex;
@@ -71,6 +72,7 @@ struct KmsStandIn {
     const auto dir = std::filesystem::temp_directory_path() / ("mcx-kms-video-" + std::to_string(getpid()));
     std::filesystem::create_directories(dir);
     ca_file = (dir / "kms.crt").string();
+    crl_file = (dir / "kms.crl").string();
     key_ = EVP_EC_gen("P-256");
     cert_ = X509_new();
     X509_set_version(cert_, 2);
@@ -86,7 +88,8 @@ struct KmsStandIn {
     X509V3_set_ctx(&v3, cert_, cert_, nullptr, nullptr, 0);
     for (const auto &[nid, value] : {std::pair{NID_basic_constraints, "critical,CA:TRUE"},
                                      std::pair{NID_subject_alt_name, "DNS:kms.test"},
-                                     std::pair{NID_key_usage, "digitalSignature,keyCertSign"}}) {
+                                     std::pair{NID_key_usage, test_crl::key_usage},
+                                     std::pair{NID_crl_distribution_points, test_crl::distribution_point}}) {
       auto *extension = X509V3_EXT_conf_nid(nullptr, &v3, nid, value);
       X509_add_ext(cert_, extension, -1);
       X509_EXTENSION_free(extension);
@@ -95,6 +98,7 @@ struct KmsStandIn {
     auto *file = std::fopen(ca_file.c_str(), "w");
     PEM_write_X509(file, cert_);
     std::fclose(file);
+    test_crl::write(crl_file, cert_, key_);
     ctx_ = SSL_CTX_new(TLS_server_method());
     SSL_CTX_use_certificate(ctx_, cert_);
     SSL_CTX_use_PrivateKey(ctx_, key_);
@@ -218,6 +222,7 @@ std::unique_ptr<Client> protected_data_client(KmsStandIn &kms) {
     cfg["mcdata"] = {{"user_id", alice}, {"service_uri", psi}, {"group_id", group}, {"protect_payload", true}};
     cfg["server_address"] = "127.0.0.1";
     cfg["tls"]["ca_file"] = kms.ca_file;
+    cfg["tls"]["crl_file"] = kms.crl_file;
     cfg["address_map"] = kms.address_map();
     cfg["security"] = kms.security();
   });
@@ -231,7 +236,7 @@ std::unique_ptr<Client> protected_data_client(KmsStandIn &kms) {
 //------------------------------------------------------------------------------
 // TS 24.282 clause 9.2.4.2.4 3) (a one-to-one SDS session; clause 9.2.3.2.4 3)d) for a standalone SDS over the media
 // plane): on a SIP 488 with a KMS Redirect Response the client "shall follow the procedures in 3GPP TS 33.180 clause
-// 5.2.8.2.5"; TS 33.180 5.2.8.2.5: the initiator selects a receiver KMS among those listed and "shall send a new
+// 5.2.8.2.5"; TS 33.180 clause 5.2.8.2.5 p5: the initiator selects a receiver KMS among those listed and "shall send a new
 // MIKEY message using the selected KMSs". The 488 ends the INVITE's dialog first (the engine's order), and the new
 // INVITE must still follow, to the same user, keyed to the KMS the KRR selected.
 void test_krr_after_dialog_end(KmsStandIn &kms) {
@@ -765,7 +770,7 @@ struct Peer {
   mcx::HttpClient http;
   mcx::KeyClient keys;
   Peer(KmsStandIn &kms, const std::string &user)
-      : http(kms.ca_file, {}, kms.address_map()), keys(http, kms.security(), user) {
+      : http(kms.ca_file, {}, kms.address_map(), mcx::HttpTrust::configured, kms.crl_file), keys(http, kms.security(), user) {
     keys.set_uid_form_detection(true);
     keys.provision(user);
   }
@@ -949,6 +954,16 @@ void test_key_download(KmsStandIn &kms) {
   const auto foreign = download(*e, forged);
   check(foreign.status_code == 488 && !(e->mcdata_csk_ && e->mcdata_csk_->csb_id == forged_csk.csb_id),
         "TS 24.282 7.2.5 p2 1)a)i): a key download whose initiator is not the PSI refused");
+  // TS 33.180 clause 9.2.1.4 p2: the client tells a CSK by the 4 most significant bits of the key identifier: a key
+  // message of the PSI with a PCK (tag 1) is not taken as a CSK.
+  auto [pck, private_call] = function.keys.make_pck(alice);
+  auto f = protected_data_client(kms);
+  const auto before = f->mcdata_csk_;
+  (void)download(*f, private_call);
+  check(pck.csb_id >> 28 == 1 && csk.csb_id >> 28 == 2 && !f->mcdata_csk_accepted_ &&
+            f->mcdata_csk_.has_value() == before.has_value() &&
+            (!before || f->mcdata_csk_->csb_id == before->csb_id),
+        "TS 33.180 9.2.1.4 p2: a key message without the purpose tag of a CSK replaces no CSK");
 }
 
 } // namespace

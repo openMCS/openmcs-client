@@ -8,6 +8,7 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.cert.CertificateException
+import javax.net.ssl.X509ExtendedTrustManager
 
 /** IdMS trust (Pem.trustWithSystem): the provisioned CA and the system's, nothing else. */
 class PemTrustTest {
@@ -22,6 +23,12 @@ class PemTrustTest {
         assertThrows(CertificateException::class.java) { trust.checkServerTrusted(arrayOf(other), "ECDHE_ECDSA") }
         // The system's CAs are anchors too (the JVM's cacerts here, Android's system store on a phone).
         assertTrue(trust.acceptedIssuers.size > 1)
+    }
+
+    /** Android checks the server's name only in a trust manager that takes the connection; a plain one skips the check. */
+    @Test
+    fun theTrustOfTheIdmsIsGivenTheConnection() {
+        assertTrue((Pem.trustWithSystem(listOf(own)) as Any) is X509ExtendedTrustManager)
     }
 
     private companion object {

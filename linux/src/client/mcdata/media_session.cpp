@@ -520,6 +520,7 @@ msrp::TlsConfig Client::mcdata_msrp_tls(const std::string &peer_host, const std:
   config.key_file = tls.value("key_file", std::string());
   config.expected_name = cfg_.value("mcdata", Json::object()).value("msrp_tls_name", peer_host);
   config.expected_fingerprint = fingerprint;
+  config.server_peer = true; // the MCData server; a certificate in the profile of TS 33.310 clause 6.1
   return config;
 }
 

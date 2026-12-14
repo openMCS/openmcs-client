@@ -10,6 +10,8 @@
 
 #include "client.hpp"
 
+#include <openssl/crypto.h>
+
 namespace mcx {
 
 //------------------------------------------------------------------------------
@@ -43,9 +45,10 @@ void Client::keep_refresh_state(const Json &tokens) {
   {
     std::ofstream out(tmp, std::ios::trunc);
     if (!out) return;
+    // Before anything is in it (TS 33.180 clause 5.11.1: tokens are stored in a protected state).
+    std::filesystem::permissions(tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
     out << Json{{"refresh_token", refresh_token_}, {"nonce", auth_nonce_}}.dump() << '\n';
   }
-  std::filesystem::permissions(tmp, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
   std::filesystem::rename(tmp, path);
 }
 
@@ -102,7 +105,15 @@ Client::TokenGrant Client::grant_tokens(const HttpClient &idms, TokenGrant grant
 // authorization code, and then the tokens themselves (take_tokens); a failed grant is rethrown.
 void Client::take_token_grant(const TokenGrant &grant) {
   refresh_refusals_ = grant.refusals;
-  if (grant.refresh_cleared) refresh_token_.clear();
+  if (grant.refresh_cleared) {
+    // TS 33.180 clause 5.11.2: a refresh token that IdMS refuses is deleted, its file too.
+    OPENSSL_cleanse(refresh_token_.data(), refresh_token_.size());
+    refresh_token_.clear();
+    auth_nonce_.clear();
+    const auto path = cfg_.at("oauth").value("refresh_token_file", std::string{});
+    std::error_code ignored;
+    if (!path.empty() && std::filesystem::remove(path, ignored)) event("refresh_token_deleted");
+  }
   if (grant.authorization_used) cfg_["oauth"].erase("authorization");
   if (grant.error) std::rethrow_exception(grant.error);
   keep_refresh_state(grant.tokens);
@@ -172,6 +183,10 @@ void Client::take_tokens(const Json &tokens) {
     expires_ = tokens.at("claims").at("exp");
   else
     throw std::runtime_error("IdMS gave no expires_in");
+  // TS 33.180 clause 5.3.3 and annex B.12: the key management clients ask the KMS with the renewed token when the key
+  // period changes.
+  for (auto *keys : {keys_.get(), mcdata_keys_.get(), mcvideo_keys_.get()})
+    if (keys) keys->set_access_token(token_);
   std::lock_guard lock(store_mutex_);
   store_channel_.token = token_;
   store_channel_.token_expires = expires_;
@@ -196,7 +211,10 @@ void Client::schedule_token_renewal() {
   const auto delay = client_rules::token_renewal_delay_s(
       left, oauth.value("token_renewal_lead_s", client_rules::default_token_renewal_lead_s),
       oauth.value("token_renewal_halfway_below_s", client_rules::default_token_renewal_halfway_below_s));
-  schedule_after(static_cast<std::uint64_t>(delay) * 1000, [this] { renew_token(); });
+  schedule_after(static_cast<std::uint64_t>(delay) * 1000, [this, planned = ++token_renewal_plan_] {
+    // A later sign-in or renewal planned its own (a renewal may end after the access did, access_ended).
+    if (planned == token_renewal_plan_) renew_token();
+  });
 }
 
 //------------------------------------------------------------------------------
@@ -204,8 +222,8 @@ void Client::schedule_token_renewal() {
 // access token, and the server holds it only until the token expires. A token
 // renewed from the IdMS (on the worker thread, request_tokens) goes to the servers in a new PUBLISH with
 // SIP-If-Match, which keeps the authorisation, the affiliations and any call. If renewal fails, the expiry in tick()
-// still ends the authorisation. A failed renewal is tried again after oauth.token_renewal_retry_ms (30 s: default
-// pending maintainer choice (no spec value)) while the token lasts longer than that.
+// still ends the authorisation (access_ended). A failed renewal is tried again after oauth.token_renewal_retry_ms
+// (30 s: default pending maintainer choice (no spec value)) while the token lasts longer than that.
 void Client::renew_token() {
   request_tokens([this](std::exception_ptr error) {
     if (error) {
@@ -218,12 +236,83 @@ void Client::renew_token() {
     }
     token_renewals_++;
     event("token_renewed", {{"expires_at", expires_}});
-    if (authorized_) reauthorize();
-    if (mcdata_enabled() && mcdata_authorized_) mcdata_authorize();
-    // TS 24.281 clause 7.2.2: the MCVideo service authorisation carries the access token as well.
-    if (mcvideo_enabled() && mcvideo_authorized_) mcvideo_authorize();
     schedule_token_renewal();
+    renew_authorizations({"mcptt", "mcdata", "mcvideo"});
   });
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.11.2: "When an access token expires because the IdMS cannot or will not refresh the existing
+// access token for technical or authentication reasons, the following [...] keys shall be securely deleted from the UE;
+// CSK(s), GMK(s), MuSiK, MKFC, MSCCK, KFC, DPPK, PCK, and identity based tokens": the calls and subscriptions end, the
+// keys and the access token go (annex B.12: no request carries an expired token). The KMS key material is not in the
+// list and stays. The refresh token: one that IdMS refused is deleted already (take_token_grant); one that could not be
+// tried, IdMS being unreachable, is kept, so that the client comes back by itself (the clause lists refresh tokens
+// without that distinction). With it, or with a password, the client signs in again as at the start, every
+// oauth.sign_in_retry_ms (clause 5.1.1, limited service); without either the user signs in anew.
+void Client::access_ended() {
+  ++authorization_retry_.generation;
+  ++mcdata_authorization_retry_.generation;
+  ++mcvideo_authorization_retry_.generation;
+  release();
+  if (!dialog_.empty()) sip_.bye(dialog_);
+  if (mcvideo_call_) {
+    const auto dialog = mcvideo_call_->dialog;
+    mcvideo_end_call("access ended");
+    if (!dialog.empty()) sip_.bye(dialog);
+  }
+  mcdata_media_close({});
+  ipcon_close();
+  if (pre_session_) sip_.bye(pre_session_->dialog);
+  if (mcvideo_pre_ && !mcvideo_pre_->dialog.empty()) sip_.bye(mcvideo_pre_->dialog);
+  end_service_subscriptions();
+  authorized_ = affiliated_ = mcvideo_authorized_ = mcvideo_affiliated_ = mcdata_authorized_ = mcdata_affiliated_ =
+      false;
+  drop_service_state();
+  group_keys_.clear();
+  mcdata_media_key_.reset();
+  mbms_musik_.reset();
+  mcvideo_mbms_musik_.reset();
+  for (auto &[tmgi, bearer] : mbms_bearers_) bearer.mscck.reset();
+  for (const char *id : {"mcdata_csk_id", "group_key_id", "mcvideo_group_key_id", "mcvideo_group_keys", "mbms_musik_id",
+                         "mcvideo_mbms_musik_id"})
+    status_.erase(id);
+  for (auto *keys : {keys_.get(), mcdata_keys_.get(), mcvideo_keys_.get()})
+    if (keys) keys->access_ended();
+  for (auto *token : {&token_, &store_channel_.token}) {
+    OPENSSL_cleanse(token->data(), token->size());
+    token->clear();
+  }
+  signed_in_ = false;
+  const bool again =
+      !refresh_token_.empty() || !cfg_.at("oauth").value("password", std::string{}).empty();
+  event("access_token_expired", {{"expires_at", expires_}, {"keys_deleted", true}, {"sign_in_again", again}});
+  failure("service authorization expired");
+  if (again) schedule([this] { sign_in(); });
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379, TS 24.282 and TS 24.281 clause 7.2.2: the authorisations of the services given, those authorised, again
+// with the renewed token. One that cannot be sent (no new CSK while the KMS cannot be reached at a change of the key
+// period) keeps neither the others nor the next token renewal, and is tried again after oauth.token_renewal_retry_ms
+// unless the token was renewed meanwhile: the server ends an authorisation with the token it holds.
+void Client::renew_authorizations(const std::vector<std::string> &services) {
+  std::vector<std::string> failed;
+  for (const auto &service : services) {
+    try {
+      if (service == "mcptt" && authorized_) reauthorize();
+      if (service == "mcdata" && mcdata_enabled() && mcdata_authorized_) mcdata_authorize();
+      if (service == "mcvideo" && mcvideo_enabled() && mcvideo_authorized_) mcvideo_authorize();
+    } catch (const std::exception &error) {
+      failure(service + " service authorization renewal: " + error.what());
+      failed.push_back(service);
+    }
+  }
+  if (failed.empty()) return;
+  schedule_after(cfg_.at("oauth").value("token_renewal_retry_ms", client_rules::default_token_renewal_retry_ms),
+                 [this, failed, renewal = token_renewals_] {
+                   if (renewal == token_renewals_ && !logged_off_) renew_authorizations(failed);
+                 });
 }
 
 //------------------------------------------------------------------------------

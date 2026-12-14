@@ -288,7 +288,7 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
     @Volatile var kms: KmsPublic? = null
         private set
     @Volatile private var keys: IdentityKeys? = null
-    private var token: String? = null
+    @Volatile private var token: String? = null
     private val received = mutableMapOf<String, Long>()
 
     init { require(this.kmsUri.startsWith("https://")) { "the KMS must be an HTTPS URI" } }
@@ -316,6 +316,16 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
         token = accessToken
         refresh()
     }
+
+    /**
+     * The renewed access token, without a KMS request (TS 33.180 annex B.12: "no client requests shall be made using
+     * the expired token"): the keys are fetched again at the end of the key period, when the one of [provision] may
+     * have expired. As the Linux client's KeyClient::set_access_token.
+     */
+    fun setAccessToken(accessToken: String) { token = accessToken }
+
+    /** The access token expired without a new one (clause 5.11.2): it goes, the identity keys stay. */
+    fun accessEnded() { token = null }
 
     /** Whether the last exchange was signed under this identity's InK or TrK (clause 5.3.2). */
     @Volatile var signedExchange = false
@@ -521,6 +531,19 @@ class GroupKeys(private val clock: () -> Long = { Mikey.nowNtp() - Mikey.NTP_EPO
         val now = clock()
         keys.compute(group) { _, held -> (held.orEmpty().filter { it.csbId != key.csbId && !expired(it, now) } + key) }
     }
+
+    /**
+     * TS 33.180 clause 5.7.3: wipes and drops the GMKs of [group], which the user was removed from; one that is also held
+     * for another group stays there. Whether one was held.
+     */
+    fun remove(group: String): Boolean {
+        val gone = keys.remove(group) ?: return false
+        for (key in gone) if (keys.values.none { held -> held.any { it.key === key.key } }) key.key.fill(0)
+        return true
+    }
+
+    /** TS 33.180 clause 5.11.2, last paragraph: wipes and drops every GMK. */
+    fun removeAll() { keys.keys.toList().forEach { remove(it) } }
 
     /** The GMK [group] uses now, or null when none is active yet. */
     fun active(group: String): KeyMessage? {

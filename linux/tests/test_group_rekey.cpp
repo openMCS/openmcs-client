@@ -131,7 +131,7 @@ void receiver_first(bool mcvideo) {
 //------------------------------------------------------------------------------
 // The sending end switches first: the receiver holds the new GMK already but waits for its Activation time (annex
 // E.6.4) by its own clock, which is behind the sender's: the packets under the new GMK are opened under it. Each end
-// sends under the GMK it selects (clause 5.7.1).
+// sends under the GMK it selects, the active one with the most recent Activation time (TS 33.180 clause 5.7.1 p4).
 void sender_first(bool mcvideo) {
   const std::string service = mcvideo ? "MCVideo" : "MCPTT";
   alice_now = bob_now = 1'900'000'000;

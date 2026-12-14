@@ -42,6 +42,17 @@ class GroupKeySubscriptionsTest {
         assertNull(subs.group("c1"))
     }
 
+    @Test fun `only the notifier's noresource or rejected says that the user left the group`() {
+        val subs = GroupKeySubscriptions()
+        subs.sent("c1", "sip:g1@mcx.test"); subs.accepted(dialog("c1"), 3600)
+        assertTrue(subs.revoked("c1", "terminated;reason=noresource"))
+        assertTrue(subs.revoked("c1", "Terminated ; reason=rejected;retry-after=5"))
+        for (state in listOf("terminated;reason=timeout", "terminated;reason=deactivated", "terminated", "active;expires=5", null))
+            assertTrue("$state", !subs.revoked("c1", state))
+        subs.takeDialogs() // ended by this client: its final NOTIFY says nothing on the membership
+        assertTrue(!subs.revoked("c1", "terminated;reason=noresource"))
+    }
+
     @Test fun `the groups subscribed are known, so a preconfigured group is subscribed to once`() {
         val subscriptions = GroupKeySubscriptions()
         subscriptions.sent("c1", "sip:operations@mcx.test")

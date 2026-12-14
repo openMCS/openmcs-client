@@ -36,6 +36,32 @@ class GroupKeysTest {
         assertEquals(2L, keys.active(group)?.csbId)
     }
 
+    /** TS 33.180 clause 5.7.3: the GMKs of a group the user left are wiped, those of other groups stay. */
+    @Test fun theKeysOfAGroupLeftAreWiped() {
+        val other = "sip:other@mcx.test"
+        fun key(id: Long) = KeyMessage(ByteArray(16) { 7 }, ByteArray(16), id, now + Mikey.NTP_EPOCH, KeyProperties(0, groups = listOf(group)))
+        val own = key(1); val next = key(2); val shared = key(3)
+        keys.add(group, own); keys.add(group, next); keys.add(group, shared); keys.add(other, shared)
+        assertTrue(keys.remove(group))
+        assertNull(keys.active(group))
+        assertNull(keys.byId(1))
+        assertTrue((own.key + next.key).all { it == 0.toByte() })
+        assertEquals(3L, keys.active(other)?.csbId)
+        assertTrue(shared.key.all { it == 7.toByte() })
+        assertTrue(!keys.remove(group))
+    }
+
+    /** TS 33.180 clause 5.11.2, last paragraph: every GMK is wiped when the user's access ends. */
+    @Test fun allKeysAreWipedWhenTheAccessEnds() {
+        fun key(id: Long) = KeyMessage(ByteArray(16) { 7 }, ByteArray(16), id, now + Mikey.NTP_EPOCH, KeyProperties(0, groups = listOf(group)))
+        val own = key(1); val shared = key(2)
+        keys.add(group, own); keys.add(group, shared); keys.add("sip:other@mcx.test", shared)
+        keys.removeAll()
+        assertTrue(keys.ids.isEmpty())
+        assertNull(keys.byId(2))
+        assertTrue((own.key + shared.key).all { it == 0.toByte() })
+    }
+
     @Test fun activationZeroMeansTheMessageTimeAndExpiredKeysGo() {
         keys.add(group, gmk(1, activation = 0, expiry = now + 10, sentAt = now - 5))
         assertEquals(1L, keys.active(group)?.csbId)

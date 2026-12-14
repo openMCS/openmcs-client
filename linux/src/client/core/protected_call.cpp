@@ -8,6 +8,8 @@
 
 #include "client.hpp"
 
+#include <openssl/crypto.h>
+
 namespace mcx {
 
 //------------------------------------------------------------------------------
@@ -178,6 +180,8 @@ void Client::subscribe_keys() {
       [this](const SipResponse &response) {
         if (response.status_code < 200) return;
         if (response.status_code >= 300) {
+          key_subscriptions_.erase(key_subscription_);
+          key_subscription_.clear();
           failure("group key subscription: " + std::to_string(response.status_code));
           return;
         }
@@ -430,6 +434,57 @@ void Client::update_key_subscriptions() {
     extra_key_subscriptions_[key_group] = dialog;
     key_subscriptions_[dialog] = key_group;
     event("group_key_subscription", {{"group_id", key_group}});
+  }
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.3: "if the GMK associated with the group ID is not associated with another group that the user
+// remains a member, the UE shall immediately and securely delete the GMK": the copy for media and MCData payloads
+// (group_keys_) and that of the key client.
+void Client::forget_group_key(const std::string &key_group) {
+  client_rules::forget_group_keys(
+      group_keys_, key_group,
+      [&](const std::string &other) {
+        return std::any_of(key_subscriptions_.begin(), key_subscriptions_.end(),
+                           [&](const auto &held) { return held.second == other; });
+      },
+      [](keying::KeyMessage &key) { OPENSSL_cleanse(key.key.data(), key.key.size()); });
+  if (keys_) keys_->forget_group(key_group);
+  event("group_key_deleted", {{"group_id", key_group}});
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.3, for a group without a key subscription (one selected before): the final NOTIFY of a
+// subscription says it otherwise, and ends a call under the key first.
+void Client::group_access_lost(const std::string &group) {
+  const auto selected = key_subscriptions_.find(key_subscription_);
+  if ((selected != key_subscriptions_.end() && selected->second == group) || extra_key_subscriptions_.contains(group))
+    return;
+  if (!dialog_.empty() && !call_group_.empty() && call_key_group_of(call_group_) == group) return;
+  if (std::any_of(group_keys_.begin(), group_keys_.end(), [&](const auto &held) {
+        const auto &properties = held.second.properties;
+        return properties && std::find(properties->groups.begin(), properties->groups.end(), group) != properties->groups.end();
+      }))
+    forget_group_key(group);
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7 with TS 24.481 clause 6.3.13.2.1: a user added back to a group needs its GMK, and the
+// subscription to it ended with the removal (clause 5.7.3). The selected group's is made again when none is held, the
+// further groups' by the update functions, which skip those held.
+void Client::group_access_given(const std::string &group) {
+  if (!protected_media()) return;
+  if (keys_ && authorized_) {
+    if (key_subscription_.empty() && key_group_of(this->group()) == group)
+      subscribe_keys();
+    else
+      update_key_subscriptions();
+  }
+  if (mcvideo_keys_ && mcvideo_authorized_) {
+    if (mcvideo_key_subscription_.empty() && mcvideo_group() == group)
+      mcvideo_subscribe_keys();
+    else
+      mcvideo_update_key_subscriptions();
   }
 }
 

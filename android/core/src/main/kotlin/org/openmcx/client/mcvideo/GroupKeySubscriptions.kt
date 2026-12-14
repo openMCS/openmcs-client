@@ -21,6 +21,7 @@ internal class GroupKeySubscriptions(private val clock: () -> Long = System::cur
     private val groups = ConcurrentHashMap<String, String>()
     private val dialogs = ConcurrentHashMap<String, Dialog>()
     private val refreshAt = ConcurrentHashMap<String, Long>()
+    private val closing: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** A SUBSCRIBE for [group] is sent with [callId]. */
     fun sent(callId: String, group: String) { groups[callId] = group }
@@ -38,7 +39,20 @@ internal class GroupKeySubscriptions(private val clock: () -> Long = System::cur
     }
 
     /** It was refused, or a NOTIFY ended it (Subscription-State terminated). */
-    fun ended(callId: String) { groups.remove(callId); dialogs.remove(callId); refreshAt.remove(callId) }
+    fun ended(callId: String) { groups.remove(callId); dialogs.remove(callId); refreshAt.remove(callId); closing.remove(callId) }
+
+    /**
+     * TS 33.180 clause 5.7.3 with RFC 6665 section 4.1.3: whether a NOTIFY with Subscription-State [state] on [callId]
+     * says that the user has no more part in the group: "terminated" with the reason "noresource" or "rejected", on a
+     * subscription this client did not end itself. Any other reason says nothing on the membership.
+     */
+    fun revoked(callId: String, state: String?): Boolean {
+        val parts = state.orEmpty().lowercase().split(';').map { it.trim().replace(" ", "") }
+        return parts.first() == "terminated" && callId !in closing && parts.any { it == "reason=noresource" || it == "reason=rejected" }
+    }
+
+    /** The subscription of [callId] with its group, when its dialog is known (a refused GMK: subscribed to again). */
+    fun held(callId: String): Pair<Dialog, String>? = dialogs[callId]?.let { d -> groups[callId]?.let { d to it } }
 
     /** When the next refresh is due (milliseconds of [clock]), or null when none is. */
     fun nextRefresh(): Long? = refreshAt.values.minOrNull()
@@ -63,7 +77,7 @@ internal class GroupKeySubscriptions(private val clock: () -> Long = System::cur
      * The dialogs to end, taken out so each is ended once. The group stays known by Call-ID, so the notifier's final
      * NOTIFY (Subscription-State terminated, RFC 6665 §4.1.2.3) is still answered.
      */
-    fun takeDialogs(): List<Dialog> = dialogs.keys.toList().mapNotNull { refreshAt.remove(it); dialogs.remove(it) }
+    fun takeDialogs(): List<Dialog> = dialogs.keys.toList().mapNotNull { refreshAt.remove(it); closing.add(it); dialogs.remove(it) }
 
     companion object {
         const val EVENT = "xcap-diff"
@@ -73,6 +87,12 @@ internal class GroupKeySubscriptions(private val clock: () -> Long = System::cur
          * expiration time for subscriptions within this package is 3600 seconds"; the GKTP subscriptions ask for it.
          */
         const val EXPIRES_SECONDS = 3600L
+        /**
+         * After a refused GMK the notifier drops the subscription (RFC 6665 §4.2.2): it is refreshed this much later,
+         * which subscribes again (an implementation choice, as the Linux client: after the 32 s of RFC 3261 timer F, in
+         * which a notifier that lost the answer still holds it).
+         */
+        const val RETRY_MS = 40_000L
 
         /**
          * RFC 6665 §4.1.2.1: the Expires of the 2xx "indicates the actual duration for which the subscription will

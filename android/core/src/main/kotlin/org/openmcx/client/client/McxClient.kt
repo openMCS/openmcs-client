@@ -140,6 +140,8 @@ interface ServiceHandler {
      * progress goes on under [csk] ([org.openmcx.client.mcvideo.CallProtection.rekeyControl]).
      */
     fun cskChanged(service: McService, csk: KeyMessage) {}
+    /** The access token expired without a new one: the service's GMKs and PCKs are wiped ([McxClient.deleteKeys]). */
+    fun accessEnded() {}
 }
 
 /**
@@ -275,6 +277,9 @@ class McxClient(
     private val cskReplacedUntil = java.util.concurrent.ConcurrentHashMap<McService, Long>()
     /** When the client's own CSK renewal ([renewDueCsks]) may be tried again after a failure, Unix seconds. */
     @Volatile private var cskRenewalRetryAt = 0L
+    /** The services whose authorisation could not be renewed with the renewed token, and when they are tried again. */
+    @Volatile private var renewalsDue: Set<McService> = emptySet()
+    @Volatile private var renewalRetryAt = 0L
 
     fun keysOf(service: McService): KeyClient? = keyClients[service]
     fun cskOf(service: McService): KeyMessage? = csks[service]
@@ -391,6 +396,28 @@ class McxClient(
     private fun dropCsks() { csks.clear(); cskUploads.clear(); cskReplaced.clear(); cskReplacedUntil.clear() }
 
     /**
+     * TS 33.180 clause 5.11.2: "When an access token expires because the IdMS cannot or will not refresh the existing
+     * access token for technical or authentication reasons, the following [...] keys shall be securely deleted from the
+     * UE; CSK(s), GMK(s), MuSiK, MKFC, MSCCK, KFC, DPPK, PCK, and identity based tokens". Called once the flow and its
+     * calls are gone ([start]). The KMS key material is not in the list and stays. A refresh token that IdMS refused is
+     * gone already ([refreshTokens]); one that could not be tried, IdMS being unreachable, is kept, so that the client
+     * comes back by itself (the clause makes no such distinction). As the Linux client's access_ended.
+     */
+    private fun deleteKeys() {
+        val held = csks.size + cskReplaced.size
+        (csks.values + cskReplaced.values).forEach { it.key.fill(0) }
+        dropCsks()
+        handlers.forEach { runCatching { it.accessEnded() } }
+        mcdataProtection?.accessEnded()
+        keyClients.values.forEach { it.accessEnded() }
+        tokens?.let { if (it.accessToken.isNotEmpty()) tokens = it.copy(accessToken = "") }
+        if (held > 0) event("the access ended: CSKs, GMKs, PCKs and the access token deleted")
+    }
+
+    /** Whether there is no valid access token any more. */
+    private fun accessOver() = (tokens?.expiresAt ?: 0) <= clock()
+
+    /**
      * The server answered the service authorisation of [service]: the CSK its upload replaced is no longer accepted for
      * received XML; the MCData one, after a success, for [ClientRules.CSK_REPLACED_GRACE_S] more ([cskReplacedUntil]).
      */
@@ -413,7 +440,7 @@ class McxClient(
     internal fun dropSelectedProfile(service: McService): Boolean = (selectedProfiles.remove(service) != null).also {
         if (it) event("${service.name} user profile: the selected one is not available, the activation's is used") }
 
-    internal fun requireToken(): String = tokens?.accessToken ?: throw IllegalStateException("not signed in")
+    internal fun requireToken(): String = tokens?.accessToken?.ifEmpty { null } ?: throw IllegalStateException("not signed in")
 
     @Volatile var tokens: Tokens? = null
         internal set // set by the module's tests too
@@ -579,7 +606,14 @@ class McxClient(
             var backoff = config.recovery.firstRetryMs
             while (isActive) {
                 // Logged off: nothing starts again until the user logs on. Signed out by IdMS: until the user signs in.
-                if (loggedOff) logOnRequest.await()
+                if (loggedOff) {
+                    // The tokens and keys kept through a log-off go when the access token expires (clause 5.11.2).
+                    val left = ((tokens?.expiresAt ?: 0) - clock()).coerceAtLeast(0)
+                    if (withTimeoutOrNull(left * 1000) { logOnRequest.await() } == null) {
+                        if (accessOver()) deleteKeys()
+                        logOnRequest.await()
+                    }
+                }
                 if (signedOut) signInRequest.await()
                 try {
                     run()
@@ -587,6 +621,7 @@ class McxClient(
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    if (accessOver()) deleteKeys()
                     if (loggedOff) { setPhase("logged-off"); continue }
                     if (signedOut) { setPhase("signed-out"); continue }
                     event("start-up failed: ${e.message}")
@@ -776,8 +811,20 @@ class McxClient(
         refreshTokens()
         // A refused service is not authorised again here: its retry ([retryService]) takes the new token. One service's
         // failure does not keep the others from their renewal (each with a new CSK); the first is thrown.
+        renewAuthorisations(listOf(McService.MCPTT, McService.MCDATA, McService.MCVIDEO))
+            ?.let { if (throwServiceFailure) throw it else _status.update { s -> s.copy(lastError = it.message) } }
+    }
+
+    /**
+     * The authorisations of [services], those authorised, again with the access token held; returns the first failure.
+     * A failed one (no new CSK while the KMS cannot be reached, for example) is tried again after
+     * [ClientRules.CSK_RENEWAL_RETRY_S] ([housekeeping]): the server ends an authorisation with the token it holds. As
+     * the Linux client's renew_authorizations.
+     */
+    private suspend fun renewAuthorisations(services: Collection<McService>): Exception? {
         var failure: Exception? = null
-        for (service in listOf(McService.MCPTT, McService.MCDATA, McService.MCVIDEO)) {
+        val failed = mutableSetOf<McService>()
+        for (service in services) {
             if (!serviceState(service).authorised) continue
             try {
                 authorise(service)
@@ -785,10 +832,13 @@ class McxClient(
                 throw e
             } catch (e: Exception) {
                 event("${service.name} service authorisation renewal failed: ${e.message}")
+                failed += service
                 if (failure == null) failure = IllegalStateException("${service.name} service authorisation renewal: ${e.message}", e)
             }
         }
-        failure?.let { if (throwServiceFailure) throw it else _status.update { s -> s.copy(lastError = it.message) } }
+        renewalsDue = failed
+        renewalRetryAt = clock() + ClientRules.CSK_RENEWAL_RETRY_S
+        return failure
     }
 
     private suspend fun refreshTokens() {
@@ -804,6 +854,8 @@ class McxClient(
                         signedOutByIdms("IdMS refused the refresh token: sign in again")
                         throw e
                     }
+                    // TS 33.180 clause 5.11.2: a refused refresh token is not kept, also when the password fails too.
+                    tokens = current.copy(refreshToken = null)
                     null
                 }
             }
@@ -1119,20 +1171,29 @@ class McxClient(
 
     /** Told of each group document read (MCPTT: the temporary group formed from the group, TS 24.380 §13.3.3 2. A)). */
     @Volatile var groupDocumentRead: ((GroupDocument) -> Unit)? = null
+    /** Told of each group whose changed document the GMS refuses (403) or no longer has (404). */
+    @Volatile var groupAccessLost: ((String) -> Unit)? = null
+    /** Told of each group whose changed document the GMS gives this user, who may have been added back to it. */
+    val groupAccessGiven = java.util.concurrent.CopyOnWriteArrayList<(String) -> Unit>()
 
     /** The temporary group [uri] is torn down (TS 24.481 §6.3.15): no group document held says so any more. */
     internal fun temporaryGroupRemoved(uri: String) {
         groupDocuments = groupDocuments.mapValues { (_, d) -> if (uri in d.regroupedInto) d.copy(regroupedInto = d.regroupedInto - uri) else d }
     }
 
-    private suspend fun readGroupDocument(group: String, token: String) {
+    private suspend fun readGroupDocument(group: String, token: String, changed: Boolean = false) {
         runCatching { documents.group(group, token) }
             .onSuccess {
                 groupDocuments = groupDocuments + (group to it)
                 groupDocumentRead?.invoke(it)
                 event("group $group: services ${it.services.map { s -> s.substringAfterLast('.') }}")
+                if (changed) groupAccessGiven.forEach { told -> told(group) }
             }
-            .onFailure { event("group $group: ${it.message}") }
+            .onFailure {
+                event("group $group: ${it.message}")
+                // TS 33.180 clause 5.7.3: no member any more, or no such group (as the Linux client).
+                if (changed && (it as? org.openmcx.client.documents.DocumentError)?.status in listOf(403, 404)) groupAccessLost?.invoke(group)
+            }
     }
 
     /** Take new tokens, once they name this client and user. */
@@ -1142,6 +1203,7 @@ class McxClient(
         config.mcdata?.let { if (t.mcdataId != null && t.mcdataId != it.userId) throw IllegalStateException("token MCData ID ${t.mcdataId}") }
         config.mcvideo?.let { if (t.mcvideoId != null && t.mcvideoId != it.userId) throw IllegalStateException("token MCVideo ID ${t.mcvideoId}") }
         tokens = t
+        keyClients.values.forEach { it.setAccessToken(t.accessToken) }
         tokenLifetime = (t.expiresAt - clock()).coerceAtLeast(0)
         _status.update { it.copy(tokenExpiresAt = t.expiresAt) }
     }
@@ -1837,8 +1899,8 @@ class McxClient(
         val changed = runCatching { DocumentSubscriptions.parse(diff) }.getOrElse { event("group document NOTIFY: ${it.message}"); return }
         for (document in changed) {
             val group = DocumentSubscriptions.groupOf(document.selector) ?: continue
-            if (document.newEtag == null) { groupDocuments = groupDocuments - group; event("group $group: document removed"); continue }
-            readGroupDocument(group, token)
+            if (document.newEtag == null) { groupDocuments = groupDocuments - group; event("group $group: document removed"); groupAccessLost?.invoke(group); continue }
+            readGroupDocument(group, token, changed = true)
         }
     }
 
@@ -2352,6 +2414,7 @@ class McxClient(
 
     private suspend fun housekeeping() {
         val started = clock()
+        var tokenRetryAt = 0L
         var nextSubscription = started + 3000 // the MCPTT server grants 3600 s (contract §5.1)
         while (scope.isActive) {
             delay(5_000)
@@ -2359,7 +2422,28 @@ class McxClient(
             expireDocumentSubscriptions()
             val t = tokens
             if (t != null && t.expiresAt - now < renewalLead()) {
-                renewToken()
+                if (now >= tokenRetryAt) try {
+                    renewToken()
+                    setPhase("ready")
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // IdMS unreachable, for example: tried again while the token lasts (uncaught, it would end this loop).
+                    if (signedOut) return
+                    event("access token renewal failed: ${e.message}")
+                    _status.update { it.copy(lastError = "access token renewal: ${e.message}") }
+                    tokenRetryAt = now + ClientRules.CSK_RENEWAL_RETRY_S
+                }
+                if (accessOver()) {
+                    // TS 33.180 clause 5.11.2: the services end and the keys go ([start]), which then registers again and
+                    // signs in as at the start (clause 5.1.1, limited service until IdMS answers).
+                    event("the access token expired without a new one")
+                    ua.flow?.close(IllegalStateException("the access token expired"))
+                    imsAka?.close()
+                    return
+                }
+            } else if (renewalsDue.isNotEmpty() && now >= renewalRetryAt && !loggedOff && !signedOut) {
+                renewAuthorisations(renewalsDue)
                 setPhase("ready")
             }
             renewDueCsks(now)

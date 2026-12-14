@@ -116,6 +116,17 @@ target_compile_options(test_group_rekey PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(test_group_rekey PRIVATE mcx_core)
 add_test(NAME group_rekey COMMAND test_group_rekey)
 
+# The checks of a received GMK (TS 33.180 clause 5.7.2) and of an ID token (annex B.11.1), as the client has them from
+# openmcs-server: the first with a stub KMS in place of HttpClient.
+add_executable(test_group_key_receipt tests/test_group_key_receipt.cpp ${OPENMCX_SERVER_DIR}/src/security/key_client.cpp)
+target_compile_options(test_group_key_receipt PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(test_group_key_receipt PRIVATE mcx_keying mcx_core)
+add_test(NAME group_key_receipt COMMAND test_group_key_receipt)
+add_executable(test_id_token tests/test_id_token.cpp)
+target_compile_options(test_id_token PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(test_id_token PRIVATE mcx_core)
+add_test(NAME id_token COMMAND test_id_token)
+
 # The gate of required XML protection (src/client/core/xml_gate.hpp): no message under it without the service's CSK.
 add_executable(test_xml_gate tests/test_xml_gate.cpp)
 target_include_directories(test_xml_gate PRIVATE src/client/core)
@@ -170,7 +181,7 @@ add_library(mcx_sip_without_engine STATIC
 target_include_directories(mcx_sip_without_engine PRIVATE ${OPENMCX_SERVER_DIR}/src/sip_common
     ${OPENMCX_SERVER_DIR}/src/media)
 target_link_libraries(mcx_sip_without_engine PUBLIC mcx_core mcx_keying mcx_ims_aka)
-foreach(feature emergency_states private_states group_states rest_states presession_24380 floor_24380
+foreach(feature access_ended emergency_states private_states group_states rest_states presession_24380 floor_24380
         ue_configuration)
     add_executable(test_${feature} tests/test_${feature}.cpp)
     target_compile_options(test_${feature} PRIVATE -Wall -Wextra -Wpedantic)

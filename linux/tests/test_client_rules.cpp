@@ -1090,6 +1090,37 @@ static void test_store_search() {
   check(refused, "an unknown folder word");
 }
 
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.3: which end of a key subscription means that the user was removed from the group, and which GMKs
+// are then deleted.
+void test_group_key_removal() {
+  using mcx::client_rules::forget_group_keys;
+  using mcx::client_rules::group_key_revoked;
+  check(group_key_revoked("terminated;reason=noresource"), "no resource: removed");
+  check(group_key_revoked("Terminated ; reason=Rejected;retry-after=5"), "rejected: removed");
+  for (const auto *state : {"terminated;reason=timeout", "terminated;reason=deactivated", "terminated",
+                            "active;reason=noresource", "terminated;reason=noresources", ""})
+    check(!group_key_revoked(state), "not a removal");
+
+  struct Properties {
+    std::vector<std::string> groups;
+  };
+  struct Key {
+    int material = 7;
+    std::optional<Properties> properties;
+  };
+  const std::string left = "sip:left@mcx.test", other = "sip:other@mcx.test", former = "sip:former@mcx.test";
+  std::map<int, Key> keys{{1, {7, Properties{{left}}}}, {2, {7, Properties{{left}}}}, {3, {7, Properties{{other}}}},
+                          {4, {7, Properties{{left, other}}}}, {5, {7, Properties{{left, former}}}}, {6, {}}};
+  int wiped = 0;
+  forget_group_keys(keys, left, [&](const std::string &group) { return group == other; }, [&](Key &key) {
+    key.material = 0;
+    ++wiped;
+  });
+  check(wiped == 3 && keys.size() == 3 && keys.contains(3) && keys.contains(4) && keys.contains(6),
+        "every GMK of the group goes, one shared with a group the user is still in stays");
+}
+
 int main() {
   test_store_search();
   Clause_9_2_1_4_CskRenewalDue();
@@ -1128,6 +1159,7 @@ int main() {
   test_adhoc_priority_states();
   test_ambient_release_info();
   test_extension_controller_psi();
+  test_group_key_removal();
   if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
   return failures ? 1 : 0;
 }

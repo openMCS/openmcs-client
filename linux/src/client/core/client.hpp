@@ -412,6 +412,17 @@ class Client {
   // the selected group's: the monitored groups and the preconfigured groups of the regroups it was told of. New ones
   // are subscribed, those no longer needed end (RFC 6665 section 4.1.2.3).
   void update_key_subscriptions();
+  // TS 33.180 clause 5.7.3: deletes the MCPTT and MCData GMK of a group the user was removed from.
+  void forget_group_key(const std::string &key_group);
+  // The same for a group whose document the GMS no longer gives, when no key subscription to the group says it.
+  void group_access_lost(const std::string &group);
+  // A changed group document that the GMS gives this user: the key subscriptions that ended when the user was removed
+  // from a group are made again (TS 24.481 clause 6.3.13.2.1), now that the user is back in it.
+  void group_access_given(const std::string &group);
+  // A refused GMK: the notifier drops the subscription (RFC 6665 section 4.2.2), so it is refreshed this much later,
+  // which subscribes again (an implementation choice: after the 32 s of RFC 3261 timer F, in which a notifier that
+  // lost the answer still holds it).
+  static constexpr std::int64_t key_retry_s = 40;
 
   // The further GKTP subscriptions (update_key_subscriptions): group -> dialog, and when each dialog is refreshed
   // (Unix seconds; 0: none due, key_refresh_time).
@@ -1165,6 +1176,8 @@ class Client {
   void log_off_command();
   void end_service_subscriptions(bool send = true);
   void drop_service_state();
+  // TS 33.180 clause 5.11.2: the access token expired without a new one (core/tokens.cpp).
+  void access_ended();
   void finish_log_off();
   void log_on_command();
   // RFC 3261 section 10.2 and TS 24.379 clause 7.2.2: SIP registration, then the service authorisation.
@@ -3807,9 +3820,12 @@ public:
   Handoff handoff_;
   BackgroundJob token_job_{handoff_};
 
+  // The renewal planned last: an earlier one no longer runs.
+  unsigned token_renewal_plan_ = 0;
   void schedule_token_renewal();
 
   void renew_token();
+  void renew_authorizations(const std::vector<std::string> &services);
 
   void reauthorize(std::uint64_t csk_outlive_unix = 0);
 

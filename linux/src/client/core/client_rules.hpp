@@ -1572,4 +1572,38 @@ inline std::string store_folder_query(const std::vector<std::string> &words, con
   return "?listFilter=" + filter + "&path=Yes" + query;
 }
 
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.3 with RFC 6665 section 4.1.3: whether the Subscription-State of a key subscription says that the
+// user has no more part in the group: "terminated" with the reason "noresource" or "rejected". Any other reason (a
+// timeout, a notifier that goes away), or none, says nothing on the membership.
+inline bool group_key_revoked(std::string_view state) {
+  std::string text;
+  for (const char c : state)
+    if (c != ' ' && c != '\t') text += static_cast<char>(c >= 'A' && c <= 'Z' ? c + 32 : c);
+  if (!text.starts_with("terminated;")) return false;
+  text += ';';
+  return text.find(";reason=noresource;") != std::string::npos || text.find(";reason=rejected;") != std::string::npos;
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7.3: takes the GMKs of [group] out of [keys], wiping each with [wipe]; one that is also a GMK of
+// another group the user is still in ([member]) stays.
+template <class Keys, class Member, class Wipe>
+void forget_group_keys(Keys &keys, const std::string &group, Member member, Wipe wipe) {
+  for (auto held = keys.begin(); held != keys.end();) {
+    const auto &properties = held->second.properties;
+    bool of_group = false, shared = false;
+    if (properties)
+      for (const auto &other : properties->groups) {
+        of_group |= other == group;
+        shared |= other != group && member(other);
+      }
+    if (of_group && !shared) {
+      wipe(held->second);
+      held = keys.erase(held);
+    } else
+      ++held;
+  }
+}
+
 } // namespace mcx::client_rules

@@ -1587,12 +1587,15 @@ void Client::mcvideo_server_call(const std::string &session_type, const std::str
   info.session_type = session_type;
   info.client_id = client_id();
   info.video_pull_url = url;
+  // TS 33.180 clauses 7.2.7.2 and 7.2.8.2: "the PCK shall be encrypted to the identity of the MCVideo server".
+  const auto pck = mcvideo_offer_pck(call.peer);
   call.dialog = sip_.invite(
       mcvideo_service_uri(), mcvideo_initial_offer(call), {{mcvideo_service.info_mime, service_info_xml(info, mcvideo_service)}},
       [this, generation = call.generation](const SipResponse &response) {
         mcvideo_invite_answered(generation, response);
       },
       headers);
+  if (pck) mcvideo_bind_pck(*pck, true);
   event("mcvideo_server_call_requested", {{"session_type", session_type}, {"url", url}});
 }
 

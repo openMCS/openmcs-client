@@ -349,11 +349,27 @@ class McvideoService(
         else requireRight(it, "allow-activate-adhoc-group-emergency-alert", "ad hoc group emergency alert")
     }
 
+    /** §22.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one. */
+    private fun wantedKeyGroups(): Collection<String> =
+        org.openmcx.client.mcptt.AdhocSecurity.keyGroups(config.groups + config.chatGroups, config.adhocSecurityGroups)
+
+    // TS 33.180 clause 5.7 with TS 24.481 §6.3.13.2.1: a user added back to a group needs its GMK, and the subscription
+    // to it ended with the removal (clause 5.7.3): made again, and refreshed again (as the Linux client).
+    init {
+        client.groupAccessGiven += { group ->
+            if (client.config.security?.protectMedia == true && client.status.value.mcvideo.authorised && group in wantedKeyGroups()) scope.launch {
+                val token = client.tokens?.accessToken
+                if (token != null && group !in keySubscriptions.groupsSubscribed()) {
+                    withContext(NonCancellable) { subscribeGroupKey(group, token) }
+                    if (client.status.value.mcvideo.authorised && keyRefresh?.isActive != true) keyRefresh = scope.launch { refreshGroupKeys() }
+                }
+            }
+        }
+    }
+
     private suspend fun subscribeGroupKeys() {
         val token = client.tokens?.accessToken ?: return
-        // §22.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one.
-        for (group in org.openmcx.client.mcptt.AdhocSecurity.keyGroups(config.groups + config.chatGroups, config.adhocSecurityGroups))
-            subscribeGroupKey(group, token)
+        for (group in wantedKeyGroups()) subscribeGroupKey(group, token)
     }
 
     /**
@@ -437,20 +453,50 @@ class McvideoService(
     private suspend fun keyNotify(group: String, tx: ServerTransaction) {
         val request = tx.request
         if (request.headers["Subscription-State"]?.startsWith("terminated") == true) {
-            tx.respond(200); keySubscriptions.ended(request.callId); return
+            tx.respond(200)
+            val removed = keySubscriptions.revoked(request.callId, request.headers["Subscription-State"])
+            keySubscriptions.ended(request.callId)
+            if (removed) removedFrom(group)
+            return
         }
         val security = client.config.security
         val keys = client.videoKeys
         val gms = security?.gmsUri; val root = security?.xcapRoot
         if (keys == null || gms == null || root == null || request.contentType?.startsWith("application/xcap-diff+xml") != true) { tx.respond(400); return }
-        tx.respond(200)
-        try {
-            val key = keys.openGroupMessage(gms, group, KmsDocuments.parseGktpXcapDiff(String(request.body), group, root))
-            groupKeys.add(group, key)
-            event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
-            rekeyCalls(group, key)
+        val key = try {
+            keys.openGroupMessage(gms, group, KmsDocuments.parseGktpXcapDiff(String(request.body), group, root))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // TS 33.180 clause 5.7.2 step 2: "Should any of these checks fail, an error shall be returned to the GMS."
             event("group key for $group refused: ${e.message}")
+            tx.respond(400)
+            scope.launch {
+                delay(GroupKeySubscriptions.RETRY_MS)
+                keySubscriptions.held(request.callId)?.let { (dialog, held) -> withContext(NonCancellable) { refreshGroupKey(dialog, held) } }
+            }
+            return
+        }
+        groupKeys.add(group, key)
+        tx.respond(200)
+        event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
+        rekeyCalls(group, key)
+    }
+
+    /** The calls under the GMK of [group]. */
+    private fun callsKeyedWith(group: String) = _calls.value.filter {
+        it.state != "released" && it.media?.protection is CallProtection.Group && (it.securityGroup ?: it.groupId) == group
+    }
+
+    /**
+     * TS 33.180 clause 5.7.3: the user was removed from [group]: the calls keyed with its GMK end, then the GMK is deleted
+     * (as the Linux client).
+     */
+    private fun removedFrom(group: String) {
+        val calls = callsKeyedWith(group)
+        scope.launch {
+            for (call in calls) runCatching { hangup(call) }.onFailure { event("call ${call.id}: ${it.message}") }
+            // Back in the group meanwhile: a new subscription holds the key.
+            if (group !in keySubscriptions.groupsSubscribed() && groupKeys.remove(group)) event("group key for $group deleted: no longer a member")
         }
     }
 
@@ -905,12 +951,12 @@ class McvideoService(
         val transmissionControl = call.transmissionControl
         val target = call.peer
         // §10.2.2.2.1 step 11, §15.2.1.1 with TS 33.180 7.4: a protected one-to-one call's media under a PCK we
-        // generate for the called MCVideo ID, offered in a=key-mgmt. The media of calls with the server itself stay
-        // clear.
+        // generate for the called MCVideo ID, offered in a=key-mgmt; for a push to or a pull from the server, for its PSI
+        // (TS 33.180 7.2.7.2, 7.2.8.2: "encrypted to the identity of the MCVideo server").
         // A call to an alias is keyed once the server names the user who holds it (the 300, then the call to them).
         // §22.2.2.1.1: an ad hoc group call needs <allow-adhoc-group-call-support> "true" in the service configuration.
         if (call.isAdhoc && call.rejoinUri == null && !adhocSupported()) throw CallError("ad hoc group calls are not allowed (service configuration)")
-        val pck = if (protectedMedia && !call.isGroup && !call.withServer && !call.toAlias) {
+        val pck = if (protectedMedia && !call.isGroup && !call.toAlias) {
             val keys = client.videoKeys ?: throw CallError("no MCVideo keys for a protected call")
             val who = target ?: throw CallError("no one to call")
             // §10.2.2.2.1 step 8 d) with §6.2.8.3.9: keyed to the KMS of the called user: the user profile's
@@ -924,7 +970,7 @@ class McvideoService(
             keys.makePck(who, kms, mislabelled = mislabelNextPckKms.also { mislabelNextPckKms = null })
         } else null
         // TS 24.581 §13.3.2 2.: a call with the MCVideo server itself (recording, playback) has its transmission control under
-        // the CSK too; its media stay in the clear (no PCK, no GMK).
+        // the CSK too.
         // A protected group or chat call's media under the group's GMK (TS 33.180 7.3).
         // An ad hoc call's GMK is the one of the preconfigured group the 2xx names (§22.2.2.1.1 2xx step 3): its offer
         // is protected ([adhocProtected]) and keyed then; transmission control under the CSK when floor control is
@@ -1996,6 +2042,9 @@ class McvideoService(
         }
         preSession.cskChanged(csk)
     }
+
+    /** TS 33.180 clause 5.11.2: the GMKs go; the subscriptions that bring them went with the flow. */
+    override fun accessEnded() = groupKeys.removeAll()
 
     override suspend fun flowLost() { preSession.flowLost(); _calls.value.forEach { release(it, "connection lost") } }
 

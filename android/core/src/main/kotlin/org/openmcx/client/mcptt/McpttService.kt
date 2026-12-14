@@ -356,6 +356,13 @@ class McpttService(
 
     // TS 33.180 clause 8.4: the GMK of a group also protects MCData payloads for its MC group IDs (as the Linux client).
     init { client.mcpttGroupKeys = groupKeys; client.mcpttGroupKeyFetch = { group -> adhocGroupKey(group) } }
+
+    // TS 33.180 clause 5.7.3, for a group without a key subscription: the final NOTIFY of one says it otherwise.
+    init {
+        client.groupAccessLost = { group ->
+            if (group !in keySubscriptions.groupsSubscribed() && callsKeyedWith(group).isEmpty() && groupKeys.remove(group)) event("group key for $group deleted: no access to the group")
+        }
+    }
     private val keySubscriptions = GroupKeySubscriptions()
 
     /** The group whose GMK keys a call on [group] (TS 24.380 §13.3.3, TS 33.180 §7.3.11, §7.3.12). */
@@ -375,13 +382,33 @@ class McpttService(
     }
     private var keyRefresh: Job? = null
 
+    /**
+     * §17.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one.
+     * TS 24.282 §24.1: and those of MCData ad hoc groups, whose payloads they protect (`mcdata.adhoc_security_groups`).
+     */
+    private fun wantedKeyGroups(): Collection<String> {
+        val mcdataAdhoc = client.config.mcdata?.takeIf { it.protectPayload }?.adhocSecurityGroups.orEmpty()
+        return AdhocSecurity.keyGroups(config.groups, config.adhocSecurityGroups + mcdataAdhoc)
+    }
+
+    // TS 33.180 clause 5.7 with TS 24.481 §6.3.13.2.1: a user added back to a group needs its GMK, and the subscription
+    // to it ended with the removal (clause 5.7.3): made again, and refreshed again (as the Linux client).
+    init {
+        client.groupAccessGiven += { group ->
+            if (protectedMedia && client.status.value.mcptt.authorised && group in wantedKeyGroups()) scope.launch {
+                val token = client.tokens?.accessToken; val gms = config.gmsSubscriptionPsi
+                if (token != null && gms != null && group !in keySubscriptions.groupsSubscribed()) {
+                    withContext(NonCancellable) { subscribeGroupKey(gms, group, token) }
+                    if (client.status.value.mcptt.authorised && keyRefresh?.isActive != true) keyRefresh = scope.launch { refreshGroupKeys() }
+                }
+            }
+        }
+    }
+
     private suspend fun subscribeGroupKeys() {
         val token = client.tokens?.accessToken ?: return
         val gms = config.gmsSubscriptionPsi ?: run { event("group key subscription: no GMS-URI configured"); return }
-        // §17.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one.
-        // TS 24.282 §24.1: and those of MCData ad hoc groups, whose payloads they protect (`mcdata.adhoc_security_groups`).
-        val mcdataAdhoc = client.config.mcdata?.takeIf { it.protectPayload }?.adhocSecurityGroups.orEmpty()
-        for (group in AdhocSecurity.keyGroups(config.groups, config.adhocSecurityGroups + mcdataAdhoc)) subscribeGroupKey(gms, group, token)
+        for (group in wantedKeyGroups()) subscribeGroupKey(gms, group, token)
         config.groups.flatMap { client.groupDocuments[it]?.regroupedInto.orEmpty() }.distinct().forEach { obtainGroupKey(it) }
     }
 
@@ -478,20 +505,50 @@ class McpttService(
     private suspend fun keyNotify(group: String, tx: ServerTransaction) {
         val request = tx.request
         if (request.headers["Subscription-State"]?.startsWith("terminated") == true) {
-            tx.respond(200); keySubscriptions.ended(request.callId); return
+            tx.respond(200)
+            val removed = keySubscriptions.revoked(request.callId, request.headers["Subscription-State"])
+            keySubscriptions.ended(request.callId)
+            if (removed) removedFrom(group)
+            return
         }
         val security = client.config.security
         val keys = client.keysOf(McService.MCPTT)
         val gms = security?.gmsUri; val root = security?.xcapRoot
         if (keys == null || gms == null || root == null || request.contentType?.startsWith(GroupKeySubscriptions.ACCEPT) != true) { tx.respond(400); return }
-        tx.respond(200)
-        try {
-            val key = keys.openGroupMessage(gms, group, KmsDocuments.parseGktpXcapDiff(String(request.body), group, root))
-            groupKeys.add(group, key)
-            event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
-            rekeyCalls(group, key)
+        val key = try {
+            keys.openGroupMessage(gms, group, KmsDocuments.parseGktpXcapDiff(String(request.body), group, root))
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // TS 33.180 clause 5.7.2 step 2: "Should any of these checks fail, an error shall be returned to the GMS."
             event("group key for $group refused: ${e.message}")
+            tx.respond(400)
+            scope.launch {
+                delay(GroupKeySubscriptions.RETRY_MS)
+                keySubscriptions.held(request.callId)?.let { (dialog, held) -> withContext(NonCancellable) { refreshGroupKey(dialog, held) } }
+            }
+            return
+        }
+        groupKeys.add(group, key)
+        tx.respond(200)
+        event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
+        rekeyCalls(group, key)
+    }
+
+    /** The calls under the GMK of [group]. */
+    private fun callsKeyedWith(group: String) = _calls.value.filter {
+        it.state != "released" && it.media?.protection is CallProtection.Group && (it.securityGroup ?: it.groupId) == group
+    }
+
+    /**
+     * TS 33.180 clause 5.7.3: the user was removed from [group]: the calls keyed with its GMK end, then the GMK is deleted
+     * (as the Linux client).
+     */
+    private fun removedFrom(group: String) {
+        val calls = callsKeyedWith(group)
+        scope.launch {
+            for (call in calls) runCatching { hangup(call, releaseAll = false) }.onFailure { event("call ${call.id}: ${it.message}") }
+            // Back in the group meanwhile: a new subscription holds the key.
+            if (group !in keySubscriptions.groupsSubscribed() && groupKeys.remove(group)) event("group key for $group deleted: no longer a member")
         }
     }
 
@@ -2218,6 +2275,9 @@ class McpttService(
         preSession.flowLost()
         _calls.value.forEach { release(it, "connection lost") }
     }
+
+    /** TS 33.180 clause 5.11.2: the GMKs go; the subscriptions that bring them went with the flow. */
+    override fun accessEnded() = groupKeys.removeAll()
 
     /** The user logs off: every call is left (BYE, or CANCEL while calling), as by hang-up. */
     override suspend fun logOff() {

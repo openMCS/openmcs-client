@@ -391,6 +391,7 @@ class Video(Lab):
         url = self.wait("the server's recording URL", lambda: (self.active(a) or {}).get("push_url"), timeout=15)
         time.sleep(self.seconds)
         sent = self.cmd(a, "video-hashes").get("sent", {})
+        self.server_protection("push to server", a)
         self.cmd(a, "video-hangup")
         self.check("push to server: recorded, with a URL", bool(url) and len(sent) >= 30, url=url, pictures=len(sent))
         self.wait("released", lambda: self.active(a) is None, timeout=10)
@@ -403,6 +404,7 @@ class Video(Lab):
             still = still + 1 if now == last else 0
             last = now
         got = self.cmd(b, "video-hashes").get("received", {})
+        self.server_protection("pull from server", b)
         common = [k for k in got if k in sent]
         same = sum(1 for k in common if sent[k] == got[k])
         self.check(f"pull from server: {b} plays the recording, pictures identical to {a}'s (same SSRC and timestamps)",
@@ -478,6 +480,12 @@ class Video(Lab):
         self.rows.append({"call": "camera switch", "from": a, "to": b, "pictures_sent": sent, "pictures_decoded": received, "identical": f"{same}/{total}"})
         self.cmd(a, "video-hangup")
         self.wait("released", lambda: self.active(a) is None and self.active(b) is None, timeout=10)
+
+    def server_protection(self, title: str, role: str) -> None:
+        """TS 33.180 7.2.7.2 and 7.2.8.2: on a protected lab the call with the server has a PCK of its own; without, none."""
+        call, keyed = self.active(role) or {}, self.protected_lab
+        self.check(f"{title}: the media is {'under a PCK' if keyed else 'in the clear'}",
+                   bool(call.get("protected")) == keyed and bool(call.get("pck_id")) == keyed, protected=call.get("protected"), pck_id=call.get("pck_id"))
 
     def capture(self, seconds_hint: float):
         """A packet capture of MCVideo's media ports at the MCVideo server, while the caller's block runs."""

@@ -736,7 +736,9 @@ std::optional<SipResponse> Client::group_document_notify(const SipMessage &messa
     for (std::size_t quote; (quote = etag.find("&quot;")) != std::string::npos;) etag.replace(quote, 6, "\"");
     entry["etag"] = etag;
     entry["removed"] = entry["etag"].get<std::string>().empty();
-    if (!entry["removed"].get<bool>()) {
+    if (entry["removed"].get<bool>())
+      schedule([this, group] { group_access_lost(group); });
+    else {
       schedule([this, group] {
         // TS 24.481 clause 6.3.3.2.2: retrieve the changed group document.
         const auto response = http_.request("GET", groups_xcap() + "/global/byGroupID/" + xcap_segment(group), {},
@@ -744,6 +746,9 @@ std::optional<SipResponse> Client::group_document_notify(const SipMessage &messa
         auto &document = group_documents_[group];
         document["fetch_status"] = response.status;
         if (response.status == 200) note_group_document(group, response.body); // TS 24.379 clause 10.1.1.2.1.1
+        if (response.status == 200) group_access_given(group);
+        // TS 33.180 clause 5.7.3: no member any more, or no such group.
+        if (response.status == 403 || response.status == 404) group_access_lost(group);
         if (response.status == 200)
           event("document_retrieved",
                 {{"resource", "/org.openmobilealliance.groups/global/byGroupID/" + xcap_segment(group)},

@@ -15,6 +15,10 @@ import javax.net.ssl.SSLSocketFactory
  * V19.5.0 clause 6.1.2 refers to through TS 33.310 annex E. TLS 1.2 and TLS 1.3 (clause 6.2.1); for TLS 1.2 only ECDHE
  * with AEAD (clause 6.2.3); TLS 1.3 with the platform's AEAD suites (clause 6.2.2, RFC 8446 section 9.1). Conscrypt
  * offers no finite field Diffie-Hellman groups.
+ *
+ * Deviation: Android offers rsa_pkcs1_sha1 in signature_algorithms, last, though "MD5 and SHA-1 shall not be supported"
+ * (clause 6.2.1). The platform has no setting for it: SSLParameters has no signature schemes up to API 37, and its
+ * AlgorithmConstraints change nothing in the offer (tried on API 36). The OpenMCS servers never choose it.
  */
 object TlsProfile {
     val PROTOCOLS = arrayOf("TLSv1.3", "TLSv1.2")
