@@ -1491,6 +1491,24 @@ void test_rules_based_affiliation() {
         "TS 24.281 8.2.1.7.3: back within the area the client affiliates to the group again");
 }
 
+//------------------------------------------------------------------------------
+// TS 24.484 clauses 8.4.2.1 and 9.4.2.1: <on-network>, with the resource priorities, is optional. Without them an
+// emergency or imminent peril request goes without the Resource-Priority header field; it is not refused.
+void test_priority_without_values() {
+  auto c = video_client();
+  mcx::McpttInfo emergency, imminent;
+  emergency.emergency = true;
+  imminent.imminent_peril = true;
+  check(c->priority_headers(emergency).size() == 1 && c->mcvideo_priority_headers(emergency).size() == 1,
+        "the emergency Resource-Priority of the service configuration documents");
+  c->service_priorities_["mcptt"] = {};
+  c->service_priorities_.erase("mcvideo");
+  for (const auto &info : {emergency, imminent})
+    check(c->priority_headers(info).empty() && c->mcvideo_priority_headers(info).empty(),
+          "no Resource-Priority and no refusal without resource priorities");
+}
+
+//------------------------------------------------------------------------------
 int main() {
   using Test = void (*)();
   const std::pair<const char *, Test> tests[] = {
@@ -1512,6 +1530,7 @@ int main() {
       {"ambient_originating", test_ambient_originating},
       {"ambient_terminating", test_ambient_terminating},
       {"rules_based_affiliation", test_rules_based_affiliation},
+      {"priority_without_values", test_priority_without_values},
   };
   for (const auto &[name, test] : tests) {
     try {

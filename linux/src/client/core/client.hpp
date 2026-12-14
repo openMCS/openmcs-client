@@ -495,6 +495,7 @@ class Client {
     std::string user, functional_alias;
     std::uint32_t ssrc = 0;
     Json location;
+    bool received = true; // within the <Max-Simul-Trans-N5> of the UE configuration (limit_talkers)
     std::uint64_t packets = 0;
     std::unique_ptr<AmrWbCodec> codec;
     std::deque<std::vector<std::int16_t>> frames;
@@ -802,6 +803,9 @@ class Client {
   std::set<std::string> profile_actions_;
   bool profile_loaded_ = false;
   unsigned profile_index_ = 1;
+  // The user profiles the user selected ("profile <index>", "mcvideo-profile <index>"; MCData: mcdata_profile_index_);
+  // without one, the index of the activation (configured_profile_index).
+  std::optional<unsigned> selected_profile_index_, mcvideo_profile_index_;
   // TS 24.484 clauses 8.4, 9.4 and 10.4: the Resource-Priority values of the service configuration documents, by
   // service ("mcptt", "mcvideo", "mcdata") and level ("emergency", "imminent", "normal").
   std::map<std::string, std::map<std::string, std::string>> service_priorities_;
@@ -811,6 +815,25 @@ class Client {
   std::map<std::string, ServiceProtection> service_protection_;
   // TS 24.484 clause 9.4.2.1 item c: the ad hoc group call support of each service configuration read.
   std::map<std::string, ServiceAdhoc> service_adhoc_;
+  // TS 24.484 clauses 8.4.2.7 and 9.4.2.7: the call values of each service configuration read (core/ue_configuration.cpp).
+  std::map<std::string, ServiceCallSettings> service_calls_;
+  std::uint64_t private_call_since_ = 0; // a private call without floor control is active since (private_duration_tick)
+  // TS 24.484 clause 8.2.2.7: the settings of the MCPTT UE configuration document (core/ue_configuration.cpp).
+  UeConfiguration ue_settings_;
+  bool take_ue_configuration(const std::string &document);
+  // TS 24.484 clause 7.2: those of the MCS UE initial configuration document (core/ue_configuration.cpp).
+  InitialConfiguration initial_settings_;
+  std::string initial_configuration_document_path() const;
+  void read_initial_configuration();
+  Json initial_configuration_settings() const;
+  Json ue_configuration_settings() const;
+  // TS 24.484 clauses 9.2.2.7 and 10.2.2.7: those of the MCVideo and MCData documents read, by service.
+  std::map<std::string, ServiceUeConfiguration> service_ue_settings_;
+  bool note_priority_video_call(const std::string &from, const std::string &to);
+  bool take_service_ue_configuration(const std::string &service, const std::string &document);
+  void limit_talkers();
+  bool yield_to_priority_group(const SipMessage &message, const McpttInfo &info);
+  void private_duration_tick(std::uint64_t now);
   // TS 24.484 clause 10.4.2.1 item 2: the <tx-and-rx-control> limits of the MCData service configuration (TS 24.282
   // clause 9.2.1.1 2): the plane of a standalone SDS by <max-payload-size-sds-cplane-bytes>).
   McDataTxRxLimits mcdata_tx_limits_;
@@ -998,6 +1021,7 @@ class Client {
 
   bool conference_service_from(std::string_view uri) const;
 
+  FloorParticipantTimerOptions participant_timer_options() const;
   FloorParticipantTimers participant_timers() const;
 
   void remember_session(const std::vector<SipHeader> &headers);
@@ -1267,8 +1291,14 @@ class Client {
   std::string gms_xcap_root() const;
   std::string cms_xcap_root() const;
 
-  void xcap_request(const std::string &method, const std::string &url, const std::string &content_type = {},
-                    const std::string &body = {});
+  HttpResponse xcap_request(const std::string &method, const std::string &url, const std::string &content_type = {},
+                            const std::string &body = {});
+
+  // TS 24.481 clause 6.3.16.2: a group document without its members. TS 24.484 clauses 6.3.8.2.2 and 6.3.11.2.2: an
+  // element or an attribute of a configuration document (core/group_management.cpp).
+  void fetch_group_without_members(const std::string &group);
+  std::string configuration_document_url(const std::string &document) const;
+  void configuration_fetch_command(const std::string &cmd);
 
   // TS 24.481 clause 7.2.2: the MC service of a group document the client writes: MCPTT, an MCVideo group document
   // (clause 7.2.8: MCVideo <supported-services>, <mcvideo-mcvideo-id> in each <entry>) or an MCData one
@@ -1334,8 +1364,9 @@ class Client {
   void configuration_notified();
 
   // TS 24.484 clause 8.2.1A: the MCPTT UE configuration document of this UE, and its retrieval.
-  std::string ue_configuration_document_path() const;
-  void read_ue_configuration();
+  std::string ue_configuration_document_path(const std::string &service = "mcptt") const;
+  void read_ue_configuration(const std::string &service = "mcptt");
+  std::vector<std::string> ue_configuration_services() const;
 
   // TS 24.484 clause 8.4.1: the MCPTT service configuration document.
   static constexpr const char *service_configuration_document_path =
@@ -3693,6 +3724,11 @@ private:
   // ---- Start-up steps and one pass of the run loop (core/client.cpp; run() is public) ----
   // MCPTT user profile and group document at start-up (TS 24.484 clause 8.3.1A).
   void load_user_documents();
+  // Reads the user profile the user selected, else (or when it is gone) the one of the activation.
+  void read_selected_profile(std::optional<unsigned> &selected, const char *service, const std::function<void()> &read);
+  // "profile <index>", "mcvideo-profile <index>": the user selects another user profile (TS 24.379 clause 7.2.3).
+  void select_profile_command(const std::string &cmd);
+  void follow_selected_profile();
   // mcptt.group_from_profile: the configured group gives way to one of the user profile.
   void group_from_profile();
   // KMS key provisioning and the CSKs (TS 33.180 clause 5.3.3, clause 5.4).

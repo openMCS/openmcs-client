@@ -31,6 +31,23 @@ the published specifications and not re-checked against a local copy; they are m
 | Affiliation by PUBLISH presence (full state), confirmed by NOTIFY | TS 24.379 §9.2.1.2, TS 24.282 §8.2.2 | `McxClient.affiliate`, `body/Presence.kt` | `PresenceTest`; S1 |
 | The document unsubscribe (Expires 0) of the CMS and GMS subscriptions carries Accept application/xcap-diff+xml | TS 37.579-1 table 5.5.2.14-1, RFC 6665 §7.2 | `McxClient.endDocumentSubscriptions` | `DocumentSubscriptionClientTest` |
 
+## Configuration documents
+
+The same behaviour as the Linux client's (`linux/docs/FEATURES.md`, "Documents").
+
+| Behaviour | Clause | Code | Test |
+|---|---|---|---|
+| The MCS UE initial configuration document and the UE configuration document of each service, subscribed to and read at each NOTIFY of the configuration subscription; shown in `status` under `configuration`. One that cannot be read changes nothing | TS 24.484 §7.2, §8.2, §9.2, §10.2, §6.3.13.2.2 | `client/ConfigurationProcedures.kt`, `documents/UeConfigurationDocuments.kt` | `UeConfigurationDocumentsTest`, `ConfigurationProceduresTest` |
+| T100, T101, T104 and T132 of the initial configuration document apply to the next call. T103 is shown only: it is optional and this client has none. Server addresses that differ from those in use are reported and taken at the next activation | TS 24.484 §7.2.2.7, TS 24.380 §11.1.1 | `MediaSession.start` | `UeConfigurationDocumentsTest` |
+| A call on an affiliated group of a higher priority than the current group call's is reported and, with `mcptt.group_priority_switch` (off by default), taken in its place; an MCVideo one is reported | TS 24.484 §8.2.2.7, §9.2.2.7 | `McpttService.yieldToPriorityGroup`, `McvideoService.incoming` | `McpttCallTypesTest.aHigherPriorityGroupCall` |
+| The limits of simultaneous calls and transmissions: one call and one received talker at a time, within every limit. The MCData limits and presentation priorities are shown, not applied | TS 24.484 §8.2.2.7, §9.2.2.7, §10.2.2.7 | `ConfigurationProcedures` | - |
+| A private call without floor control ends after `<max-duration-without-floor-control>` | TS 24.379 §11.1.4.1 NOTE, TS 24.484 §8.4.2.7 | `McpttService.limitDuration` | `McpttCallTypesTest.maximumDurationWithoutFloorControl` |
+| MCVideo T100 to T104 from the service configuration where `mcvideo.transmission_timers` does not set them | TS 24.484 §9.4.2.7, TS 24.581 §11.1.1 | `ConfigurationProcedures.transmissionTimers` | `ConfigurationProceduresTest` |
+| A service configuration without resource priorities: emergency and imminent peril requests go without Resource-Priority | TS 24.484 §8.4.2.1, §9.4.2.1 | `ServiceConfig.resourcePriorities` | `McpttCallTypesTest.emergencyCallWithoutResourcePriorities` |
+| Another user profile selected: read, applied, published and followed by a new configuration subscription; MCPTT in the idle state only. Once it is gone, the activation's is taken again | TS 23.280 §10.1.1.1, TS 24.379 §7.2.3, TS 24.281 §7.2.3 | `McxClient.selectProfile` | `ConfigurationProceduresTest.anotherUserProfile` |
+| An element or attribute of a configuration document, and a group document without its members | TS 24.484 §6.3.8.2.2, §6.3.11.2.2; TS 24.481 §6.3.16.2 | `ConfigurationProcedures.fetchNode`, `McxClient.fetchGroupWithoutMembers` | `ConfigurationProceduresTest.partialFetches` |
+| Group SDS allowed when the group document has no `<mcdata-allow-short-data-service>`; an SDS session needs it present and "true" | TS 24.481 §7.2.8, TS 24.282 §11.1 10) | `McdataGroupRules` | `McdataRulesTest.theGroupSdsRules` |
+
 ## Service settings and affiliation
 
 The procedures of `client/ServiceProcedures.kt`, one instance per service: MCPTT's (`McxClient.procedures`) and

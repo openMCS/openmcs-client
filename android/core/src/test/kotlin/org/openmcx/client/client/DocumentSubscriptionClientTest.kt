@@ -103,7 +103,8 @@ class DocumentSubscriptionClientTest {
         assertEquals("application/xcap-diff+xml", subscribe.headers["Accept"])
         assertEquals(listOf("org.3gpp.mcptt.ue-config/users/sip:alice.mcptt@mcx.test/urn:uuid:1",
             "org.3gpp.mcptt.user-profile/users/sip:alice.mcptt@mcx.test/mcptt-user-profile-1.xml",
-            "org.3gpp.mcptt.service-config/global/service-config.xml"), entries(subscribe))
+            "org.3gpp.mcptt.service-config/global/service-config.xml",
+            "org.3gpp.mcptt.ue-init-config/users/sip:urn:uuid:1/urn:uuid:1"), entries(subscribe))
         assertTrue(info(subscribe).contains("AT"))
         // No service authorisation and no document read before the NOTIFY.
         Thread.sleep(500)

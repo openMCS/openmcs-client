@@ -28,13 +28,13 @@ object DocumentSubscriptions {
     /**
      * TS 24.484 §6.3.13.2.2 b) 1) (RFC 5875 §4.4: relative paths under the XCAP root): the user's MCPTT UE
      * configuration (§8.2.1, by the MCPTT ID and the UE ID), the user profile (§8.3.1A, mcptt-user-profile-<index>.xml)
-     * and the MCPTT service configuration (§8.4.2). XCAP path segments keep ':' and '@' (RFC 3986 §3.3).
+     * and the MCPTT service configuration (§8.4.2), then the [others]. XCAP path segments keep ':' and '@' (RFC 3986 §3.3).
      */
-    fun configurationEntries(mcpttId: String, ueId: String, profileIndex: Int): List<String> = listOf(
+    fun configurationEntries(mcpttId: String, ueId: String, profileIndex: Int, others: List<String> = emptyList()): List<String> = listOf(
         "org.3gpp.mcptt.ue-config/users/${KeyClient.xcapSegment(mcpttId)}/${KeyClient.xcapSegment(ueId)}",
         "org.3gpp.mcptt.user-profile/users/${KeyClient.xcapSegment(mcpttId)}/mcptt-user-profile-$profileIndex.xml",
         "org.3gpp.mcptt.service-config/global/service-config.xml",
-    )
+    ) + others
 
     /** TS 24.481 §6.3.13.2.1 a) 1): one entry per group document, addressed by its group ID (§7.2.10.2). */
     fun groupEntries(groups: List<String>): List<String> =

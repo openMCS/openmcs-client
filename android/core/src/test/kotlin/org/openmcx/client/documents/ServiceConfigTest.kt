@@ -29,6 +29,22 @@ class ServiceConfigTest {
         assertEquals("mcpttp.15", mcdata["emergency"])
     }
 
+    /** TS 24.484 §8.4.2.1, §9.4.2.1, §10.4.2.1: <on-network> is optional, and with it the resource priorities. */
+    @Test
+    fun aDocumentWithoutResourcePriorities() {
+        for (on in listOf("", "<on-network/>"))
+            assertEquals(emptyMap<String, String>(), ServiceConfig.resourcePriorities(
+                "<service-configuration-info xmlns=\"urn:3gpp:ns:mcpttServiceConfig:1.0\"><service-configuration-params domain=\"x\">$on" +
+                    "</service-configuration-params></service-configuration-info>"))
+    }
+
+    @Test
+    fun theDocumentNames() {
+        assertEquals("org.3gpp.mcptt.service-config/global/service-config.xml", DocumentClient.serviceConfigurationPath("mcptt"))
+        assertEquals("org.3gpp.mcvideo.service-config/global/mcvideo-service-config.xml", DocumentClient.serviceConfigurationPath("mcvideo"))
+        assertEquals("org.3gpp.mcdata.service-config/global/mcdata-service-config.xml", DocumentClient.serviceConfigurationPath("mcdata"))
+    }
+
     @Test
     fun valuesOutsideRfc8101AreRefused() {
         for ((space, level) in listOf("mcptt" to "15", "mcpttp" to "16", "mcpttp" to "07")) {

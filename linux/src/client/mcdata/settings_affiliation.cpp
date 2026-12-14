@@ -71,7 +71,7 @@ std::string mcdata_part(const SipMessage &message, std::string_view type) {
 // TS 24.282 clauses 7.2.2 6) and 7.2.3 4): the application/poc-settings+xml of this client, with only a) the
 // <selected-user-profile-index> of the selected MCData user profile (TS 24.484): MCData publishes no answer mode.
 std::string Client::mcdata_poc_settings() const {
-  const unsigned index = mcdata_profile_index_.value_or(cfg_.at("mcdata").value("profile_index", 0U));
+  const unsigned index = mcdata_profile_index_.value_or(configured_profile_index());
   return "<?xml version=\"1.0\"?><poc-settings xmlns=\"urn:oma:params:xml:ns:poc:poc-settings\" "
          "xmlns:mc=\"urn:3gpp:mcsSettings:1.0\"><entity id=\"" +
          xml_escape(client_id()) + "\"><mc:selected-user-profile-index><mc:user-profile-index>" +
@@ -160,16 +160,25 @@ SipResponse Client::mcdata_settings_notify(const SipMessage &message) {
 //   mcdata-settings-publish [remove]                 (clause 7.2.3)
 //   mcdata-settings-subscribe [fetch]                (clause 7.2.4: SUBSCRIBE poc-settings for this user)
 //   mcdata-settings-resubscribe | mcdata-settings-unsubscribe   (in the subscription dialog)
-//   mcdata-profile <user profile index>              (the user selects an MCData user profile: the setting the next
-//                                                     settings PUBLISH carries)
+//   mcdata-profile <user profile index>              (the user selects an MCData user profile, TS 24.484 clause
+//                                                     10.3.1A: read now, and the setting the next settings PUBLISH
+//                                                     carries)
 void Client::mcdata_settings_command(const std::string &verb, std::istringstream &words) {
   if (verb == "mcdata-profile") {
     std::string index;
     words >> index;
     if (index.empty() || index.find_first_not_of("0123456789") != std::string::npos)
       throw std::runtime_error("mcdata-profile <user profile index>");
+    if (index.size() > 3 || std::stoul(index) > 255) throw std::runtime_error("mcdata-profile <user profile index>");
     mcdata_profile_index_ = static_cast<unsigned>(std::stoul(index));
     event("mcdata_profile_selected", {{"index", *mcdata_profile_index_}});
+    // Its rights, which the client checks; without the document it keeps those it has, and the server, told of an index
+    // it has no profile for, applies the pre-selected one.
+    try {
+      read_mcdata_profile();
+    } catch (const std::exception &error) {
+      event("user_profile_unavailable", {{"service", "mcdata"}, {"index", *mcdata_profile_index_}, {"reason", error.what()}});
+    }
     return;
   }
   if (!mcdata_authorized_) throw std::runtime_error("MCData service settings require authorisation");

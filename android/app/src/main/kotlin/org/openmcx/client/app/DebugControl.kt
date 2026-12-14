@@ -206,6 +206,23 @@ class DebugControl(private val context: Context) {
             chat = "chat" in args.drop(3), protect = "protected" in args.drop(3)))
         // temporary-delete <document> (TS 24.481 §6.3.15.2)
         "temporary-delete" -> resultJson(mcptt().regroups.temporaryDelete(args.single()))
+        // group-fetch <group>: the group document without its members (TS 24.481 §6.3.16.2), as the reference client
+        "group-fetch" -> Engine.client!!.fetchGroupWithoutMembers(args.single())?.let { d ->
+            JSONObject().put("uri", d.uri).put("type", d.type).put("members", JSONArray(d.members))
+        } ?: JSONObject.NULL
+        // config-fetch <document> <node selector>: an element or attribute of a configuration document (TS 24.484
+        // §6.3.8.2.2, §6.3.11.2.2); documents [mcvideo-|mcdata-]profile, ue-init-config, [mcvideo-|mcdata-]ue-config,
+        // [mcvideo-|mcdata-]service-config
+        "config-fetch" -> Engine.client!!.configuration.fetchNode(args[0], args.drop(1).joinToString(" ")).let { n ->
+            JSONObject().put("status", n.status).put("kind", n.kind).put("value", n.value) }
+        // profile|mcvideo-profile|mcdata-profile <user profile index>: another user profile of the user (TS 23.280
+        // §10.1.1.1); the MCData one takes effect at the server with mcdata-settings-publish
+        "profile", "mcvideo-profile", "mcdata-profile" -> {
+            val service = when (cmd) { "profile" -> org.openmcx.client.body.McService.MCPTT
+                "mcvideo-profile" -> org.openmcx.client.body.McService.MCVIDEO; else -> org.openmcx.client.body.McService.MCDATA }
+            Engine.client!!.selectProfile(service, args.single().toInt())
+            JSONObject().put("profile_index", Engine.client!!.profileIndexOf(service))
+        }
         // group-document <group>: read the group's document again and show what the client uses of it
         "group-document" -> Engine.client!!.refreshGroupDocument(args.single())?.let { d ->
             JSONObject().put("uri", d.uri).put("type", d.type).put("members", JSONArray(d.members))
@@ -1300,6 +1317,28 @@ class DebugControl(private val context: Context) {
             } ?: emptyMap<String, JSONObject>()))
     }
 
+    /** The UE configuration documents as read and what the client uses of them (TS 24.484 §7.2, §8.2, §9.2, §10.2). */
+    private fun configurationJson(c: org.openmcx.client.client.ConfigurationProcedures): JSONObject {
+        fun reading(name: String, settings: JSONObject) = (c.readings[name]?.let {
+            JSONObject().put("document", it.document).put("status", it.status).put("valid", it.valid) } ?: JSONObject()).put("settings", settings)
+        fun service(name: String) = reading(name, c.services[name]?.let { s ->
+            JSONObject().put("limits", JSONObject(s.limits)).put("ipv6_preferred", s.ipv6Preferred)
+                .put("group_priorities", JSONObject().also { o -> s.priorities.forEach { (list, groups) -> o.put(list, JSONObject(groups)) } })
+        } ?: JSONObject())
+        val i = c.initial
+        return JSONObject()
+            .put("ue_initial_configuration", reading("ue-init-config", JSONObject().put("domain", i.domain).put("timers", JSONObject(i.timers))
+                .put("addresses", JSONObject(i.addresses)).put("servers", JSONObject(i.servers)).put("ipv6_required", JSONObject(i.ipv6Required))
+                .put("other_addresses", JSONObject(c.otherAddresses()))
+                .put("default_user_profile", i.defaultProfile?.let { JSONObject().put("user", i.defaultUser).put("index", it) } ?: JSONObject.NULL)))
+            .put("ue_configuration", reading("mcptt", JSONObject().put("max_private_calls", c.ue.maxPrivateCalls ?: JSONObject.NULL)
+                .put("max_group_calls", c.ue.maxGroupCalls ?: JSONObject.NULL).put("max_transmissions", c.ue.maxTransmissions ?: JSONObject.NULL)
+                .put("group_priorities", JSONObject(c.ue.groupPriorities)).put("ipv6_preferred", c.ue.ipv6Preferred).put("calls_at_once", 1)))
+            .put("mcvideo_ue_configuration", service("mcvideo")).put("mcdata_ue_configuration", service("mcdata"))
+            .put("configuration_nodes", JSONObject().also { o -> c.nodes.forEach { (name, n) ->
+                o.put(name, JSONObject().put("status", n.status).put("kind", n.kind).put("value", n.value)) } })
+    }
+
     private fun status(): JSONObject {
         val network = NetworkStatus.current.value?.json() ?: JSONObject.NULL
         val access = org.openmcx.client.app.security.AccessDecision.json(Engine.client?.imsAka)
@@ -1322,6 +1361,7 @@ class DebugControl(private val context: Context) {
                 .put("configuration_notifications", s.configurationNotifications)
                 .put("group_subscription", s.groupDocumentSubscription ?: JSONObject.NULL)
                 .put("group_notifications", s.groupDocumentNotifications))
+            .put("configuration", configurationJson(client.configuration))
             .put("flow", client.ua.flow?.connection?.let { "${it.localHost}:${it.localPort}" })
             .put("network", network).put("sip_access", access)
             .put("pid", android.os.Process.myPid())

@@ -28,16 +28,13 @@ std::optional<McpttInfo> mcvideo_response_info(const SipResponse &response) {
 //------------------------------------------------------------------------------
 // TS 24.281 clause 6.2.8.1.15 (used by clauses 6.2.8.1.2, 6.2.8.1.12 and 6.2.8.3.3): the Resource-Priority header
 // field of an emergency or imminent peril call, from the MCVideo service configuration document (RFC 4412 with
-// RFC 8101).
+// RFC 8101). None when the document has no resource priorities (its <on-network> is optional, TS 24.484 clause
+// 9.4.2.1).
 std::vector<SipHeader> Client::mcvideo_priority_headers(const McpttInfo &info) const {
   const auto values = service_priorities("mcvideo");
   const char *name = info.emergency == true ? "emergency" : info.imminent_peril == true ? "imminent" : "normal";
   const auto value = values.value(name, std::string{});
-  if (value.empty()) {
-    if (info.emergency == true || info.imminent_peril == true)
-      throw std::runtime_error("MCVideo Resource-Priority values are not provisioned");
-    return {};
-  }
+  if (value.empty()) return {};
   return {{"Resource-Priority", value}};
 }
 

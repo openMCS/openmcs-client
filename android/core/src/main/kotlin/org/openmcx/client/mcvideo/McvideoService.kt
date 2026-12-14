@@ -29,6 +29,7 @@ import org.openmcx.client.body.ResourceLists
 import org.openmcx.client.body.descendants
 import org.openmcx.client.body.text
 import org.openmcx.client.client.Icsi
+import org.openmcx.client.documents.DocumentClient
 import org.openmcx.client.client.McxClient
 import org.openmcx.client.client.ServiceHandler
 import org.openmcx.client.mcptt.CallError
@@ -273,7 +274,10 @@ class McvideoService(
     init {
         // TS 24.484 §9.3.1A: the MCVideo user profile, of the profile index in use, once authorised.
         scope.launch {
-            client.status.map { it.mcvideo.authorised }.distinctUntilChanged().collect { authorised -> if (authorised) readProfile() }
+            client.status.map { it.mcvideo.authorised }.distinctUntilChanged().collect { authorised ->
+                // A selected profile that is gone: the one of the activation.
+                if (authorised && readProfile() == null && client.dropSelectedProfile(McService.MCVIDEO)) readProfile()
+            }
         }
         // TS 24.281 4.7.1: once authorised, subscribe to each group's GMK at the MCVideo server; each subscription is
         // refreshed in its dialog before it expires (TS 24.481 §6.3.13.2.1 re-SUBSCRIBE, RFC 6665 §4.1.2.2).
@@ -290,7 +294,7 @@ class McvideoService(
 
     /** Read the MCVideo user profile (TS 24.484 §9.3.1A); one of another user is not taken. */
     suspend fun readProfile(): McvideoProfile? {
-        val index = client.config.mcptt?.profileIndex ?: 1
+        val index = client.profileIndexOf(McService.MCVIDEO)
         return runCatching { McvideoProfile.parse(client.cmsDocument(McvideoProfile.path(org.openmcx.client.security.KeyClient.xcapSegment(config.userId), index))) }
             .mapCatching { if (it.userId != null && it.userId != config.userId) throw IllegalStateException("profile of ${it.userId}") else it }
             .onSuccess { profile = it; event("user profile: priority ${it.priority}, private call KMSs ${it.privateCallKms}") }
@@ -733,7 +737,7 @@ class McvideoService(
      * <allow-adhoc-group-call-support> "true" in the <adhoc-group-call> of the <anyExt> of <on-network> (absent: not).
      */
     private suspend fun adhocSupported(): Boolean {
-        val text = runCatching { client.cmsDocument("org.3gpp.mcvideo.service-config/global/service-config.xml") }.getOrElse {
+        val text = runCatching { client.cmsDocument(DocumentClient.serviceConfigurationPath("mcvideo")) }.getOrElse {
             event("service configuration: ${it.message}"); return false }
         return adhocSupport(text)
     }
@@ -1166,7 +1170,9 @@ class McvideoService(
         if (info == null || sdp == null) { tx.respond(400, "Bad Request"); return }
         val sessionType = info.sessionType ?: "private"
         if (sessionType !in setOf("private", "prearranged", "chat", ADHOC, PUSH, PULL, AMBIENT)) { tx.respond(488); event("$sessionType video calls are not supported"); return }
-        if (active != null) {
+        active?.let { current ->
+            if (sessionType !in ONE_TO_ONE) client.configuration.higherPriorityGroup(McService.MCVIDEO, current.groupId, info.callingGroupId)
+                ?.let { (to, from) -> event("higher priority group call: ${info.callingGroupId} ($to), not taken in the call on ${current.groupId} ($from)") }
             val (status, warning) = busyRefusal(sessionType, profile?.allows("allow-failure-restriction") == true)
             tx.respond(status, extra = listOfNotNull(warning?.let { "Warning" to "399 ${ua.sentBy} \"$it\"" }))
             return
@@ -1631,9 +1637,11 @@ class McvideoService(
         else -> info
     }
 
-    // TS 24.281 §6.2.8.1.15: from the MCVideo service configuration document.
+    /**
+     * TS 24.281 §6.2.8.1.15: from the MCVideo service configuration document; none when the document has no resource
+     * priorities (its <on-network> is optional, TS 24.484 §9.4.2.1).
+     */
     private fun resourcePriority(priority: String): String? = client.serviceResourcePriorities["mcvideo"]?.get(priority)?.takeIf { it.isNotBlank() }
-        ?: if (priority != "normal") throw CallError("no Resource-Priority provisioned for $priority") else null
 
     /**
      * The Resource-Priority of [call]'s INVITE (§6.2.8.1.2, §6.2.8.1.12, §6.2.8.3.3): its own priority's, else that of its
@@ -1862,7 +1870,8 @@ class McvideoService(
     internal fun startMedia(call: VideoCall, media: VideoMediaSession, remote: RemoteVideoMedia, payloadType: Int) {
         if (call.preEstablished) preSession.mediaStarts(media)
         media.start(remote, payloadType, TransmissionPriority.request(configuredPriority, call.negotiatedPriority),
-            TransmissionPriority.request(configuredPriority, call.negotiatedReceptionPriority), config.timers, call.grantedBySdp)
+            TransmissionPriority.request(configuredPriority, call.negotiatedReceptionPriority),
+            client.configuration.transmissionTimers(), call.grantedBySdp)
     }
 
     // User actions.

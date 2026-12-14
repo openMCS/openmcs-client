@@ -378,7 +378,8 @@ void Client::priority_response(const SipResponse &response) {
 //------------------------------------------------------------------------------
 // TS 24.379 clause 6.2.8.1.2, clause 6.2.8.1.12 and clause 6.2.8.3.3: the Resource-Priority header field of an
 // emergency, imminent peril or normal request, with the values of the MCPTT service configuration document (clause
-// 6.2.8.1.15).
+// 6.2.8.1.15). None when the document has no resource priorities (its <on-network> is optional, TS 24.484 clause
+// 8.4.2.1): an emergency or imminent peril call is not refused for that.
 std::vector<SipHeader> Client::priority_headers(const McpttInfo &info) const {
   const auto values = service_priorities("mcptt");
   const char *name = info.emergency == true                                    ? "emergency"
@@ -388,11 +389,7 @@ std::vector<SipHeader> Client::priority_headers(const McpttInfo &info) const {
                      : imminent_                                               ? "imminent"
                                                                                : "normal";
   const auto value = values.value(name, std::string{});
-  if (value.empty()) {
-    if (info.emergency || info.imminent_peril)
-      throw std::runtime_error("priority Resource-Priority values are not provisioned");
-    return {};
-  }
+  if (value.empty()) return {};
   return {{"Resource-Priority", value}};
 }
 

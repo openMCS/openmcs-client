@@ -40,8 +40,12 @@ class McdataRulesTest {
     @Test fun theGroupSdsRules() {
         val ids = listOf(alice)
         assertNull(McdataGroupRules.parse(group(allowed)).sdsRefusal(40, false, false, ids))
-        // §9.2.2.2.1 3)a): AllowedSDS absent or "false".
-        assertEquals("mcdata-allow-short-data-service", McdataGroupRules.parse(group("")).sdsRefusal(1, false, false, ids))
+        // TS 24.481 §7.2.8: "true" when absent; an SDS session needs it present (TS 24.282 §11.1 10)).
+        assertNull(McdataGroupRules.parse(group("")).sdsRefusal(1, false, false, ids))
+        assertEquals("mcdata-allow-short-data-service", McdataGroupRules.parse(group("")).sdsRefusal(0, true, true, ids))
+        assertNull(McdataGroupRules.parse(group(allowed)).sdsRefusal(0, true, true, ids))
+        // §9.2.2.2.1 3)a): AllowedSDS "false".
+        assertEquals("mcdata-allow-short-data-service", McdataGroupRules.parse(group(allowed.replace("true", "false"))).sdsRefusal(1, false, false, ids))
         // §11.1 2): no transmit right for the user (no rule grants it, or the user is not a member).
         assertEquals(McdataGroupRules.TRANSMIT, McdataGroupRules.parse(group(allowed, actions = "")).sdsRefusal(1, false, false, ids))
         assertEquals(McdataGroupRules.TRANSMIT, McdataGroupRules.parse(group(allowed)).sdsRefusal(1, false, false, listOf("sip:carol.mcdata@mcx.test")))

@@ -99,7 +99,9 @@ class DocumentsTest {
             "<list-service uri=\"sip:operations@mcx.test\"><list><entry uri=\"sip:alice.mcptt@mcx.test\"></entry></list>" +
             "<supported-services xmlns=\"urn:oma:xml:xdm:extensions\"><service enabler=\"urn:urn-7:3gpp-service.ims.icsi.mcptt\"></service>" +
             "<service enabler=\"urn:urn-7:3gpp-service.ims.icsi.mcdata\"></service></supported-services>" +
-            "<protect-media xmlns=\"urn:3gpp:ns:mcpttGroupInfo:1.0\">false</protect-media></list-service></group>")
+            "<protect-media xmlns=\"urn:3gpp:ns:mcpttGroupInfo:1.0\">false</protect-media>" +
+            "<forbidden-deaffiliation-FAs xmlns=\"urn:3gpp:ns:mcpttGroupInfo:1.0\"><entry><uri-entry>sip:lead@mcx.test</uri-entry></entry>" +
+            "</forbidden-deaffiliation-FAs></list-service></group>")
         assertEquals("sip:operations@mcx.test", group.uri)
         assertEquals(listOf("sip:alice.mcptt@mcx.test"), group.members)
         assertTrue(group.mcptt && group.mcdata)

@@ -866,6 +866,8 @@ SipResponse Client::incoming_clear_invite(const SipMessage &message) {
     return incoming_ambient(message, invited);
   else if (invited.session_type == "adhoc")
     return incoming_adhoc(message, invited);
+  else
+    (void)yield_to_priority_group(message, invited);
   return incoming_group(message);
 }
 

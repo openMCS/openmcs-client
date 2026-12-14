@@ -99,6 +99,13 @@ class LocationRuleProcedures(private val client: McxClient) {
         }
     }
 
+    /** The user selected another user profile of [service]: its rules. */
+    suspend fun reload(service: McService) {
+        if (!started || !authorised(service)) return
+        lock.withLock { load(service) }
+        position?.let { evaluate(service, it) }
+    }
+
     /** The rules of [service]'s user profile, and the MCPTT group documents' areas. */
     private suspend fun load(service: McService) {
         val engine = engines[service] ?: return
@@ -121,7 +128,7 @@ class LocationRuleProcedures(private val client: McxClient) {
 
     private suspend fun readProfile(service: String, userId: String): ProfileRules {
         val token = client.tokens?.accessToken ?: throw IllegalStateException("no access token")
-        return ProfileRules.parse(client.documents.serviceProfile(service, userId, client.config.mcptt?.profileIndex ?: 1, token))
+        return ProfileRules.parse(client.documents.serviceProfile(service, userId, client.profileIndexOf(McService.valueOf(service.uppercase())), token))
     }
 
     /** The phone's position changed (its fix, or the one the debug endpoint sets): every service's rules in turn. */

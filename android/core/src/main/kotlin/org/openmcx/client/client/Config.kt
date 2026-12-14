@@ -153,6 +153,11 @@ data class ClientConfig(
          * (`conference_auto_subscribe`, on by default, as the Linux client's `mcptt.conference_auto_subscribe`).
          */
         val conferenceAutoSubscribe: Boolean = true,
+        /**
+         * TS 24.484 §8.2.2.7 <group-priority-hierarchy>: leave the current group call for one on a group of a higher
+         * priority (`group_priority_switch`, off by default, as the Linux client's `mcptt.group_priority_switch`).
+         */
+        val groupPrioritySwitch: Boolean = false,
     )
 
     data class Mcdata(
@@ -234,6 +239,8 @@ data class ClientConfig(
         val adhocSecurityGroups: List<String> = emptyList(),
         /** TS 24.281 §8: MCVideo pre-established sessions may be made (`pre_established`, default false). */
         val preEstablished: Boolean = false,
+        /** The names `transmission_timers` sets; the others are the service configuration's (TS 24.484 §9.4.2.7). */
+        val timersSet: Set<String> = emptySet(),
     )
 
     /**
@@ -312,7 +319,7 @@ data class ClientConfig(
                         it.flag("implicit_floor_request"), it.flag("offer_granted"),
                         (it["floor_priority"] as? JsonPrimitive)?.intOrNull?.takeIf { p -> p in 0..255 },
                         it.strings("adhoc_security_groups").onEach(::sipUri), it.flag("authorise_by_register"),
-                        it.bool("conference_auto_subscribe", true))
+                        it.bool("conference_auto_subscribe", true), it.bool("group_priority_switch", false))
                 },
                 mcdata = (root["mcdata"] as? JsonObject)?.let {
                     Mcdata(it.str("user_id"), it.str("psi"), it.strings("groups"), it.int("max_payload_size_sds_cplane_bytes", 1000),
@@ -342,7 +349,8 @@ data class ClientConfig(
                         } ?: org.openmcx.client.mcvideo.TransmissionTimers(),
                         it.bool("queueing", false),
                         it.optStr("priority")?.let { p -> p.toIntOrNull()?.takeIf { v -> v in 0..255 } ?: throw ConfigError("mcvideo.priority must be 0 to 255") },
-                        it.strings("adhoc_security_groups").onEach(::sipUri), it.bool("pre_established", false))
+                        it.strings("adhoc_security_groups").onEach(::sipUri), it.bool("pre_established", false),
+                        (it["transmission_timers"] as? JsonObject)?.keys.orEmpty())
                 },
                 security = (root["security"] as? JsonObject)?.let {
                     val profile = it.obj("key_parameter_profile")

@@ -210,7 +210,7 @@ sequenceDiagram
   C->>CMS: GET MCPTT user profile document (load_user_documents)
   C->>G: GET group document of mcptt.group_id
   C->>CMS: GET MCVideo / MCData user profiles (if configured)
-  C->>CMS: GET service-config.xml per service (read_service_configurations)
+  C->>CMS: GET service configuration document per service (read_service_configurations)
   opt security.protect_media or protect_floor
     C->>K: provision_keys(): KMS key material, CSKs
   end
@@ -496,6 +496,14 @@ stateDiagram-v2
 - Timer intervals and counters come from the configuration in `participant_timers()` (`mcptt/service.cpp`):
   `mcptt.floor_request_retry_ms` (T101), `floor_release_retry_ms` (T100), `floor_queue_retry_ms` (T104),
   `floor_media_idle_ms` (T103), `floor_queued_grant_action_ms` (T132) and `floor_transmissions` (C100, C101, C104).
+- Stored settings (`core/ue_configuration.cpp`): from the MCPTT UE configuration document (TS 24.484 clause 8.2) the
+  client takes N5 (talkers received at once), the group priorities and, for status `ue_configuration`, N4, N10 and
+  `<IPv6Preferred>`: it takes part in one call at a time and uses IPv4 only, so these are always met. A call on a group
+  of a higher priority than the current one's is reported (`higher_priority_group_call`); with
+  `mcptt.group_priority_switch` (default `false`) the client leaves the current call for it, unless the user talks or
+  the call is an emergency or imminent peril call. The MCPTT service configuration's
+  `<max-duration-without-floor-control>` ends a private call without floor control, and T100 to T104 of the MCVideo one
+  apply unless `mcvideo.transmission_timers` overrides them.
 - An implicit floor request (TS 24.380 clauses 6.2.4.2.2 and 14.2.5): a call command ending in `implicit[=<WAV>]`
   (or `mcptt.implicit_floor_request` with `mcptt.implicit_wav`) offers `mc_implicit_request` in its INVITE only.
   When the 200 (OK) echoes it, `implicit_floor_answered` (`mcptt/call_media.cpp`) calls

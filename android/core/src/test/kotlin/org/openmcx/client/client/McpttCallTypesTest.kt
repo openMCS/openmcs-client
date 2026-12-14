@@ -48,7 +48,11 @@ import org.openmcx.client.mcptt.LocalMedia
 import org.openmcx.client.mcptt.CallError
 import org.openmcx.client.mcptt.GroupCallRules
 import org.openmcx.client.mcptt.McpttInfo
+import org.openmcx.client.mcptt.FloorState
 import org.openmcx.client.mcptt.McpttSdp
+import org.openmcx.client.body.Affiliation
+import org.openmcx.client.documents.ServiceCallSettings
+import org.openmcx.client.documents.UeConfiguration
 import org.openmcx.client.mcptt.McpttService
 import org.openmcx.client.mcptt.Regroup
 import org.openmcx.client.sip.Headers
@@ -88,7 +92,10 @@ class McpttCallTypesTest {
                     ("<?xml version=\"1.0\"?><service-configuration-info xmlns=\"urn:3gpp:mcptt:mcpttServiceConfig:1.0\">" +
                         "<service-configuration-params><on-network><signalling-protection><confidentiality-protection>false</confidentiality-protection>" +
                         "<integrity-protection>false</integrity-protection></signalling-protection><anyExt><adhoc-group-call><allow-adhoc-group-call-support>$adhoc" +
-                        "</allow-adhoc-group-call-support></adhoc-group-call></anyExt></on-network></service-configuration-params>" +
+                        "</allow-adhoc-group-call-support></adhoc-group-call></anyExt>" +
+                        listOf("emergency" to 15, "imminent-peril" to 14, "normal" to 4).joinToString("") { (level, value) -> "<$level-resource-priority>" +
+                            "<resource-priority-namespace>mcpttp</resource-priority-namespace><resource-priority-priority>$value" +
+                            "</resource-priority-priority></$level-resource-priority>" } + "</on-network></service-configuration-params>" +
                         "</service-configuration-info>").toByteArray())
             else if ("byGroupID" in url && groupDocument != null) HttpResponse(200, emptyMap(), groupDocument!!.toByteArray())
             else HttpResponse(404, emptyMap(), ByteArray(0))
@@ -648,6 +655,70 @@ class McpttCallTypesTest {
         waitFor("released") { lab.service.calls.value.none { it.state != "released" } }
         assertEquals(GroupPriorityStates(meg = Meg.IN_PROGRESS), lab.service.groupStore.of(group))
         lab.client.stop()
+    }
+
+    /**
+     * TS 24.379 §6.2.8.1.15 with TS 24.484 §8.4.2.1: a service configuration without resource priorities: the emergency
+     * call goes without the Resource-Priority header field, it is not refused.
+     */
+    @Test
+    fun emergencyCallWithoutResourcePriorities() = runBlocking {
+        val lab = start(answer = { r -> ok(r, McpttInfo(sessionType = "prearranged", callingGroupId = group)) })
+        lab.client.serviceResourcePriorities = mapOf("mcptt" to emptyMap())
+        lab.service.groupCall(group, "emergency")
+        val invite = lab.core.requests.last { it.method == "INVITE" }
+        assertEquals(true, info(invite).emergency)
+        assertEquals(null, invite.headers["Resource-Priority"])
+        lab.client.stop()
+    }
+
+    /**
+     * TS 24.484 §8.2.2.7 <group-priority-hierarchy>: an invitation to a call on an affiliated group of a higher priority:
+     * with `group_priority_switch` the current group call is left for it, without it the invitation is refused as busy; a
+     * group of a lower priority never takes its place.
+     */
+    @Test
+    fun aHigherPriorityGroupCall() = runBlocking {
+        val other = "sip:command@mcx.test"
+        for ((switch, priority) in listOf(true to 7L, false to 7L, true to 1L)) {
+            val lab = start(", \"group_priority_switch\": $switch", answer = { r -> ok(r, McpttInfo(sessionType = "prearranged", callingGroupId = group)) })
+            val presence = lab.core.requests.first { it.method == "SUBSCRIBE" && it.headers["Event"] == "presence" }
+            lab.core.notify(presence, "presence", "active;expires=3600", Affiliation.CONTENT_TYPE,
+                "<?xml version=\"1.0\"?><presence xmlns=\"${Affiliation.PIDF}\" xmlns:p=\"urn:3gpp:ns:mcpttPresInfo:1.0\" entity=\"$alice\">" +
+                    "<tuple id=\"urn:uuid:1\"><status><p:affiliation group=\"$other\" status=\"affiliated\"/></status></tuple></presence>")
+            waitFor("affiliated") { lab.client.status.value.mcptt.affiliations[other] == "affiliated" }
+            lab.client.configuration.ue = UeConfiguration(groupPriorities = mapOf(group to 3L, other to priority))
+            val first = lab.service.groupCall(group)
+            waitFor("idle floor") { first.media?.takeIf { it.isStarted }?.floor?.state?.value == FloorState.NO_PERMISSION }
+            val body = Multipart.encode(listOf(Part("application/sdp", serverSdp().toByteArray()),
+                Part(McpttInfo.CONTENT_TYPE, McpttInfo(sessionType = "prearranged", requestUri = alice, callingUserId = bob, callingGroupId = other).encode().toByteArray())))
+            fromCore(lab.core, "INVITE", "hp1", body, listOf("Session-Expires" to "90", "Supported" to "timer"))
+            val taken = switch && priority > 3
+            waitFor("the invitation answered (switch $switch, priority $priority)") { lab.core.answers.any { it.callId == "hp1" && it.status >= 200 } }
+            assertEquals(if (taken) 200 else 486, lab.core.answers.first { it.callId == "hp1" && it.status >= 200 }.status)
+            assertEquals(if (taken) "released" else "established", first.state)
+            assertEquals(taken, lab.core.requests.any { it.method == "BYE" })
+            lab.client.stop()
+        }
+    }
+
+    /**
+     * TS 24.379 §11.1.4.1 NOTE with TS 24.484 §8.4.2.7: a private call without floor control is ended by the client after
+     * <max-duration-without-floor-control>; one with floor control is not.
+     */
+    @Test
+    fun maximumDurationWithoutFloorControl() = runBlocking {
+        for (floor in listOf(false, true)) {
+            val lab = start(answer = { r -> if (r.method != "INVITE") null else Multipart.encode(listOf(
+                Part("application/sdp", serverSdp(r, floor = floor).toByteArray()),
+                Part(McpttInfo.CONTENT_TYPE, McpttInfo(sessionType = "private", callingUserId = bob).encode().toByteArray()))) })
+            lab.client.configuration.calls = mapOf("mcptt" to ServiceCallSettings(privateMaxWithoutFloorMs = 600))
+            val call = lab.service.privateCall(bob, floorControl = floor)
+            assertEquals("established", call.state)
+            if (floor) { Thread.sleep(1500); assertEquals("established", call.state) }
+            else { waitFor("ended by the client", 5) { call.state == "released" }; assertTrue(lab.core.requests.any { it.method == "BYE" }) }
+            lab.client.stop()
+        }
     }
 
     /** §6.2.8.1.5 1) a), b): a refused emergency group call: "MEGC 1", "MEG 4" back to "MEG 1". */
