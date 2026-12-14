@@ -16,7 +16,8 @@ import org.openmcx.client.mcdata.GroupFdPolicy
 import org.openmcx.client.location.GroupAreas
 import org.openmcx.client.location.ProfileRules
 
-class DocumentError(message: String) : Exception(message)
+/** [status]: that of the HTTP answer, when a document was refused. */
+class DocumentError(message: String, val status: Int? = null) : Exception(message)
 
 /**
  * The MCPTT user profile document of TS 24.484 V19.4.0 clause 8.3 (namespace of 8.3.2.4), as the
@@ -68,6 +69,8 @@ data class UserProfile(
      * <allow-cancel-imminent-peril>, …) that a profile carrying both services also has. Null: [actions].
      */
     val mcpttActions: Set<String>? = null,
+    /** The "user-profile-index" of the document (§8.3.2.1), which its name carries too. */
+    val index: Int? = null,
 ) {
     fun allows(action: String) = action in actions
     /** An MCPTT right (TS 24.484 §8.3.2.1), not granted by the MCData element of the same name. */
@@ -96,6 +99,7 @@ data class UserProfile(
                 groups = root.kids("OnNetwork").flatMap { it.kids("MCPTTGroupInfo") }.flatMap { it.kids("entry") }.mapNotNull { it.uriEntry() },
                 actions = rights(root),
                 mcpttActions = rights(root, setOf(NS, EXTENSION_NS)),
+                index = root.getAttribute("user-profile-index").toIntOrNull(),
                 // <Common>/<PrivateCall>/<PrivateCallList>/<PrivateCallURI>/<uri-entry>
                 privateCallTargets = common.flatMap { it.kids("PrivateCall") }.flatMap { it.kids("PrivateCallList") }
                     .flatMap { it.kids("PrivateCallURI") }.mapNotNull { it.uriEntry() },
@@ -163,7 +167,8 @@ data class GroupDocument(val uri: String, val members: List<String>, val service
                          val regroupedInto: List<String> = emptyList()) {
     val chat get() = type == "chat"
     val mcptt get() = services.any { it.endsWith("icsi.mcptt") }
-    val mcdata get() = services.any { it.endsWith("icsi.mcdata") }
+    /** TS 24.481 §7.2.2: the MCData services are told apart ("….mcdata.sds", "….mcdata.fd"). */
+    val mcdata get() = services.any { it.endsWith("icsi.mcdata") || "icsi.mcdata." in it }
 
     companion object {
         fun parse(text: String): GroupDocument {
@@ -181,15 +186,17 @@ data class GroupDocument(val uri: String, val members: List<String>, val service
                     it["fd_supported"]?.jsonPrimitive?.booleanOrNull ?: false,
                     it["max_fd_bytes"]?.let { n -> n.jsonPrimitive.longOrNull ?: throw DocumentError("invalid group FD limit") })
             }
+            // The members are the entries of <list>; the lists of functional aliases have <entry> elements too.
+            val entries = service.children("list").flatMap { it.children("entry") }
             return GroupDocument(
                 uri = service.getAttribute("uri"),
-                members = service.descendants("entry").map { it.getAttribute("uri") },
+                members = entries.map { it.getAttribute("uri") },
                 services = service.descendants("service").map { it.getAttribute("enabler") }.toSet(),
                 protectMedia = service.descendants("protect-media").firstOrNull()?.text() == "true",
                 fd = fd,
                 type = type,
                 preconfiguredUseOnly = service.descendants("preconfigured-group-use-only").firstOrNull()?.text() == "true",
-                userPriorities = service.descendants("entry").mapNotNull { e ->
+                userPriorities = entries.mapNotNull { e ->
                     e.descendants("user-priority").firstOrNull()?.text()?.toIntOrNull()?.let { e.getAttribute("uri") to it }
                 }.toMap(),
                 temporaryConstituents = service.descendants("on-network-temporary")
@@ -262,12 +269,13 @@ object ServiceConfig {
         return enabled("confidentiality-protection") to enabled("integrity-protection")
     }
 
+    /** The levels the document has: its <on-network>, with the resource priorities, is optional (§8.4.2.1). */
     fun resourcePriorities(text: String): Map<String, String> {
         val root = Xml.parse(text)
         if (root.localName != "service-configuration-info" || root.namespaceURI?.endsWith("ServiceConfig:1.0") != true)
             throw DocumentError("not a service configuration document")
-        return levels.mapValues { (_, element) ->
-            val value = root.descendants(element).firstOrNull() ?: throw DocumentError("no <$element>")
+        return levels.filterValues { root.descendants(it).isNotEmpty() }.mapValues { (_, element) ->
+            val value = root.descendants(element).first()
             val space = value.descendants("resource-priority-namespace").firstOrNull()?.text()?.trim()
             val level = value.descendants("resource-priority-priority").firstOrNull()?.text()?.trim()
             if ((space != "mcpttp" && space != "mcpttq") || level == null || !Regex("0|[1-9]|1[0-5]").matches(level))
@@ -294,13 +302,13 @@ class DocumentClient(private val http: HttpClient, private val cms: String, priv
         return when (r.status) {
             200 -> r.text.also { body -> r.header("ETag")?.let { etags[url] = it to body } }
             304 -> etags[url]!!.second
-            else -> throw DocumentError("GET $url: HTTP ${r.status}")
+            else -> throw DocumentError("GET $url: HTTP ${r.status}", r.status)
         }
     }
 
     /** TS 24.484 §8.3.1A: the user's MCPTT user profile document, mcptt-user-profile-<index>.xml. */
     suspend fun userProfile(mcpttId: String, index: Int, token: String): UserProfile =
-        UserProfile.parse(fetch("$cms/org.3gpp.mcptt.user-profile/users/${enc(mcpttId)}/mcptt-user-profile-$index.xml", token))
+        UserProfile.parse(fetch("$cms/${profilePath("mcptt", mcpttId, index)}", token))
 
     /** A CMS document by its path under the XCAP root (the MCVideo user profile, TS 24.484 §9.3.1A). */
     suspend fun cmsDocument(path: String, token: String): String = fetch("$cms/$path", token)
@@ -309,18 +317,27 @@ class DocumentClient(private val http: HttpClient, private val cms: String, priv
      * `mcvideo`), <service>-user-profile-<index>.xml, as text.
      */
     suspend fun serviceProfile(service: String, userId: String, index: Int, token: String): String =
-        fetch("$cms/org.3gpp.$service.user-profile/users/${enc(userId)}/$service-user-profile-$index.xml", token)
+        fetch("$cms/${profilePath(service, userId, index)}", token)
 
     /** TS 24.484 §8.4.2.8 (§9.4.2.8, §10.4.2.8): the service configuration document of `mcptt`, `mcvideo` or `mcdata`. */
     suspend fun serviceConfiguration(service: String, token: String): String =
-        fetch("$cms/org.3gpp.$service.service-config/global/service-config.xml", token)
+        fetch("$cms/${serviceConfigurationPath(service)}", token)
 
     suspend fun serviceResourcePriorities(service: String, token: String): Map<String, String> =
         ServiceConfig.resourcePriorities(serviceConfiguration(service, token))
 
-    /** TS 24.484 §8.2.1: the MCPTT UE configuration document of the user [mcpttId] on the UE [ueId] (read as text). */
-    suspend fun ueConfiguration(mcpttId: String, ueId: String, token: String): String =
-        fetch("$cms/org.3gpp.mcptt.ue-config/users/${enc(mcpttId)}/${enc(ueId)}", token)
+    /** A GET of [path] under the CMS's XCAP root, whatever its answer. */
+    suspend fun get(path: String, token: String) = http.get("$cms/$path", mapOf("Authorization" to "Bearer $token"))
+
+    /**
+     * TS 24.481 §6.3.16.2 with §7.3.4.2: the group document of [groupId] without its members: an HTTP POST at the
+     * document, with a GMOP document whose <request> has a <get-excluding-memberlist>.
+     */
+    suspend fun groupWithoutMembers(groupId: String, token: String) =
+        http.request("POST", "$gms/org.openmobilealliance.groups/global/byGroupID/${enc(groupId)}",
+            mapOf("Authorization" to "Bearer $token", "Content-Type" to "application/vnd.3gpp.GMOP+xml"),
+            ("<?xml version=\"1.0\" encoding=\"UTF-8\"?><document xmlns=\"urn:3gpp:ns:mcpttGMOP:1.0\"><request>" +
+                "<get-excluding-memberlist/></request></document>").toByteArray())
 
     suspend fun group(groupId: String, token: String): GroupDocument = GroupDocument.parse(groupText(groupId, token))
 
@@ -336,4 +353,21 @@ class DocumentClient(private val http: HttpClient, private val cms: String, priv
                                body: ByteArray? = null) = http.request(method,
         "$gms/org.openmobilealliance.groups/users/${enc(user)}/${enc(document)}",
         mapOf("Authorization" to "Bearer $token") + (contentType?.let { mapOf("Content-Type" to it) } ?: emptyMap()), body)
+
+    companion object {
+        /**
+         * TS 24.484 §8.4.2.8, §9.4.2.8, §10.4.2.8: service-config.xml for MCPTT, mcvideo-service-config.xml and
+         * mcdata-service-config.xml.
+         */
+        fun serviceConfigurationPath(service: String) =
+            "org.3gpp.$service.service-config/global/${if (service == "mcptt") "" else "$service-"}service-config.xml"
+
+        /** TS 24.484 §8.3.1A, §9.3.1A, §10.3.1A: a user profile document of [userId]. */
+        fun profilePath(service: String, userId: String, index: Int) =
+            "org.3gpp.$service.user-profile/users/${KeyClient.xcapSegment(userId)}/$service-user-profile-$index.xml"
+
+        /** A node selector in a Request-URI (RFC 4825 §6): everything but the unreserved characters percent-encoded. */
+        fun nodeSelector(selector: String): String =
+            java.net.URLEncoder.encode(selector, "UTF-8").replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
+    }
 }

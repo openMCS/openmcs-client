@@ -118,6 +118,8 @@ Debug builds listen on the abstract socket `@mcxclient-control` for one JSON req
 | `events [N]` | The last N client events, including the SIP start lines |
 | `private <mcptt-id> [auto\|manual\|force] [no-floor] [emergency [alert]] [implicit\|explicit] [granted] [<wav>]`, `group [<group>] [emergency\|imminent] [implicit\|explicit] [granted] [<wav>]`, `adhoc <id> <id>…` | Place a call; `implicit` requests the floor in the INVITE (TS 24.380 §14.2.5), `granted` adds `mc_granted` (§14.2.4), the WAV is the burst sent once granted; without either, `mcptt.implicit_floor_request` and `mcptt.offer_granted` decide |
 | `answer`, `reject`, `hangup` | Call control |
+| `profile <index>`, `mcvideo-profile <index>`, `mcdata-profile <index>` | Select another user profile of the user (TS 23.280 §10.1.1.1): read, applied and published; the MCData one reaches the server with the next MCData settings PUBLISH |
+| `config-fetch <document> <node selector>`, `group-fetch <group>` | One element or attribute of a configuration document (TS 24.484 §6.3.8.2.2, §6.3.11.2.2), a group document without its members (TS 24.481 §6.3.16.2). Documents: `ue-init-config`, and `profile`, `ue-config`, `service-config`, each also with `mcvideo-` or `mcdata-` before it |
 | `first-to-answer <mcptt-id> <mcptt-id>… [emergency] [no-floor]` | First-to-answer call (TS 24.379 §11.1.1.2.1.1) |
 | `chat [<group>] [emergency\|imminent]`, `rejoin [chat\|adhoc]` | Join a chat group call (§10.1.2.2.1.1), leave with `hangup`; join again, or rejoin the ad hoc call left (§17.2.5.1.1) |
 | `broadcast [<group>] [emergency\|imminent]` | Broadcast group call (§6.2.8.2) |

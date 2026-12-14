@@ -43,15 +43,17 @@ data class McdataTxLimits(val maxDataSizeSds: Long? = null, val maxPayloadSizeSd
 
 /**
  * The MCData elements of a group document (TS 24.481 §7.2.2 table 7.2.2-1, the `<list-service>`): <mcdata-allow-short-
- * data-service> (the AllowedSDS of TS 24.483, absent "false"), <mcdata-on-network-max-data-size-for-SDS>,
+ * data-service> (the AllowedSDS of TS 24.483; "true" when absent, §7.2.8, but an SDS session needs it present and "true",
+ * TS 24.282 §11.1 10)), <mcdata-on-network-max-data-size-for-SDS>,
  * <preconfigured-group-use-only>, <mcdata-allow-file-distribution> (absent: allowed, as TS 24.282 §10.2.1.3.4 tests it
  * "set to "false""), <mcdata-on-network-max-data-size-for-FD>, and the rules of the `<cp:ruleset>` for
  * <mcdata-allow-transmit-data-in-this-group>.
  */
 class McdataGroupRules(
-    val allowSds: Boolean = false, val maxSdsBytes: Long? = null, val preconfiguredUseOnly: Boolean = false,
+    val allowSds: Boolean = true, val maxSdsBytes: Long? = null, val preconfiguredUseOnly: Boolean = false,
     val allowFd: Boolean = true, val maxFdBytes: Long? = null,
     private val rules: List<Rule> = emptyList(), private val members: List<Set<String>> = emptyList(),
+    val allowSdsSession: Boolean = false,
 ) {
     /** A `<cp:rule>`: its `<identity>` ids (null: no such condition), whether it asks `<is-list-member>`, its true actions. */
     class Rule(val identities: Set<String>?, val listMember: Boolean, val other: Boolean, val actions: Set<String>)
@@ -75,7 +77,7 @@ class McdataGroupRules(
      */
     fun sdsRefusal(size: Long, mediaPlane: Boolean, session: Boolean, identities: Collection<String>): String? = when {
         !allows(TRANSMIT, identities) -> TRANSMIT
-        !allowSds -> "mcdata-allow-short-data-service"
+        !(if (session) allowSdsSession else allowSds) -> "mcdata-allow-short-data-service"
         maxSdsBytes != null && size > maxSdsBytes -> "mcdata-on-network-max-data-size-for-SDS"
         preconfiguredUseOnly && (mediaPlane || session) -> "preconfigured-group-use-only"
         else -> null
@@ -108,9 +110,10 @@ class McdataGroupRules(
                     .map { it.getAttribute("uri") }).filter { it.isNotEmpty() }.toSet()
             }
             val rules = service.descendants("ruleset").flatMap { it.children("rule") }.map { rule -> parseRule(rule) }
-            return McdataGroupRules(flag("mcdata-allow-short-data-service", false), number("mcdata-on-network-max-data-size-for-SDS"),
+            return McdataGroupRules(flag("mcdata-allow-short-data-service", true), number("mcdata-on-network-max-data-size-for-SDS"),
                 flag("preconfigured-group-use-only", false), flag("mcdata-allow-file-distribution", true),
-                number("mcdata-on-network-max-data-size-for-FD"), rules, members)
+                number("mcdata-on-network-max-data-size-for-FD"), rules, members,
+                allowSdsSession = flag("mcdata-allow-short-data-service", false))
         }
 
         private fun parseRule(rule: Element): Rule {

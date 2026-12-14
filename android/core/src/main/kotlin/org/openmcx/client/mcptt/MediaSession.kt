@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import org.openmcx.client.documents.InitialConfiguration
 import org.openmcx.client.media.AmrWb
 import org.openmcx.client.media.AudioDevices
 import org.openmcx.client.media.AudioSink
@@ -85,6 +86,8 @@ class MediaSession(
     private val audio: AudioDevices,
     private val amrMode: Int,
     private val onEvent: (String) -> Unit = {},
+    /** TS 24.484 §7.2.2.7 <Timers>: T100, T101, T104 and T132 of the floor participant (TS 24.380 §11.1.1). */
+    private val floorTimers: () -> InitialConfiguration = { InitialConfiguration() },
 ) : FloorListener {
     @Volatile private var remote: RemoteMedia? = null
     lateinit var floor: FloorParticipant
@@ -153,7 +156,10 @@ class MediaSession(
     fun start(remote: RemoteMedia, priority: Int? = remote.floorPriority, implicit: Boolean = false, grantedSsrc: Long? = null,
               indicator: () -> Int = { FloorIndicator.NORMAL }, speakLater: Boolean = false) {
         this.remote = remote
-        floor = FloorParticipant(scope, remote.floorSsrc ?: local.floorSsrc, ::sendFloor, this, priority, indicator = indicator)
+        val timers = floorTimers()
+        floor = FloorParticipant(scope, remote.floorSsrc ?: local.floorSsrc, ::sendFloor, this, priority, indicator = indicator,
+            t100Ms = timers.timerMs("T100") ?: 1000, t101Ms = timers.timerMs("T101") ?: 1000,
+            t104Ms = timers.timerMs("T104") ?: 1000, t132Ms = timers.timerMs("T132") ?: 2000)
         jobs += scope.launch(Dispatchers.IO) { receiveAudio() }
         if (!remote.floorControl) {
             if (!speakLater) speakWithoutFloor()

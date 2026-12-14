@@ -24,6 +24,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import org.openmcx.client.body.Affiliation
 import org.openmcx.client.body.Multipart
 import org.openmcx.client.body.Part
 import org.openmcx.client.body.ResourceLists
@@ -99,6 +100,8 @@ class Call internal constructor(
     /** Functional aliases (TS 24.379 §9A): the alias the caller presented, and the alias that was called. */
     @Volatile var callingAlias: String? = null
     @Volatile var calledAlias: String? = null
+    /** The duration limit of a private call without floor control runs ([McpttService.changed]). */
+    internal val durationLimited = java.util.concurrent.atomic.AtomicBoolean()
     val floorEvents: MutableList<String> = CopyOnWriteArrayList()
     /** The last floor event for the user: not a report of received speech being rendered. */
     val lastFloorEvent: String? get() = floorEvents.lastOrNull { !it.startsWith("rendering ") }
@@ -520,7 +523,7 @@ class McpttService(
         } ?: throw CallError("no group key for $group yet")
 
     internal fun event(text: String) = client.event("mcptt: $text")
-    internal fun changed(call: Call) { _calls.value = _calls.value.toList(); listener?.changed(call) }
+    internal fun changed(call: Call) { _calls.value = _calls.value.toList(); listener?.changed(call); limitDuration(call) }
 
     internal fun commonHeaders(request: SipRequest, initialInvite: Boolean = false) {
         request.headers.add("Contact", if (initialInvite) client.sessionContact(McService.MCPTT) else client.contactFor(McService.MCPTT))
@@ -721,7 +724,7 @@ class McpttService(
     }
 
     internal fun newMedia(call: Call, ports: MediaPorts, local: LocalMedia) = MediaSession(scope, ports, local, codecs, audio,
-        client.config.media.amrWbMode) { event("call ${call.id}: $it") }.also { media ->
+        client.config.media.amrWbMode, { event("call ${call.id}: $it") }, { client.configuration.initial }).also { media ->
         media.floorEvents = object : FloorListener {
             override fun granted(mediaSsrc: Long, durationSeconds: Int?) = floor(call, "granted ssrc=%08x %ss".format(mediaSsrc, durationSeconds))
             override suspend fun stopTalking() = floor(call, "stop talking")
@@ -1475,6 +1478,47 @@ class McpttService(
         tx.respond(status, extra = warning?.let { listOf("Warning" to "399 ${ua.sentBy} \"$it\"") } ?: emptyList())
     }
 
+    /**
+     * TS 24.484 §8.2.2.7 <group-priority-hierarchy>: an invitation to a call on an affiliated group of a higher priority than
+     * the current group call's is reported and, with `mcptt.group_priority_switch`, the current call is left for it: not
+     * while the user talks or asks for the floor, nor out of an emergency or imminent peril call, which have their own
+     * priority (TS 24.379 §10.1.1.2.1.2), nor out of a call over the pre-established session.
+     */
+    private suspend fun yieldToPriorityGroup(info: McpttInfo) {
+        val call = current.singleOrNull()?.takeIf { it.type == CallType.PREARRANGED || it.type == CallType.CHAT } ?: return
+        if (info.sessionType != CallType.PREARRANGED.sessionType && info.sessionType != CallType.CHAT.sessionType) return
+        val group = info.callingGroupId ?: return
+        val (to, from) = client.configuration.higherPriorityGroup(McService.MCPTT, call.groupId, group) ?: return
+        if (!Affiliation.counts(client.status.value.mcptt.affiliations[group])) return
+        val floor = call.media?.takeIf { it.isStarted }?.floor?.state?.value
+        val leave = config.groupPrioritySwitch && call.state == "established" && floor == FloorState.NO_PERMISSION &&
+            call.priority == "normal" && !call.preEstablished
+        event("higher priority group call: $group ($to)${if (leave) " taken" else " not taken"}, current ${call.groupId} ($from)")
+        if (leave) hangup(call)
+    }
+
+    /**
+     * TS 24.379 §11.1.4.1 NOTE: "For private call without floor control, ending the private call is initiated only by the
+     * MCPTT client": ended here after the <max-duration-without-floor-control> of the MCPTT service configuration
+     * (TS 24.484 §8.4.2.7).
+     */
+    private fun limitDuration(call: Call) {
+        if (call.state != "established" || call.type != CallType.PRIVATE || call.floorControl || call.ambientType != null) return
+        if (!call.durationLimited.compareAndSet(false, true)) return
+        val since = System.nanoTime()
+        scope.launch {
+            while (call.state == "established") {
+                val limit = client.configuration.calls["mcptt"]?.privateMaxWithoutFloorMs ?: 0
+                if (limit > 0 && (System.nanoTime() - since) / 1_000_000 >= limit) {
+                    event("call ${call.id}: the maximum duration without floor control, $limit ms, is reached")
+                    runCatching { hangup(call) }.onFailure { event("call ${call.id}: ${it.message}") }
+                    return@launch
+                }
+                delay(DURATION_CHECK_MS)
+            }
+        }
+    }
+
     private suspend fun incoming(tx: ServerTransaction) {
         val request = tx.request
         val parts = Multipart.parse(request.contentType, request.body)
@@ -1489,6 +1533,8 @@ class McpttService(
         // §11.1.1.2.1.2 steps 1) a), 2) and 8) c), §11.1.6.2.1.2 step 1) a), 2) a), §10.1.1.2.1.2, §17.2.2.1.2: busy on
         // another call, the reject code with its warning text, or 480 without one (BusyRefusal). A transferred user's
         // call to the target may arrive while it is in the call with the requester (two at most).
+        // TS 24.484 §8.2.2.7: a call on a group of a higher priority may take the place of the current group call.
+        yieldToPriorityGroup(info)
         if (current.isNotEmpty() && !(current.size == 1 && request.headers["Replaces"] != null)) { refuseBusy(tx, info.sessionType); return }
         // §17.2.2.1.2 1) c), 2): an ad hoc invitation whose MCPTT-Info does not make sense, 488 with warning 150.
         if (type == CallType.ADHOC && AdhocRules.invalid(info, config.userId)) {
@@ -1688,9 +1734,12 @@ class McpttService(
         else -> info
     }
 
-    // TS 24.379 §6.2.8.1.15: from the MCPTT service configuration document.
+    /**
+     * TS 24.379 §6.2.8.1.15: from the MCPTT service configuration document. None when the document has no resource
+     * priorities (its <on-network> is optional, TS 24.484 §8.4.2.1): an emergency or imminent peril call is not
+     * refused for that, it goes without the header field.
+     */
     private fun resourcePriority(priority: String): String? = client.serviceResourcePriorities["mcptt"]?.get(priority)?.takeIf { it.isNotBlank() }
-        ?: if (priority != "normal") throw CallError("no Resource-Priority for $priority calls: the MCPTT service configuration document was not read") else null
 
     /**
      * An alert cancelled together with the emergency state in a call (another user's emergency cancellation naming the
@@ -2178,6 +2227,8 @@ class McpttService(
     }
 
     companion object {
+        /** How often the duration of a private call without floor control is checked against its limit. */
+        const val DURATION_CHECK_MS = 250L
         /** How long a protected group call waits for the group's GMK before giving up (as MCVideo). */
         const val GROUP_KEY_WAIT_MS = 10_000L
         /** How long a group call waits for the document of a group it has none of (<preconfigured-group-use-only>). */

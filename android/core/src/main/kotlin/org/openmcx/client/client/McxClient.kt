@@ -30,9 +30,11 @@ import org.openmcx.client.body.PocSettings
 import org.openmcx.client.body.RegInfo
 import org.openmcx.client.body.SimpleFilter
 import org.openmcx.client.documents.DocumentClient
+import org.openmcx.client.documents.DocumentError
 import org.openmcx.client.documents.DocumentSubscriptions
 import org.openmcx.client.body.ResourceLists
 import org.openmcx.client.documents.GroupDocument
+import org.openmcx.client.documents.ServiceCallSettings
 import org.openmcx.client.documents.ServiceConfig
 import org.openmcx.client.documents.UserProfile
 import org.openmcx.client.http.HttpClient
@@ -399,6 +401,19 @@ class McxClient(
     }
 
     internal val documents = DocumentClient(http, config.cms, config.gms)
+    /** The UE configuration documents and what the client takes from them (TS 24.484 §7.2, §8.2, §9.2, §10.2). */
+    val configuration = ConfigurationProcedures(this)
+    /** The user profiles the user selected ([selectProfile]); without one, the index of the activation. */
+    private val selectedProfiles = ConcurrentHashMap<McService, Int>()
+
+    /** The index of the user profile of [service] in use. */
+    fun profileIndexOf(service: McService): Int = selectedProfiles[service] ?: config.mcptt?.profileIndex ?: 1
+
+    /** The selected profile of [service] is gone: back to the one of the activation. False when none was selected. */
+    internal fun dropSelectedProfile(service: McService): Boolean = (selectedProfiles.remove(service) != null).also {
+        if (it) event("${service.name} user profile: the selected one is not available, the activation's is used") }
+
+    internal fun requireToken(): String = tokens?.accessToken ?: throw IllegalStateException("not signed in")
 
     @Volatile var tokens: Tokens? = null
         internal set // set by the module's tests too
@@ -947,20 +962,27 @@ class McxClient(
         // With documents_on_notify the MCPTT documents are read when their NOTIFY comes (TS 24.484 §6.3.13.2.2,
         // TS 24.481 §6.3.13.2.1), not now: the user profile, the MCPTT service configuration and the group documents.
         val onNotify = documentsOnNotify()
-        if (!onNotify) config.mcptt?.let { readUserProfile(it, t.accessToken) }
+        if (!onNotify) config.mcptt?.let {
+            if (readUserProfile(it, t.accessToken) != null && dropSelectedProfile(McService.MCPTT)) readUserProfile(it, t.accessToken)
+        }
         // TS 24.379, TS 24.281 and TS 24.282 §6.2.8.1.15: the Resource-Priority values of each service's service
-        // configuration document; without them, emergency and imminent peril requests cannot be made.
+        // configuration document; without them the requests go without the header field.
         for (service in listOfNotNull("mcptt".takeIf { config.mcptt != null && !onNotify }, "mcvideo".takeIf { config.mcvideo != null },
                 "mcdata".takeIf { config.mcdata != null })) readServiceConfiguration(service, t.accessToken)
-        config.mcdata?.let { readMcdataProfile(it.userId, t.accessToken) }
+        config.mcdata?.let {
+            readMcdataProfile(it.userId, t.accessToken)
+            if (mcdataProfile == null && dropSelectedProfile(McService.MCDATA)) readMcdataProfile(it.userId, t.accessToken)
+        }
         val subscribedGroups = if (onNotify && groupDocumentsSubscribed()) config.mcptt?.groups.orEmpty().toSet() else emptySet()
         for (group in ((config.mcptt?.groups ?: emptyList()) + (config.mcdata?.groups ?: emptyList())).distinct() - subscribedGroups)
             readGroupDocument(group, t.accessToken)
     }
 
-    /** TS 24.484 §8.3.1A: the user profile; the functional aliases from it unless the provisioning names them. */
-    private suspend fun readUserProfile(mcptt: ClientConfig.Mcptt, token: String) {
-        runCatching { documents.userProfile(mcptt.userId, mcptt.profileIndex, token) }
+    /** TS 24.484 §8.3.1A: the user profile; the functional aliases from it unless the provisioning names them. Null, or why
+     * the profile of [index] could not be read, which changes nothing. */
+    private suspend fun readUserProfile(mcptt: ClientConfig.Mcptt, token: String, index: Int = profileIndexOf(McService.MCPTT)): Throwable? =
+        runCatching { documents.userProfile(mcptt.userId, index, token).also {
+            if (it.index != null && it.index != index) throw DocumentError("user profile of index ${it.index}, not $index") } }
             .onSuccess { up ->
                 profile = up
                 event("user profile: groups ${up.groups}, private call targets ${up.privateCallTargets}, functional aliases ${up.functionalAliases}")
@@ -970,13 +992,66 @@ class McxClient(
                     if (mcptt.functionalAliases.isEmpty()) channel.state.update { it.copy(available = up.functionalAliases) }
                 }
             }
-            .onFailure { event("user profile: ${it.message}") }
+            .onFailure { event("user profile: ${it.message}") }.exceptionOrNull()
+
+    /**
+     * TS 23.280 §10.1.1.1: "The active MC service user profile can be changed by the MC service user to a different MC
+     * service user profile during MC service": reads the user's profile document of [index] (TS 24.484 §8.3.1A, §9.3.1A,
+     * §10.3.1A), whose rights the client then applies, and tells the server with the PUBLISH for the service settings only
+     * (§7.2.3 of TS 24.379 and TS 24.281; MCData's goes with the user's next settings PUBLISH, as the Linux client). An
+     * MCPTT or MCVideo profile that cannot be read changes nothing; the MCData server, told of an index it has no profile
+     * for, applies the pre-selected one.
+     */
+    suspend fun selectProfile(service: McService, index: Int) {
+        require(index in 0..255) { "user profile index 0 to 255" }
+        val token = requireToken()
+        when (service) {
+            McService.MCPTT -> {
+                val mcptt = config.mcptt ?: throw IllegalStateException("MCPTT not provisioned")
+                check(handlers.filterIsInstance<org.openmcx.client.mcptt.McpttService>().all { it.active == null }) { "a user profile is selected in the idle state" }
+                readUserProfile(mcptt, token, index)?.let { throw IllegalStateException("user profile $index: ${it.message}", it) }
+                selectedProfiles[service] = index
+                if (status.value.mcptt.authorised) procedures?.settingsPublish()
+                followSelectedProfile(token)
+            }
+            McService.MCVIDEO -> {
+                val video = handlers.filterIsInstance<org.openmcx.client.mcvideo.McvideoService>().firstOrNull()
+                    ?: throw IllegalStateException("MCVideo not provisioned")
+                val before = selectedProfiles.put(service, index)
+                if (video.readProfile() == null) {
+                    if (before == null) selectedProfiles.remove(service) else selectedProfiles[service] = before
+                    throw IllegalStateException("MCVideo user profile $index not available")
+                }
+                if (status.value.mcvideo.authorised) videoProcedures?.settingsPublish()
+            }
+            McService.MCDATA -> {
+                val mcdata = config.mcdata ?: throw IllegalStateException("MCData not provisioned")
+                val before = mcdataProfile
+                selectedProfiles[service] = index
+                readMcdataProfile(mcdata.userId, token)
+                if (mcdataProfile == null) mcdataProfile = before
+            }
+        }
+        event("${service.name} user profile $index selected")
+        locationRules.reload(service)
+    }
+
+    /**
+     * TS 24.484 §6.3.13.2.2: the configuration subscription names the user profile document in use: it ends (RFC 6665
+     * §4.1.2.3) and a new one follows the document of the selected profile.
+     */
+    private suspend fun followSelectedProfile(token: String) {
+        val subscription = configSubscription ?: return
+        if (configurationRead != null) return
+        configSubscription = null
+        endDocumentSubscription(subscription, send = true)
+        subscribeConfiguration(token)
     }
 
     /** TS 24.484 §10.3.1A: the MCData user profile, for TS 24.282 §6.2.8.1.6 to §6.2.8.3.1; one of another user is not taken. */
     internal suspend fun readMcdataProfile(userId: String, token: String) {
         mcdataProfile = runCatching {
-            org.openmcx.client.mcdata.McdataProfile.parse(documents.serviceProfile("mcdata", userId, config.mcptt?.profileIndex ?: 1, token))
+            org.openmcx.client.mcdata.McdataProfile.parse(documents.serviceProfile("mcdata", userId, profileIndexOf(McService.MCDATA), token))
                 .also { check(it.userId == null || it.userId == userId) { "profile of ${it.userId}" } }
         }.onFailure { event("MCData user profile: ${it.message}") }.getOrNull()
     }
@@ -991,6 +1066,7 @@ class McxClient(
             .mapCatching { text ->
                 if (service == "mcptt") mcpttAdhocSupported = ServiceConfig.adhocSupport(text)
                 if (service == "mcptt") mcpttFloorQueue = ServiceConfig.floorQueue(text)
+                if (service != "mcdata") configuration.calls = configuration.calls + (service to ServiceCallSettings.parse(text))
                 serviceProtection = serviceProtection + (service to ServiceConfig.signallingProtection(text))
                 if (service == "mcdata") mcdataAdhocSupported = ServiceConfig.mcdataAdhocSupport(text)
                 if (service == "mcdata") mcdataTxLimits = runCatching { org.openmcx.client.mcdata.McdataTxLimits.parse(text) }
@@ -1017,6 +1093,23 @@ class McxClient(
         val token = tokens?.accessToken ?: return null
         readGroupDocument(group, token)
         return groupDocuments[group]
+    }
+
+    /**
+     * TS 24.481 §6.3.16.2: [group]'s document without its members. Its settings are kept as those of a whole one, with
+     * the members known from before. Null when refused.
+     */
+    suspend fun fetchGroupWithoutMembers(group: String): GroupDocument? {
+        val response = documents.groupWithoutMembers(group, requireToken())
+        val type = response.header("Content-Type")
+        if (response.status !in 200..299 || type?.startsWith("application/vnd.oma.poc.groups+xml") != true) {
+            event("group $group without members: ${response.status} $type"); return null
+        }
+        val document = GroupDocument.parse(response.text)
+        val known = groupDocuments[group]
+        groupDocuments = groupDocuments + (group to document.copy(members = known?.members.orEmpty(), userPriorities = known?.userPriorities.orEmpty()))
+        event("group $group without members: ${response.body.size} bytes")
+        return document
     }
 
     /** A request to this user's tree of the GMS (TS 24.481 §6.3.14.2, §6.3.15.2), with the access token. */
@@ -1592,10 +1685,10 @@ class McxClient(
 
     /**
      * The poc-settings of this client for [service] (TS 24.379 §7.2.3 4), §7.2.2): the answer mode, the selected user
-     * profile's "user-profile-index" (MCPTT: the configured `profile_index`, TS 24.484 §7.2.2.1) and <multiplex-support>.
+     * profile's "user-profile-index" ([profileIndexOf], TS 24.484 §7.2.2.1) and <multiplex-support>.
      */
     internal fun pocSettings(service: McService, answerMode: String? = answerModeOf(service)): String =
-        PocSettings.encode(config.clientId, answerMode, if (service == McService.MCPTT) config.mcptt?.profileIndex ?: 0 else 0)
+        PocSettings.encode(config.clientId, answerMode, profileIndexOf(service))
 
     /** RFC 3903: the entity-tag of the service's poc-settings publication (the service authorisation's, §7.2.2). */
     internal fun settingsEtag(service: McService): String? = authEtags[service]
@@ -1666,7 +1759,8 @@ class McxClient(
      */
     private suspend fun subscribeConfiguration(token: String): Boolean {
         val mcptt = config.mcptt ?: return false
-        val entries = DocumentSubscriptions.configurationEntries(mcptt.userId, mcptt.ueId ?: config.clientId, mcptt.profileIndex)
+        val entries = DocumentSubscriptions.configurationEntries(mcptt.userId, mcptt.ueId ?: config.clientId,
+            profileIndexOf(McService.MCPTT), configuration.subscribedEntries())
         val subscription = documentSubscription(mcptt.cmsSubscriptionPsi ?: mcptt.psi, entries, token)
         configSubscription = subscription
         val status = send(subscription, "configuration subscription")
@@ -1725,9 +1819,12 @@ class McxClient(
         val mcptt = config.mcptt ?: return
         val token = tokens?.accessToken ?: return
         _status.update { it.copy(configurationNotifications = it.configurationNotifications + 1) }
-        runCatching { documents.ueConfiguration(mcptt.userId, mcptt.ueId ?: config.clientId, token) }
-            .onSuccess { event("UE configuration read") }.onFailure { event("UE configuration: ${it.message}") }
-        readUserProfile(mcptt, token)
+        configuration.read(token)
+        val refused = readUserProfile(mcptt, token) as? DocumentError
+        if (refused?.status == 404 && dropSelectedProfile(McService.MCPTT)) {
+            // The profile the user selected was deleted: back to the one of the activation.
+            scope.launch { runCatching { selectProfile(McService.MCPTT, profileIndexOf(McService.MCPTT)) }.onFailure { event("user profile: ${it.message}") } }
+        }
         readServiceConfiguration("mcptt", token)
         configurationRead?.complete(Unit)
     }
@@ -1753,18 +1850,20 @@ class McxClient(
         val all = listOfNotNull(configSubscription) + groupDocSubscriptions.values
         configSubscription = null
         groupDocSubscriptions.clear()
-        for (subscription in all) {
-            endingSubscriptions.add(subscription.request.callId)
-            val dialog = subscription.dialog ?: continue
-            if (!send) continue
-            val request = ua.inDialog(dialog, "SUBSCRIBE")
-            // TS 37.579-1 table 5.5.2.14-1: Accept application/xcap-diff+xml in every xcap-diff SUBSCRIBE, this one too
-            // (RFC 6665 §7.2 leaves it optional; RFC 5875 makes xcap-diff the default), as the Linux client.
-            request.headers.add("P-Preferred-Service", icsi(McService.MCPTT)).add("Event", DocumentSubscriptions.EVENT)
-                .add("Accept", DocumentSubscriptions.ACCEPT).add("Expires", "0")
-            val status = runCatching { ua.send(request).status }.getOrNull()
-            event("document subscription ended (SUBSCRIBE Expires 0): $status")
-        }
+        for (subscription in all) endDocumentSubscription(subscription, send)
+    }
+
+    private suspend fun endDocumentSubscription(subscription: DocumentSubscription, send: Boolean) {
+        endingSubscriptions.add(subscription.request.callId)
+        val dialog = subscription.dialog ?: return
+        if (!send) return
+        val request = ua.inDialog(dialog, "SUBSCRIBE")
+        // TS 37.579-1 table 5.5.2.14-1: Accept application/xcap-diff+xml in every xcap-diff SUBSCRIBE, this one too
+        // (RFC 6665 §7.2 leaves it optional; RFC 5875 makes xcap-diff the default), as the Linux client.
+        request.headers.add("P-Preferred-Service", icsi(McService.MCPTT)).add("Event", DocumentSubscriptions.EVENT)
+            .add("Accept", DocumentSubscriptions.ACCEPT).add("Expires", "0")
+        val status = runCatching { ua.send(request).status }.getOrNull()
+        event("document subscription ended (SUBSCRIBE Expires 0): $status")
     }
 
     /** The same without sending: the flow or the registration is gone. */
