@@ -821,6 +821,11 @@ class Client {
   // TS 24.484 clause 8.2.2.7: the settings of the MCPTT UE configuration document (core/ue_configuration.cpp).
   UeConfiguration ue_settings_;
   bool take_ue_configuration(const std::string &document);
+  // TS 24.484 clause 7.2: those of the MCS UE initial configuration document (core/ue_configuration.cpp).
+  InitialConfiguration initial_settings_;
+  std::string initial_configuration_document_path() const;
+  void read_initial_configuration();
+  Json initial_configuration_settings() const;
   Json ue_configuration_settings() const;
   // TS 24.484 clauses 9.2.2.7 and 10.2.2.7: those of the MCVideo and MCData documents read, by service.
   std::map<std::string, ServiceUeConfiguration> service_ue_settings_;
@@ -1016,6 +1021,7 @@ class Client {
 
   bool conference_service_from(std::string_view uri) const;
 
+  FloorParticipantTimerOptions participant_timer_options() const;
   FloorParticipantTimers participant_timers() const;
 
   void remember_session(const std::vector<SipHeader> &headers);

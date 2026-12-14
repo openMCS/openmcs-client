@@ -65,7 +65,7 @@ void Client::fetch_group_without_members(const std::string &group) {
 
 //------------------------------------------------------------------------------
 // Helper: the URL of a configuration document of this user by the word of "config-fetch": profile, mcvideo-profile,
-// mcdata-profile (TS 24.484 clauses 8.3.1A, 9.3.1A, 10.3.1A), ue-config, mcvideo-ue-config,
+// mcdata-profile (TS 24.484 clauses 8.3.1A, 9.3.1A, 10.3.1A), ue-init-config (clause 7.2.1.1), ue-config, mcvideo-ue-config,
 // mcdata-ue-config (clauses 8.2.1A, 9.2.1A, 10.2.1A), service-config,
 // mcvideo-service-config, mcdata-service-config (clauses 8.4, 9.4, 10.4).
 std::string Client::configuration_document_url(const std::string &document) const {
@@ -79,6 +79,7 @@ std::string Client::configuration_document_url(const std::string &document) cons
     return profile("mcvideo", mcvideo_user(), mcvideo_profile_index_.value_or(configured_profile_index()));
   if (document == "mcdata-profile" && mcdata_enabled())
     return profile("mcdata", mcdata_user(), mcdata_profile_index_.value_or(configured_profile_index()));
+  if (document == "ue-init-config") return root + initial_configuration_document_path();
   if (document == "ue-config") return root + ue_configuration_document_path();
   if (document == "mcvideo-ue-config" && mcvideo_enabled()) return root + ue_configuration_document_path("mcvideo");
   if (document == "mcdata-ue-config" && mcdata_enabled()) return root + ue_configuration_document_path("mcdata");
@@ -509,6 +510,8 @@ void Client::subscribe_configuration() {
   auto parts = info_parts(info);
   std::vector<std::string> documents{ue_configuration_document_path(), profile_document_path(),
                                      service_configuration_document_path};
+  // The MCS UE initial configuration document (clause 7.2.2.12).
+  documents.push_back(initial_configuration_document_path());
   // The UE configuration documents of the other MC services of this client (clauses 9.2.2.12 and 10.2.2.12).
   for (const auto &service : ue_configuration_services())
     if (service != "mcptt") documents.push_back(ue_configuration_document_path(service));
@@ -655,10 +658,11 @@ void Client::read_ue_configuration(const std::string &service) {
 //------------------------------------------------------------------------------
 // TS 24.484 clause 6.3.13.2.2 (RFC 5875): on a NOTIFY of the configuration subscription, retrieve the subscribed
 // documents again (TS 24.484 clause 6.3.3.2.2; test view TS 37.579-1 table 5.3.2.6.1-1 steps 5, 7 and 9): the UE
-// configuration, the user profile, whose actions are taken when its entity tag changed, and the service
+// initial configuration, the UE configuration, the user profile, whose actions are taken when its entity tag changed, and the service
 // configuration (its Resource-Priority values).
 void Client::configuration_notified() {
   ++config_notifies_;
+  read_initial_configuration();
   for (const auto &service : ue_configuration_services()) read_ue_configuration(service);
   const auto response =
       http_.request("GET", cms_xcap_root() + "/" + profile_document_path(),

@@ -22,9 +22,13 @@ headless MC UE in a container, driven by commands. This page is a map, not a con
     once it is deleted the client takes the one of its activation again.
   - `group-fetch <group ID>` retrieves a group document without its members (TS 24.481 clause 6.3.16.2);
     `config-fetch <document> <node selector>` one element or attribute of a configuration document (TS 24.484 clauses
-    6.3.8.2.2 and 6.3.11.2.2; documents `profile`, `mcvideo-profile`, `mcdata-profile`, `ue-config`,
-    `mcvideo-ue-config`, `mcdata-ue-config`, `service-config`, `mcvideo-service-config`,
+    6.3.8.2.2 and 6.3.11.2.2; documents `profile`, `mcvideo-profile`, `mcdata-profile`, `ue-init-config`,
+    `ue-config`, `mcvideo-ue-config`, `mcdata-ue-config`, `service-config`, `mcvideo-service-config`,
     `mcdata-service-config`), kept in the status `configuration_nodes`.
+  - The MCS UE initial configuration document of this UE (clause 7.2) is read at the same times: status
+    `ue_initial_configuration`. Its floor timers T100, T101, T103, T104 and T132 apply to the next call where the
+    `mcptt.floor_*` settings are absent. The server addresses come from the activation; those in the document that differ
+    are listed in `other_addresses` and the event `ue_initial_configuration_addresses`, not taken while in service.
   - The UE configuration documents of the MC services it is configured for (clauses 8.2, 9.2 and 10.2) are read when the
     configuration subscription starts and at each change: status `ue_configuration`, `mcvideo_ue_configuration`,
     `mcdata_ue_configuration`. With one MCVideo call and one received transmission at a time the client is within every

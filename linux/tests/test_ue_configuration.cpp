@@ -68,6 +68,30 @@ void document_read() {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.484 clauses 7.2.1.1 and 7.2.2.7: the URI of the MCS UE initial configuration document; its floor timers apply
+// where the configuration sets none; addresses other than those in use are shown.
+void initial_document() {
+  auto c = in_call("prearranged");
+  c->cfg_["mcptt"]["ue_instance_id"] = "urn:uuid:1";
+  check(c->initial_configuration_document_path() ==
+            "org.3gpp.mcptt.ue-init-config/users/" + mcx::xcap_segment("sip:urn:uuid:1") + "/" +
+                mcx::xcap_segment("urn:uuid:1"),
+        "the URI of the initial configuration");
+  c->cfg_["mcptt"]["floor_release_retry_ms"] = 700;
+  c->initial_settings_.timers = {{"T100", 3}, {"T101", 5}, {"T103", 0}, {"T104", 0}, {"T132", 9}};
+  const auto options = c->participant_timer_options();
+  check(options.release_retry_ms == 700 && options.request_retry_ms == 5000 && options.media_idle_ms == 0 &&
+            options.queue_retry_ms == 1000 && options.queued_grant_action_ms == 9000,
+        "the timers of the document, the configuration first");
+  c->cfg_["endpoints"] = {{"gms", "https://gms/xcap-root"}, {"cms", "https://cms/xcap-root"}};
+  c->initial_settings_.addresses = {{"CMS-XCAP-root-URI", "https://elsewhere/xcap-root"},
+                                    {"GMS-XCAP-root-URI", c->gms_xcap_root()}};
+  check(c->initial_configuration_settings().at("other_addresses") ==
+            mcx::Json{{"CMS-XCAP-root-URI", "https://elsewhere/xcap-root"}},
+        "the addresses that are not in use");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.484 clauses 9.2.1A, 9.2.2.7 and 10.2.1A: the MCVideo document of this UE is read and kept apart; one of another
 // service changes nothing; a busy client reports a call on a group of a higher priority.
 void service_documents() {
@@ -196,6 +220,7 @@ void transmission_timers() {
 
 int main() {
   document_read();
+  initial_document();
   service_documents();
   transmissions_limited();
   group_priority();

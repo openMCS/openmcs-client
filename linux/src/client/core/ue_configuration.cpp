@@ -19,6 +19,11 @@
 // a call on a group of a higher priority than the current call's is reported, and the current one stays. The MCData
 // document (clause 10.2, status "mcdata_ue_configuration") is read and shown: the client does not count its
 // simultaneous transactions, and it presents messages in the order they arrive.
+// The MCS UE initial configuration document (clause 7.2, status "ue_initial_configuration"): the client has its servers'
+// addresses before it can read the document (the activation package carries the same document). It reads it once signed
+// in and at each change. The floor timers T100, T101, T103, T104 and T132 apply to the next call, where the local
+// configuration does not set them. Addresses that are not those in use are reported and taken at the next activation,
+// as they belong to the sign-in and the keys in use. <IPv6-Required> is shown; this client has IPv4 only.
 //
 // Specifications: TS 24.484 V19.6.0 (Rel-19).
 
@@ -54,6 +59,61 @@ bool Client::take_service_ue_configuration(const std::string &service, const std
     return false;
   }
   return true;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 7.2.1.1: the MCS UE initial configuration document of this UE, users/sip:<MCSUEID>/<MCSUEID>.
+std::string Client::initial_configuration_document_path() const {
+  const auto &mcptt = cfg_.at("mcptt");
+  const auto ue = mcptt.contains("ue_instance_id") ? mcptt.at("ue_instance_id").get<std::string>() : client_id();
+  return "org.3gpp.mcptt.ue-init-config/users/" + xcap_segment("sip:" + ue) + "/" + xcap_segment(ue);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clauses 6.3.3.2.2 and 7.2.1.1: retrieve the MCS UE initial configuration document. One that cannot be
+// had or read changes nothing.
+void Client::read_initial_configuration() {
+  const auto path = "/" + initial_configuration_document_path();
+  Json state{{"document", path.substr(1)}, {"status", 0}};
+  try {
+    const auto response = http_.request("GET", cms_xcap_root() + path, {}, {{"Authorization", bearer()}});
+    state["status"] = response.status;
+    if (response.status != 200) throw std::runtime_error("status " + std::to_string(response.status));
+    state["etag"] = response.headers.contains("etag") ? response.headers.at("etag") : std::string{};
+    initial_settings_ = parse_initial_configuration(response.body);
+    event("document_retrieved", {{"resource", path}, {"bytes", response.body.size()}});
+  } catch (const std::exception &error) {
+    event("ue_initial_configuration_unavailable", {{"reason", error.what()}});
+  }
+  state["settings"] = initial_configuration_settings();
+  const auto &differs = state["settings"]["other_addresses"];
+  if (!differs.empty() && differs != status_.value("/ue_initial_configuration/settings/other_addresses"_json_pointer, Json()))
+    event("ue_initial_configuration_addresses", {{"other_addresses", differs}});
+  status_["ue_initial_configuration"] = state;
+}
+
+//------------------------------------------------------------------------------
+// Status: the settings of the MCS UE initial configuration document, and "other_addresses": the addresses in it that are
+// not those this client uses.
+Json Client::initial_configuration_settings() const {
+  Json differs = Json::object();
+  const auto compare = [&](const char *element, const std::string &used) {
+    const auto found = initial_settings_.addresses.find(element);
+    if (found != initial_settings_.addresses.end() && !used.empty() && found->second != used) differs[element] = found->second;
+  };
+  compare("GMS-XCAP-root-URI", gms_xcap_root());
+  compare("CMS-XCAP-root-URI", cms_xcap_root());
+  const auto setting = [&](const char *section, const char *name) {
+    return cfg_.value(section, Json::object()).value(name, std::string{});
+  };
+  compare("GMS-URI", setting("gms", "subscription_psi"));
+  compare("kms", setting("security", "kms_uri"));
+  Json out{{"domain", initial_settings_.domain},       {"timers", initial_settings_.timers},
+           {"addresses", initial_settings_.addresses}, {"servers", initial_settings_.servers},
+           {"ipv6_required", initial_settings_.ipv6_required}, {"other_addresses", differs}};
+  if (initial_settings_.default_profile)
+    out["default_user_profile"] = {{"user", initial_settings_.default_user}, {"index", *initial_settings_.default_profile}};
+  return out;
 }
 
 //------------------------------------------------------------------------------
