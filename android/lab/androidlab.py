@@ -134,6 +134,9 @@ def provisioning(ref: dict, site: dict, role: str, debug: bool, fd: dict | None 
                   **({"cms_subscription_psi": ref["cms"]["subscription_psi"]} if isinstance(ref.get("cms"), dict)
                      and ref["cms"].get("subscription_psi") else {}),
                   "documents_on_notify": bool(ref["mcptt"].get("documents_on_notify", False)),
+                  # TS 24.484 clause 6.3.13.2.2 p1 d): identity hiding as the reference client (cms.identity_hiding).
+                  **({"cms_identity_hiding": True} if isinstance(ref.get("cms"), dict)
+                     and ref["cms"].get("identity_hiding") else {}),
                   # TS 24.380 clause 14.3.3: the highest floor priority the reference client asks for (--priority:
                   # client-b 90, the others 10), offered in "mc_priority".
                   **({"floor_priority": int(mcptt["maximum_floor_priority"])} if "maximum_floor_priority" in mcptt else {}),

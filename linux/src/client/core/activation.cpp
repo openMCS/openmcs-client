@@ -16,10 +16,16 @@
 #include <openssl/pem.h>
 #include <openssl/x509.h>
 
+#include <fcntl.h>
+#include <termios.h>
+#include <unistd.h>
+
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <stdexcept>
+#include <string>
+#include <utility>
 
 namespace mcx {
 namespace {
@@ -41,6 +47,71 @@ std::string read_secret(const std::string &path) {
   return value;
 }
 
+} // namespace
+
+//------------------------------------------------------------------------------
+// TS 24.482 clause 6.2.1: the user is asked on the controlling terminal (not on stdin and stdout, which may be a pipe
+// or the event log); the password is read with echo off and the terminal's settings restored.
+bool has_terminal() {
+  const int fd = ::open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (fd < 0) return false;
+  ::close(fd);
+  return true;
+}
+
+std::pair<std::string, std::string> prompt_on_terminal(const std::string &username) {
+  const int fd = ::open("/dev/tty", O_RDWR | O_NOCTTY | O_CLOEXEC);
+  if (fd < 0) throw std::runtime_error("no terminal to ask for the user name and password");
+
+  struct Close {
+    int fd;
+
+    ~Close() { ::close(fd); }
+  } close_fd{fd};
+
+  const auto say = [fd](const std::string &text) {
+    for (std::size_t done = 0; done < text.size();) {
+      const auto n = ::write(fd, text.data() + done, text.size() - done);
+      if (n <= 0) throw std::runtime_error("cannot write to the terminal");
+      done += static_cast<std::size_t>(n);
+    }
+  };
+  const auto line = [fd] {
+    std::string out;
+    char c = 0;
+    while (true) {
+      const auto n = ::read(fd, &c, 1);
+      if (n < 0) throw std::runtime_error("cannot read the terminal");
+      if (n == 0 || c == '\n') break;
+      if (c != '\r') out += c;
+    }
+    return out;
+  };
+  say("MC service user sign-in\nUser name" + (username.empty() ? std::string() : " [" + username + "]") + ": ");
+  auto user = line();
+  if (user.empty()) user = username;
+  say("Password: ");
+  termios saved{};
+  const bool tty = ::tcgetattr(fd, &saved) == 0;
+  if (tty) {
+    auto quiet = saved;
+    quiet.c_lflag &= ~static_cast<tcflag_t>(ECHO);
+    ::tcsetattr(fd, TCSAFLUSH, &quiet);
+  }
+  std::string password;
+  try {
+    password = line();
+  } catch (...) {
+    if (tty) ::tcsetattr(fd, TCSAFLUSH, &saved);
+    throw;
+  }
+  if (tty) ::tcsetattr(fd, TCSAFLUSH, &saved);
+  say("\n");
+  if (user.empty() || password.empty()) throw std::runtime_error("no user name or no password given");
+  return {user, password};
+}
+
+namespace {
 //------------------------------------------------------------------------------
 // A device key made here (EC P-256) and a PKCS#10 request for it (slice F2): the
 // Credential Service certifies the key only, so the request's subject is a hint.
@@ -191,8 +262,8 @@ nlohmann::json activate(nlohmann::json cfg, const std::string &link, const std::
   cfg["oauth"] = {{"issuer", idms.at("issuer")},
                   {"client_id", idms.at("client_id")},
                   {"redirect_uri", idms.at("redirect_uri")},
-                  {"username", boot.at("login")},
-                  {"password", read_secret(password_file)}};
+                  {"username", boot.at("login")}};
+  if (!password_file.empty()) cfg["oauth"]["password"] = read_secret(password_file);
   // TS 24.484 clause 7.2.2.7 item 4: the package's <idms-auth-endpoint> and <idms-token-endpoint> (and JWKS URI),
   // where it names them; otherwise the issuer's discovery document gives them (oidc_endpoint).
   for (const auto *field : {"idms_auth_endpoint", "idms_token_endpoint", "jwks_uri"})
@@ -247,7 +318,16 @@ nlohmann::json activate(nlohmann::json cfg, const std::string &link, const std::
 
   // Sign in (TS 24.482 clause 6.2.1), with the scope of the services of the package, and ask the Credential Service
   // for the SIP credential.
-  const auto tokens = oidc_login(http, oauth_settings(cfg));
+  // Without a password file, the user is asked when the IdMS's form has come (TS 24.482 clause 6.2.1); the user name
+  // given is the one kept.
+  std::string user_given;
+  const CredentialPrompt ask = [&user_given](const std::string &user) {
+    auto answer = prompt_on_terminal(user);
+    user_given = answer.first;
+    return answer;
+  };
+  const auto tokens = oidc_login(http, oauth_settings(cfg), password_file.empty() ? ask : CredentialPrompt{});
+  if (!user_given.empty()) cfg["oauth"]["username"] = user_given;
   const auto token = tokens.at("access_token").get<std::string>();
   // An IMS AKA identity has no SIP password: its ISIM authenticates it (the Credential Service refuses one).
   if (!ims_aka) {

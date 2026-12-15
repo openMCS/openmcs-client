@@ -66,6 +66,15 @@ configured:
   from an IDR picture on, goes in one UDP datagram to that port: a byte 1 for an IDR picture (else 0), the RTP
   timestamp (4 bytes, big-endian), then the picture's NAL units in H.264 annex B.
 
+### Sign-in
+
+The client signs in at IdMS with the user's password (TS 24.482 clause 6.2.1), then keeps the refresh token where IdMS
+issues one. The password comes from `--password-file` at activation (`--activate <link>`), or from `oauth.password` in
+the configuration. Without either, the user is asked for the user name (the configured one offered) and the password on
+the terminal, the password not echoed, once IdMS has answered: at activation, at start, and whenever IdMS refuses the
+refresh token. A client without a terminal and without a password must be activated again. With
+`oauth.forget_password` the client never asks: a refused refresh token ends the session.
+
 ### Subscription durations
 
 The xcap-diff subscriptions (RFC 5875) ask for durations the specifications leave to the subscriber (RFC 5875

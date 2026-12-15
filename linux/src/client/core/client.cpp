@@ -582,6 +582,7 @@ void Client::read_mcvideo_profile() {
   // <RemoteGroupSelectionURIList> of the MCVideo user profile (TS 24.484 clause 9.3.2).
   mcvideo_profile_["remote_selection_targets"] =
       client_rules::parse_profile_uri_entries(response.body, "RemoteGroupSelectionURIList");
+  note_location_profile_uri("mcvideo", response.body); // TS 24.484 clause 9.3.2.7 <LocationUserProfileURI>
   status_["mcvideo_profile"] = mcvideo_profile_;
   event("document_retrieved", {{"resource", path}, {"bytes", response.body.size()}});
   event("mcvideo_profile_read", {{"groups", profile.groups.size()}, {"actions", profile.actions.size()}});
@@ -614,6 +615,7 @@ void Client::read_mcdata_profile() {
   mcdata_profile_content_server_ = profile.content_server_uri; // TS 24.282 clauses 10.2.2.1 p2, 10.2.4.1 p2 2)a)
   mcdata_profile_loaded_ = true;
   take_mcdata_profile_rules(response.body); // TS 24.282 clauses 22.2.1.4 and 8.2.6.2 (mcdata/location_rules.cpp)
+  note_location_profile_uri("mcdata", response.body); // TS 24.484 clause 10.3.2.7 <LocationUserProfileURI>
   status_["mcdata_profile"] = {{"user_id", profile.user_id},
                                {"profile_index", profile.profile_index},
                                {"actions", profile.actions},
@@ -696,6 +698,8 @@ void Client::sign_in_documents() {
     if (mcvideo_enabled())
       read_selected_profile(mcvideo_profile_index_, "mcvideo", [this] { read_mcvideo_profile(); });
     if (mcdata_enabled()) read_selected_profile(mcdata_profile_index_, "mcdata", [this] { read_mcdata_profile(); });
+    // TS 24.484 clause 7.4.1.2: the location user configuration data document the profiles read refer to.
+    read_location_configuration();
     std::vector<std::string> services;
     // With mcptt.documents_on_notify the MCPTT document comes with the configuration subscription, unless there is none.
     if (!documents_on_notify() || !cfg_.at("mcptt").value("subscribe_configuration", true)) services.push_back("mcptt");
@@ -942,6 +946,7 @@ void Client::select_profile_command(const std::string &cmd) {
       mcvideo_profile_index_ = previous;
       throw;
     }
+    read_location_configuration(); // TS 24.484 clause 7.4.1.1: that of the active profiles
     event("mcvideo_profile_selected", {{"index", index}});
     if (mcvideo_authorized_) settings_publish(mcvideo_service, false);
     return;
@@ -965,28 +970,19 @@ void Client::select_profile_command(const std::string &cmd) {
   }
   selected_profile_index_ = index;
   status_["configuration"]["profile_index"] = index;
+  read_location_configuration(); // TS 24.484 clause 7.4.1.1: that of the active profiles
   event("mcptt_profile_selected", {{"index", index}, {"actions", profile_actions_.size()}});
   if (authorized_) settings_publish(mcptt_service, false);
   follow_selected_profile();
 }
 
 //------------------------------------------------------------------------------
-// TS 24.484 clause 6.3.13.2.2: the configuration subscription names the user profile document in use: it ends (RFC 6665
-// section 4.1.2.3) and a new one follows the document of the selected profile.
+// TS 24.484 clause 6.3.13.2.2 p3: the configuration subscription names the user profile document in use (and the
+// location user configuration data document of the active profiles): the modified list goes in a re-SUBSCRIBE in its
+// dialog (resubscribe_configuration). Not while the sign-in waits for the first NOTIFY of the subscription.
 void Client::follow_selected_profile() {
   if (config_subscription_.empty() || awaiting_mcptt_configuration_) return;
-  try {
-    sip_.request_in_dialog(config_subscription_, "SUBSCRIBE", {}, {},
-                           {{"Event", "xcap-diff"}, {"Accept", "application/xcap-diff+xml"}, {"Expires", "0"},
-                            {"P-Preferred-Service", mcptt_icsi}},
-                           [](const SipResponse &) {});
-    ending_subscriptions_.insert(config_subscription_);
-  } catch (const std::exception &error) {
-    event("configuration_subscription_ended", {{"reason", error.what()}});
-  }
-  config_subscription_.clear();
-  config_expires_at_ = 0;
-  subscribe_configuration();
+  resubscribe_configuration();
 }
 
 //------------------------------------------------------------------------------

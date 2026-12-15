@@ -32,6 +32,8 @@ data class McvideoProfile(
     val targets: Map<String, TargetEntry> = emptyMap(),
     /** The <RemoteGroupSelectionURIList> of <OnNetwork>: whose selected group this user may change (TS 24.484 §9.3.2.1 item 9 g), TS 24.281 §9.2.4.2.1). */
     val remoteSelectionTargets: List<String> = emptyList(),
+    /** TS 24.484 §9.3.2.7: the <LocationUserProfileURI> of <Common>, the location user configuration data document (§7.4.1.2). */
+    val locationUserProfileUri: String? = null,
 ) {
     /** TS 24.484 §9.3.2.3 EntryType: the "entry-info" of an <entry> and its <uri-entry> (absent for a choice naming no target). */
     data class TargetEntry(val entryInfo: String, val uri: String?)
@@ -94,7 +96,8 @@ data class McvideoProfile(
                 privateCallTargets = callTargets, privateCallKms = kms, priority = priority,
                 actions = rights(root), targets = targets,
                 remoteSelectionTargets = root.kids("OnNetwork").flatMap { it.kids("RemoteGroupSelectionURIList") }
-                    .flatMap { it.kids("entry") }.mapNotNull { it.uriEntry() }.distinct())
+                    .flatMap { it.kids("entry") }.mapNotNull { it.uriEntry() }.distinct(),
+                locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root))
         }
 
         /**

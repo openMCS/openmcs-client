@@ -25,6 +25,10 @@ headless MC UE in a container, driven by commands. This page is a map, not a con
     6.3.8.2.2 and 6.3.11.2.2; documents `profile`, `mcvideo-profile`, `mcdata-profile`, `ue-init-config`,
     `ue-config`, `mcvideo-ue-config`, `mcdata-ue-config`, `service-config`, `mcvideo-service-config`,
     `mcdata-service-config`), kept in the status `configuration_nodes`.
+  - An administrator creates a user profile document of a user at another index with `profile-create
+    mcptt|mcvideo|mcdata <ID> <index> [<from index>]` (TS 24.484 clause 6.3.2.2: an HTTP PUT with If-None-Match `*`,
+    made from the profile at `<from index>`, 1 by default); the answer is in the status `configuration_created`
+    (`created` on 201, `exists` on 412, otherwise `refused`). `profile-revoke` and `mcvideo-profile-set` replace one.
   - The MCS UE initial configuration document of this UE (clause 7.2) is read at the same times: status
     `ue_initial_configuration`. Its floor timers T100, T101, T103, T104 and T132 apply to the next call where the
     `mcptt.floor_*` settings are absent. The server addresses come from the activation; those in the document that differ

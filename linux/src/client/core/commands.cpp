@@ -322,6 +322,8 @@ void Client::run_command(const std::string &cmd) {
     configuration_fetch_command(cmd);
   } else if (cmd.starts_with("profile-revoke ") || cmd.starts_with("mcvideo-profile-set ")) {
     profile_command(cmd);
+  } else if (cmd.starts_with("profile-create ")) {
+    profile_create_command(cmd);
   } else if (cmd.starts_with("group-create ") || cmd.starts_with("group-delete ") || cmd.starts_with("group-member ") ||
              cmd.starts_with("group-fetch ") || cmd.starts_with("group-subscribe ") || cmd.starts_with("group-resubscribe ") ||
              cmd == "group-unsubscribe" || cmd.starts_with("temporary-create ") ||

@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include <string>
+#include <utility>
 
 namespace mcx {
 // TS 33.180 clause B.4.2.2: the IdMS settings of the authentication request: the configured oauth, with the scope of
@@ -36,10 +37,16 @@ std::string crl_file(const nlohmann::json &cfg);
 // "one-way" (the default; the proxy's certificate). Mutual authentication is refused: TS 24.484 clause 7.2.2.7 g)
 // gives no private key for the <x509> certificate and no identity for the <key> pre-shared key (spec gaps).
 std::string http_proxy(const nlohmann::json &cfg);
+// TS 24.482 clause 6.2.1, step 1) of the HTTP 200 (OK): asks the MC service user for the user name (the configured
+// one offered) and the password on the controlling terminal (/dev/tty, the password not echoed). Throws when the
+// process has no terminal.
+std::pair<std::string, std::string> prompt_on_terminal(const std::string &username);
+// Whether the process has a controlling terminal to ask the user on.
+bool has_terminal();
 // Whether a configuration was written by an activation.
 bool activated(const nlohmann::json &cfg);
 // The configuration completed from the activation URL's bootstrap package, the
-// account's password and a new SIP credential.
+// account's password and a new SIP credential. Without a password file the user is asked on the terminal.
 // dir is where a device key and certificate the Credential Service issues are written,
 // when the configuration names none (slice F2).
 nlohmann::json activate(nlohmann::json cfg, const std::string &link, const std::string &password_file,

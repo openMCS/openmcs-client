@@ -96,6 +96,13 @@ class SignallingProtection(
      * received MCData signalling as well, and a short time longer (the owner decides, McxClient.replacedCskOf).
      */
     private val replaced: (McService) -> KeyMessage? = { null },
+    /**
+     * TS 24.484 §6.3.13.2.2 p1 d) (identity hiding): the CSK of the configuration subscription whose dialog has the
+     * Call-ID given, the one its initial SUBSCRIBE carries in an application/mikey body; null for any other dialog and
+     * without identity hiding. With true, also the CSK of the subscription a new one replaced (its last NOTIFYs), for
+     * received XML only.
+     */
+    private val subscriptionCsk: (String, Boolean) -> KeyMessage? = { _, _ -> null },
 ) {
     /** What the protection did, for the status (debug status `keys.xml_protection`). */
     val xmlEncrypted = AtomicInteger()
@@ -181,7 +188,9 @@ class SignallingProtection(
      * (TS 33.180 clause 9.5.3). Throws when a required protection cannot be applied: the message is not sent.
      */
     fun outgoing(transmission: SipTransmission, parts: List<Part>): List<Part> = try {
-        if (unprotectedSubscription(transmission, parts)) parts
+        val hidden = hiddenSubscription(transmission, parts)
+        if (hidden != null) hidden
+        else if (unprotectedSubscription(transmission, parts)) parts
         else when (val service = serviceOf(transmission, parts)) {
             McService.MCDATA -> mcdataOutgoing(parts)
             else -> protectOutgoing(service, parts)
@@ -192,10 +201,37 @@ class SignallingProtection(
     }
 
     /**
+     * TS 24.484 §6.3.13.2.2 p1 d) "if identity hiding is required: 1) shall perform the confidentiality protection
+     * procedures and integrity protection procedures defined in 3GPP TS 24.379 for MCPTT client on the
+     * application/vnd.3gpp.mcptt-info+xml MIME body and on the application/resource-lists+xml MIME body; and 2) shall
+     * include an application/mikey MIME body with the CSK", and p3 c) for the re-SUBSCRIBE "using the CSK included in
+     * the initial SIP SUBSCRIBE request": the requests of the configuration subscription with identity hiding, by its
+     * Call-ID ([subscriptionCsk]): the content of TS 24.379 §4.8 encrypted (the access token, the client ID and the
+     * <entry> URIs) and every XML MIME body signed under that CSK, whatever the service configuration document enables
+     * (the clause asks for the procedures whenever identity hiding is required, before that document is read as well).
+     * Past its Expiry time (TS 33.180 annex E.6.10) a request with XML bodies is not sent (throws). Null for any other
+     * message. As the Linux client's protect_hidden_subscription.
+     */
+    private fun hiddenSubscription(transmission: SipTransmission, parts: List<Part>): List<Part>? {
+        val callId = runCatching { transmission.message.callId }.getOrNull() ?: return null
+        val csk = subscriptionCsk(callId, false) ?: return null
+        if (parts.none { signable(it.mediaType) }) return parts
+        KeyUse.requireInUse(csk, now())
+        val key = XmlProtection.Key(csk.key, csk.csbId, userOf(McService.MCPTT) ?: throw KeyError("no MCPTT ID"))
+        val profile = XmlProtection.signallingProfile("mcptt")
+        val out = parts.map { part ->
+            if (!mcpttXmlPart(part.mediaType) || XmlProtection.isProtected(part.text)) part
+            else part.copy(content = XmlProtection.encrypt(part.text, key, profile).toByteArray()).also { xmlEncrypted.incrementAndGet() }
+        }
+        return signed(out, key)
+    }
+
+    /**
      * TS 24.484 clause 6.3.13.2.2 step d and TS 24.481 clause 6.3.13.2.1 step d (which the GKTP subscription of
      * TS 24.481 clause 7.7 follows): the CMC and the GMC protect the mcptt-info and resource-lists bodies of their
-     * subscription "if identity hiding is required", including the CSK in an application/mikey body; this client does
-     * not apply identity hiding (as the Linux client), so the requests of these subscriptions are sent without XML
+     * subscription "if identity hiding is required", including the CSK in an application/mikey body. Without identity
+     * hiding (the configuration subscription with it is [hiddenSubscription]'s; the GMC does not apply it, as the Linux
+     * client), the requests of these subscriptions are sent without XML
      * protection, before and after the service authorisation alike. A message belongs to one of them by its event
      * package xcap-diff (the only one these subscriptions, and only they, use here) and, for the initial SUBSCRIBE, by
      * the documents its resource list subscribes to ([XmlGate.subscriptionProcedure]). The GMK of a GKTP document
@@ -398,14 +434,22 @@ class SignallingProtection(
         // A request naming an XPK-ID this client does not hold is refused first: the MCPTT, MCVideo and MCData CSKs are
         // held (the MCData CSK also while it is uploaded, below).
         // The replaced MCPTT and MCVideo CSKs too, receive-only, while they may be used ([replaced]).
+        // TS 24.484 §6.3.13.2.2 p2 1): the configuration subscription with identity hiding, under its own CSK.
+        val hiding = runCatching { transmission.message.callId }.getOrNull()?.let { subscriptionCsk(it, true) }
         if (!transmission.isResponse) refuseUnknownKeys(parts) { id ->
-            McService.entries.any { csk(it)?.csbId == id || replacedKey(it, id) != null }
+            McService.entries.any { csk(it)?.csbId == id || replacedKey(it, id) != null } || hiding?.csbId == id
         }
-        if (McService.entries.none { csk(it) != null }) return parts
+        if (McService.entries.none { csk(it) != null } && hiding == null) return parts
+        fun hidingKey(id: Long?): XmlProtection.Key? {
+            val held = hiding?.takeIf { id != null && it.csbId == id } ?: return null
+            KeyUse.requireInUse(held, now())
+            return XmlProtection.Key(held.key, held.csbId, userOf(McService.MCPTT) ?: return null)
+        }
         // The XPK a body names: this client's MCPTT CSK or its MCVideo CSK (TS 24.281 clause 6.6.2.2), or the one of
         // them a renewal or key download replaced (for signatures, the replaced MCData CSK too).
         fun keyFor(id: Long?): XmlProtection.Key? = when {
             id == null -> null
+            hiding?.csbId == id -> hidingKey(id)
             csk(McService.MCPTT)?.csbId == id -> xmlKey(McService.MCPTT)
             csk(McService.MCVIDEO)?.csbId == id -> xmlKey(McService.MCVIDEO)
             else -> replacedKey(McService.MCPTT, id) ?: replacedKey(McService.MCVIDEO, id)

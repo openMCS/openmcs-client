@@ -17,9 +17,11 @@
 int main(int argc, char **argv) {
   try {
     auto args = mcx::arguments(argc, argv);
-    // MCX Admin activation: once, then the activated configuration is used.
+    // MCX Admin activation: once, then the activated configuration is used. Without --password-file the user is
+    // asked on the terminal (TS 24.482 clause 6.2.1).
     if (!args.activate.empty()) {
-      if (args.password_file.empty()) throw std::invalid_argument("--activate needs --password-file");
+      if (args.password_file.empty() && !mcx::has_terminal())
+        throw std::invalid_argument("--activate needs --password-file or a terminal to ask for the password");
       if (mcx::activate_file(args.config, args.activate, args.password_file))
         mcx::event("activated", {{"config", args.config}});
     }

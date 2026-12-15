@@ -204,6 +204,71 @@ void private_duration() {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 p3: another user profile in use modifies the list of documents of the configuration
+// subscription: a re-SUBSCRIBE in its dialog (not an end and a new initial SUBSCRIBE), b) 1) with an
+// application/resource-lists+xml body of one relative <entry> per document, the selected profile's document among
+// them. A re-SUBSCRIBE answered with a code that ends the subscription (RFC 6665 section 4.1.2.2: 481) leaves no
+// dialog: a new initial SUBSCRIBE follows; another refusal ends the old one (Expires 0) before the new one.
+void resubscription() {
+  const auto subscribes = [](bool in_dialog) {
+    std::vector<const mcx::fake_sip::Sent *> found;
+    for (const auto &sent : mcx::fake_sip::sent())
+      if (sent.method == "SUBSCRIBE" && sent.target.empty() == in_dialog) found.push_back(&sent);
+    return found;
+  };
+  const auto run = [](Client &c) {
+    auto tasks = std::move(c.pending_);
+    for (auto &task : tasks) task();
+  };
+  auto c = harness::client();
+  c->subscribe_configuration();
+  const auto dialog = c->config_subscription_;
+  harness::answer_last("SUBSCRIBE", harness::response(200, {{"Expires", "3600"}}));
+  c->profile_index_ = 2;
+  c->follow_selected_profile();
+  const auto in_dialog = subscribes(true);
+  const auto *re = in_dialog.empty() ? nullptr : in_dialog.back();
+  const auto entries = re ? mcx::parse_xcap_resource_list(re->body) : std::vector<std::string>{};
+  check(subscribes(false).size() == 1 && in_dialog.size() == 1 && re->dialog == dialog &&
+            re->content_type == "application/resource-lists+xml" &&
+            std::string(mcx::get_header(re->headers, "Expires")) != "0" &&
+            std::string(mcx::get_header(re->headers, "Event")) == "xcap-diff",
+        "6.3.13.2.2 p3: a re-SUBSCRIBE in the dialog of the subscription, not an end and a new initial SUBSCRIBE");
+  check(std::find(entries.begin(), entries.end(),
+                  "org.3gpp.mcptt.user-profile/users/" + alice + "/mcptt-user-profile-2.xml") != entries.end() &&
+            std::none_of(
+                entries.begin(), entries.end(),
+                [](const std::string &entry) { return entry.find("mcptt-user-profile-1") != std::string::npos; }) &&
+            std::all_of(entries.begin(), entries.end(), [](const std::string &entry) { return entry.front() != '/'; }),
+        "p3 b) 1): the modified list, one relative <entry> per document, the selected profile's");
+  harness::answer_last("SUBSCRIBE", harness::response(200, {{"Expires", "3600"}}));
+  run(*c);
+  check(c->config_subscription_ == dialog && c->config_expires_at_ > 0, "p3: the subscription goes on in its dialog");
+
+  // 481: no subscription in that dialog any more; a new initial SUBSCRIBE names the list.
+  c->follow_selected_profile();
+  harness::answer_last("SUBSCRIBE", harness::response(481));
+  run(*c);
+  const auto initial = subscribes(false);
+  check(initial.size() == 2 && c->config_subscription_ == initial.back()->dialog && c->config_subscription_ != dialog,
+        "RFC 6665 4.1.2.2: a re-SUBSCRIBE answered 481 leaves a new initial SUBSCRIBE");
+  // 500: the old subscription still stands with the old list: ended (Expires 0), then a new initial SUBSCRIBE.
+  harness::answer_last("SUBSCRIBE", harness::response(200, {{"Expires", "3600"}}));
+  const auto second = c->config_subscription_;
+  c->follow_selected_profile();
+  harness::answer_last("SUBSCRIBE", harness::response(500));
+  run(*c);
+  const auto *ended = mcx::fake_sip::last("SUBSCRIBE");
+  check(subscribes(false).size() == 3 && c->ending_subscriptions_.contains(second) &&
+            std::any_of(mcx::fake_sip::sent().begin(), mcx::fake_sip::sent().end(),
+                        [&second](const mcx::fake_sip::Sent &sent) {
+                          return sent.dialog == second && mcx::get_header(sent.headers, "Expires") == "0";
+                        }) &&
+            ended && !ended->target.empty(),
+        "RFC 6665 4.1.2.2: another refusal: the old subscription ended, a new initial SUBSCRIBE");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.581 clause 11.1.1 with TS 24.484 clause 9.4.2.7: T100 to T104 of the service configuration; the client's own
 // configuration overrides them.
 void transmission_timers() {
@@ -226,5 +291,6 @@ int main() {
   group_priority();
   private_duration();
   transmission_timers();
+  resubscription();
   return harness::finish("ue_configuration");
 }

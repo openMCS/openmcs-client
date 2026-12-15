@@ -71,6 +71,8 @@ data class UserProfile(
     val mcpttActions: Set<String>? = null,
     /** The "user-profile-index" of the document (§8.3.2.1), which its name carries too. */
     val index: Int? = null,
+    /** §8.3.2.7: the <LocationUserProfileURI> of <Common>, the location user configuration data document (§7.4.1.2). */
+    val locationUserProfileUri: String? = null,
 ) {
     fun allows(action: String) = action in actions
     /** An MCPTT right (TS 24.484 §8.3.2.1), not granted by the MCData element of the same name. */
@@ -114,6 +116,7 @@ data class UserProfile(
                 emergencyGroupEntry = entryAt(common, "MCPTT-group-call", "EmergencyCall", "MCPTTGroupInitiation"),
                 imminentGroupEntry = entryAt(common, "MCPTT-group-call", "ImminentPerilCall", "MCPTTGroupInitiation"),
                 emergencyPrivateEntry = entryAt(common, "PrivateCall", "EmergencyCall", "MCPTTPrivateRecipient"),
+                locationUserProfileUri = LocationUserConfig.profileUri(root),
             ).let { profile ->
                 runCatching { ProfileRules.parse(text) }
                     .fold({ profile.copy(locationRules = it) }, { profile.copy(locationRulesError = it.message) })

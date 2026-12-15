@@ -3,7 +3,7 @@
 //
 
 // Group management client (TS 24.481 clauses 6.3.2 to 6.3.15) and configuration management client
-// (TS 24.484 clauses 6.3.3, 6.3.4, 6.3.13.2.2). Member functions of Client (declared in client.hpp).
+// (TS 24.484 clauses 6.3.2, 6.3.3, 6.3.4, 6.3.13.2.2, 7.4.1.2). Member functions of Client (declared in client.hpp).
 //
 // Specifications: TS 24.481 V19.3.0 (Rel-19), TS 24.484 V19.6.0 (Rel-19), RFC 5875.
 
@@ -239,6 +239,98 @@ void Client::profile_command(const std::string &cmd) {
                           {"body", response.body.substr(0, 1000)},
                           {"etag", response.headers.contains("etag") ? response.headers.at("etag") : ""}};
   event("xcap_request", {{"method", "PUT"}, {"status", response.status}});
+}
+
+//------------------------------------------------------------------------------
+// Helper: TS 24.484 clause 6.3.2.2: the XML document of a user profile to create at another profile index, made from
+// a user profile document of the same application usage: the "user-profile-index" attribute of its root element set to
+// the index (clauses 8.3.2.1, 9.3.2.1 and 10.3.2.1, whose document name, <service>-user-profile-<index>.xml of clauses
+// 8.3.1A, 9.3.1A and 10.3.1A, carries the same index). Empty when the root element has no such attribute.
+std::string Client::created_profile_xml(const std::string &source, unsigned index) {
+  // The root element: the first start tag after the XML declaration, processing instructions and comments.
+  std::size_t open = 0;
+  while ((open = source.find('<', open)) != std::string::npos &&
+         (source.compare(open, 2, "<?") == 0 || source.compare(open, 2, "<!") == 0))
+    ++open;
+  if (open == std::string::npos) return {};
+  const auto close = source.find('>', open);
+  if (close == std::string::npos) return {};
+  const std::string name = "user-profile-index";
+  const auto skip = [&](std::size_t at) { return source.find_first_not_of(" \t\r\n", at); };
+  for (std::size_t at = open; (at = source.find(name, at)) < close; ++at) {
+    if (source.find_first_of(" \t\r\n", at - 1) != at - 1) continue;
+    auto quote = skip(at + name.size());
+    if (quote >= close || source[quote] != '=') continue;
+    quote = skip(quote + 1);
+    if (quote >= close || (source[quote] != '"' && source[quote] != '\'')) continue;
+    const auto end = source.find(source[quote], quote + 1);
+    if (end >= close) return {};
+    auto out = source;
+    out.replace(quote + 1, end - quote - 1, std::to_string(index));
+    return out;
+  }
+  return {};
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.2.2 with RFC 4825 sections 7.1 and 7.11: the answer of the CMS to the creation of a
+// configuration document, kept in the status "configuration_created" (and "xcap_last"): "created" on the 201 (Created)
+// of RFC 4825 section 7.1; "exists" on a 412 (Precondition Failed), the If-None-Match "*" of the creation finding a
+// document there already (RFC 4825 section 7.11: the request does not replace it); "replaced" on a 200; "refused"
+// otherwise, the body (an <xcap-error> of RFC 4825 section 11 on a 409) kept.
+void Client::note_configuration_created(const std::string &url, const HttpResponse &response) {
+  const std::string result = response.status == 201   ? "created"
+                             : response.status == 412 ? "exists"
+                             : response.status == 200 ? "replaced"
+                                                      : "refused";
+  const std::string etag = response.headers.contains("etag") ? response.headers.at("etag") : "";
+  status_["xcap_last"] = {
+      {"method", "PUT"}, {"url", url},        {"status", response.status}, {"body", response.body.substr(0, 1000)},
+      {"etag", etag},    {"seq", ++xcap_seq_}};
+  status_["configuration_created"] = {{"url", url},
+                                      {"status", response.status},
+                                      {"result", result},
+                                      {"etag", etag},
+                                      {"body", response.body.substr(0, 1000)}};
+  event("xcap_request", {{"method", "PUT"}, {"status", response.status}});
+  event("configuration_document_created", {{"url", url}, {"status", response.status}, {"result", result}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.2.2: the configuration management client creates a configuration document.
+//   "profile-create mcptt|mcvideo|mcdata <ID> <index> [<from index>]": an administrator creates the user profile
+//   document <service>-user-profile-<index>.xml of a user (clauses 8.3.1A, 9.3.1A, 10.3.1A) from the user's profile
+//   document at <from index> (1 by default), read first (clause 6.3.3.2.2), with the new index in it.
+// The XML document of the application usage is sent as RFC 4825 section 7.1 "Create or Replace a Document" says: an
+// HTTP PUT whose Request-URI is the CMSXCAPRootURI (TS 24.484 clause 7.2.2.7 item 8, endpoints.cms), the "auid" of the
+// application usage (org.3gpp.<service>.user-profile, clauses 8.3.1A, 9.3.1A, 10.3.1A) and the document's path, with
+// the MIME type of the application usage (clauses 8.3.2.5, 9.3.2.5, 10.3.2.5). It carries If-None-Match "*" (RFC 4825
+// section 7.11) so that a document already there is not replaced: the operation creates only.
+void Client::profile_create_command(const std::string &cmd) {
+  std::istringstream words(cmd);
+  std::string verb, service, id;
+  unsigned index = 0, from = 1;
+  const bool named = static_cast<bool>(words >> verb >> service >> id >> index);
+  if (named && !(words >> from)) from = 1;
+  if (!named || verb != "profile-create" || (service != "mcptt" && service != "mcvideo" && service != "mcdata") ||
+      index > 255 || from > 255 || index == from)
+    throw std::runtime_error("profile-create mcptt|mcvideo|mcdata <ID> <index> [<from index>]");
+  const auto document = [&](unsigned i) {
+    return cms_xcap_root() + "/org.3gpp." + service + ".user-profile/users/" + xcap_segment(id) + "/" + service +
+           "-user-profile-" + std::to_string(i) + ".xml";
+  };
+  const auto source = xcap_request("GET", document(from));
+  if (source.status != 200)
+    throw std::runtime_error("the user profile document " + std::to_string(from) +
+                             " could not be read: " + std::to_string(source.status));
+  const auto body = created_profile_xml(source.body, index);
+  if (body.empty()) throw std::runtime_error("the profile has no user-profile-index to set");
+  const auto url = document(index);
+  const auto response = http_.request("PUT", url, body,
+                                      {{"Authorization", bearer()},
+                                       {"Content-Type", "application/vnd.3gpp." + service + "-user-profile+xml"},
+                                       {"If-None-Match", "*"}});
+  note_configuration_created(url, response);
 }
 
 //------------------------------------------------------------------------------
@@ -493,6 +585,7 @@ void Client::take_profile_groups(const std::string &profile) {
   }
   status_["profile_private_call_kms"] = private_call_kms_;
   take_profile_rules(profile); // TS 24.379 clauses 9A.2.1.4 and 9.2.1.7.2 (mcptt/location_rules.cpp)
+  note_location_profile_uri("mcptt", profile); // TS 24.484 clause 8.3.2.7 <LocationUserProfileURI>
   profile_body_ = profile;
   status_["profile_groups"] = profile_groups_;
 }
@@ -508,14 +601,32 @@ void Client::subscribe_configuration() {
   info.access_token = token_;
   info.client_id = client_id();
   auto parts = info_parts(info);
-  std::vector<std::string> documents{ue_configuration_document_path(), profile_document_path(),
-                                     service_configuration_document_path};
-  // The MCS UE initial configuration document (clause 7.2.2.12).
-  documents.push_back(initial_configuration_document_path());
-  // The UE configuration documents of the other MC services of this client (clauses 9.2.2.12 and 10.2.2.12).
-  for (const auto &service : ue_configuration_services())
-    if (service != "mcptt") documents.push_back(ue_configuration_document_path(service));
+  const auto documents = configuration_documents();
   parts.push_back({resource_lists_mime, xcap_resource_list(documents)});
+  // Item d) 2): with identity hiding, "an application/mikey MIME body with the CSK as specified in 3GPP TS 24.379"
+  // (TS 24.379 clause 7.2.2 step 3: the MIKEY-SAKKE I_MESSAGE of TS 33.180 clause 5.4), a CSK of this subscription,
+  // to the MCPTT server whose PSI fronts the CMS (cms_subscription_psi) and whose identity opens it; item d) 1): the
+  // mcptt-info and resource-lists bodies are protected under it as they are sent (protect_hidden_subscription). No CSK
+  // can be made without the identity keys of the MCPTT ID (TS 33.180 clause 5.3.3): the subscription is not sent then,
+  // never with the access token and the documents in the clear; the sign-in attempt fails and is tried again.
+  if (config_subscription_csk_) config_subscription_csk_replaced_ = config_subscription_csk_;
+  config_subscription_csk_.reset();
+  config_subscription_upload_.clear();
+  if (config_identity_hiding()) {
+    try {
+      if (!keys_) throw std::runtime_error("no identity keys of the MCPTT ID");
+      auto [key, upload] = keys_->make_csk(service());
+      config_subscription_csk_ = key;
+      config_subscription_upload_ = std::move(upload);
+    } catch (const std::exception &error) {
+      const auto reason = std::string("configuration subscription with identity hiding: ") + error.what();
+      failure(reason);
+      if (awaiting_mcptt_configuration_) schedule([this, reason] { sign_in_failed(reason); });
+      return;
+    }
+    parts.push_back({"application/mikey", config_subscription_upload_});
+    status_["configuration"]["identity_hiding_csk_id"] = config_subscription_csk_->csb_id;
+  }
   const auto boundary = "mcx-" + random_id();
   config_subscription_ = sip_.subscribe(
       cms_subscription_psi(), "xcap-diff", configuration_documents_expires_s(),
@@ -533,7 +644,94 @@ void Client::subscribe_configuration() {
       },
       "multipart/mixed; boundary=" + boundary, multipart_body(parts, boundary));
   status_["configuration"]["subscribed_documents"] = documents;
-  event("configuration_subscribed", {{"documents", documents}});
+  event("configuration_subscribed",
+        {{"documents", documents}, {"identity_hiding", config_subscription_csk_.has_value()}});
+}
+
+//------------------------------------------------------------------------------
+// Helper: the documents of the configuration subscription (clause 6.3.13.2.2 p1 b) 1) and p3 b) 1)), relative to the
+// CMS XCAP root: the MCPTT UE configuration, the user profile in use and the MCPTT service configuration documents.
+std::vector<std::string> Client::configuration_documents() const {
+  std::vector<std::string> documents{ue_configuration_document_path(), profile_document_path(),
+                                     service_configuration_document_path};
+  // The MCS UE initial configuration document (clause 7.2.2.12).
+  documents.push_back(initial_configuration_document_path());
+  // The UE configuration documents of the other MC services of this client (clauses 9.2.2.12 and 10.2.2.12).
+  for (const auto &service : ue_configuration_services())
+    if (service != "mcptt") documents.push_back(ue_configuration_document_path(service));
+  // The location user configuration data document of the active user profiles (clauses 7.4.1.2 and 7.4.2.12), once
+  // a profile read refers to one.
+  if (const auto location = location_configuration_document_path(); !location.empty()) documents.push_back(location);
+  return documents;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 p3: "In order to re-subscribe to notification of changes of a modified list of one or
+// more configuration management documents; a CMC shall send a SIP re-SUBSCRIBE request" (RFC 6665 section 4.1.2.2: in
+// the dialog of the subscription), b) 1) with "an application/resource-lists+xml MIME body" of "one <entry> element for
+// each document", its "uri" a relative path (RFC 5875), d) the g.3gpp.icsi-ref media feature tag with the MCPTT ICSI in
+// the Contact (the dialog's, from the SIP engine's media feature tags), and c) with identity hiding the resource list
+// protected "using the CSK included in the initial SIP SUBSCRIBE request" (protect_hidden_subscription: the dialog's
+// CSK, config_subscription_csk_, kept). The CMS answers with a NOTIFY of the full state of the new list (RFC 5875
+// section 4.7, configuration_notified). A re-SUBSCRIBE answered with a code that terminates the subscription (RFC 6665
+// section 4.1.2.2), or that cannot be sent, leaves no dialog: a new initial SUBSCRIBE names the list. Any other
+// failure leaves the old subscription with the old list; it is ended and replaced (replace_configuration_subscription).
+void Client::resubscribe_configuration() {
+  if (config_subscription_.empty()) return subscribe_configuration();
+  const auto id = config_subscription_;
+  const auto documents = configuration_documents();
+  try {
+    sip_.request_in_dialog(id, "SUBSCRIBE", resource_lists_mime, xcap_resource_list(documents),
+                           {{"Event", "xcap-diff"},
+                            {"Accept", "application/xcap-diff+xml"},
+                            {"Expires", std::to_string(configuration_documents_expires_s())},
+                            {"P-Preferred-Service", mcptt_icsi}},
+                           [this, id](const SipResponse &response) {
+                             if (response.status_code < 200 || config_subscription_ != id) return;
+                             status_["configuration"]["subscription_status"] = response.status_code;
+                             const auto code = response.status_code;
+                             if (code < 300) {
+                               configuration_subscription_granted(response);
+                               return event("configuration_resubscribed");
+                             }
+                             event("configuration_resubscription_failed", {{"reason", std::to_string(code)}});
+                             if (code == 404 || code == 405 || code == 410 || code == 416 ||
+                                 (code >= 480 && code <= 485) || code == 489 || code == 501 || code == 604)
+                               return schedule([this, code] {
+                                 configuration_subscription_ended(std::to_string(code));
+                                 subscribe_configuration();
+                               });
+                             schedule([this] { replace_configuration_subscription(); });
+                           });
+  } catch (const std::exception &error) {
+    configuration_subscription_ended(error.what());
+    return subscribe_configuration();
+  }
+  status_["configuration"]["subscribed_documents"] = documents;
+  event("configuration_resubscribing", {{"documents", documents}});
+}
+
+//------------------------------------------------------------------------------
+// RFC 6665 section 4.1.2.3: the configuration subscription ends (Expires 0, its final NOTIFY answered by
+// ending_subscriptions_) and a new initial SUBSCRIBE (clause 6.3.13.2.2 p1) names the current list, when a
+// re-SUBSCRIBE with the modified list was refused without ending it.
+void Client::replace_configuration_subscription() {
+  if (!config_subscription_.empty()) {
+    try {
+      sip_.request_in_dialog(config_subscription_, "SUBSCRIBE", {}, {},
+                             {{"Event", "xcap-diff"},
+                              {"Accept", "application/xcap-diff+xml"},
+                              {"Expires", "0"},
+                              {"P-Preferred-Service", mcptt_icsi}},
+                             [](const SipResponse &) {});
+      ending_subscriptions_.insert(config_subscription_);
+    } catch (const std::exception &error) {
+      event("configuration_subscription_ended", {{"reason", error.what()}});
+    }
+  }
+  config_subscription_.clear();
+  config_expires_at_ = 0;
+  subscribe_configuration();
 }
 
 //------------------------------------------------------------------------------
@@ -656,6 +854,93 @@ void Client::read_ue_configuration(const std::string &service) {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.484 clause 7.4.1.1: "The active MC service user profile contains a reference to the location user
+// configuration data document": the <LocationUserProfileURI> in the <anyExt> of the <Common> element of a user profile
+// read (clauses 8.3.2.1, 9.3.2.1 and 10.3.2.1, semantics in clauses 8.3.2.7, 9.3.2.7 and 10.3.2.7); none when absent.
+void Client::note_location_profile_uri(const std::string &service, const std::string &profile) {
+  auto uri = client_rules::xml_trimmed_text(client_rules::xml_element_content(profile, "LocationUserProfileURI"));
+  if (uri.empty())
+    location_profile_uris_.erase(service);
+  else
+    location_profile_uris_[service] = std::move(uri);
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 7.4.1.1: "Only one location user configuration data document is active and used at one time in an
+// MC UE", and the active profiles of the MC services refer to the same one (item 1)): the document of the MCPTT user
+// profile, else that of the MCVideo or the MCData one. Clause 7.4.1.2: its path relative to the CMS XCAP root,
+// org.3gpp.mcs.location-user-config/users/sip:<MCSERVICEID>/location-user-config-<INDEX>.xml; empty when no active
+// profile refers to such a document.
+std::string Client::location_configuration_document_path() const {
+  for (const char *service : {"mcptt", "mcvideo", "mcdata"})
+    if (const auto found = location_profile_uris_.find(service); found != location_profile_uris_.end())
+      if (auto path = client_rules::location_document_path(found->second); !path.empty()) return path;
+  return {};
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clauses 6.3.3.2.2 and 7.4.1.2: the MCS client retrieves the location user configuration data document of
+// its active user profiles at CMSXCAPROOTURI/org.3gpp.mcs.location-user-config/users/sip:<MCSERVICEID>/
+// location-user-config-<INDEX>.xml, with its access token (clause 6.3.3.2.2), after the profiles and on each NOTIFY of
+// the configuration subscription (clause 7.4.2.12). Its content (clause 7.4.2.7) goes to the status
+// "location_configuration". The client acts on none of it: the rights of the rules (clause 7.4.2.1 item 5) are
+// checked by the servers that receive the requests (TS 24.379 clauses 13.3.2.3 and 13.3.3.3, TS 24.283), and the
+// location reporting configuration comes from the participating function (TS 24.379 clause 13.3.2) or the location
+// management server (TS 24.545 clause 6.2.2). A document that cannot be read (404: deleted, clause 6.3.5) is no longer
+// held; an unreachable CMS leaves the one read last.
+void Client::read_location_configuration() {
+  const auto path = location_configuration_document_path();
+  Json state{{"document", path}, {"profile_uris", location_profile_uris_}};
+  if (path != location_document_) {
+    location_document_ = path;
+    location_etag_.clear();
+    location_user_config_.reset();
+  }
+  if (path.empty()) {
+    if (!location_profile_uris_.empty()) event("location_configuration_unavailable", {{"reason", "no usable URI"}});
+    status_["location_configuration"] = state;
+    return;
+  }
+  try {
+    const auto response = http_.request("GET", cms_xcap_root() + "/" + path, {}, {{"Authorization", bearer()}});
+    state["status"] = response.status;
+    if (response.status == 200) {
+      event("document_retrieved", {{"resource", "/" + path}, {"bytes", response.body.size()}});
+      const auto etag = response.headers.contains("etag") ? response.headers.at("etag") : std::string{};
+      if (!location_etag_.empty() && etag != location_etag_) event("location_configuration_changed", {{"etag", etag}});
+      location_etag_ = etag;
+      try {
+        location_user_config_ = client_rules::parse_location_user_config(response.body);
+      } catch (const std::exception &error) {
+        location_user_config_.reset();
+        state["error"] = error.what();
+      }
+    } else {
+      if (response.status == 404) {
+        location_etag_.clear();
+        location_user_config_.reset();
+      }
+      event("location_configuration_unavailable", {{"status", response.status}});
+    }
+  } catch (const std::exception &error) {
+    state["status"] = 0;
+    event("location_configuration_unavailable", {{"reason", error.what()}});
+  }
+  state["etag"] = location_etag_;
+  state["valid"] = location_user_config_.has_value();
+  if (location_user_config_) {
+    const auto &config = *location_user_config_;
+    state["domain"] = config.domain;
+    state["mc_service_ids"] = config.service_ids;
+    state["default_location_config_uri"] = config.default_config_uri;
+    state["granted"] = config.granted;
+    state["granted_to"] = config.granted_to;
+    state["reporting_disabled"] = config.reporting_disabled;
+  }
+  status_["location_configuration"] = state;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.484 clause 6.3.13.2.2 (RFC 5875): on a NOTIFY of the configuration subscription, retrieve the subscribed
 // documents again (TS 24.484 clause 6.3.3.2.2; test view TS 37.579-1 table 5.3.2.6.1-1 steps 5, 7 and 9): the UE
 // initial configuration, the UE configuration, the user profile, whose actions are taken when its entity tag changed, and the service
@@ -688,6 +973,7 @@ void Client::configuration_notified() {
     });
   }
   read_service_configurations({"mcptt"});
+  read_location_configuration();
   status_["configuration"]["notifies"] = config_notifies_;
   status_["configuration"]["refreshes"] = config_refreshes_;
   // The sign-in waiting for this document (start_authorization): its keys, then the service authorisation; a document
@@ -703,6 +989,12 @@ void Client::configuration_notified() {
     }
     if (registered_) authorize();
   }
+  // A profile read now refers to a location user configuration data document the subscription does not name (the
+  // first profile read on this NOTIFY, or one changed to another document): a subscription naming it follows.
+  const auto subscribed = status_["configuration"].value("subscribed_documents", Json::array());
+  if (const auto location = location_configuration_document_path();
+      !location.empty() && std::find(subscribed.begin(), subscribed.end(), location) == subscribed.end())
+    schedule([this] { follow_selected_profile(); });
 }
 
 //------------------------------------------------------------------------------

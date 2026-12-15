@@ -8,6 +8,7 @@
 // TS 33.180 V19.4.0 (Rel-19), TS 24.484 V19.6.0 (Rel-19), RFC 3261, RFC 3903, RFC 3986, RFC 6749.
 
 #include "client_rules.hpp"
+#include "location_user_config.hpp"
 
 #include <cstdio>
 #include <deque>
@@ -1121,6 +1122,91 @@ void test_group_key_removal() {
         "every GMK of the group goes, one shared with a group the user is still in stays");
 }
 
+//------------------------------------------------------------------------------
+// TS 24.484 clause 7.4.1.2: the path of the location user configuration data document a user profile refers to; and
+// clauses 7.4.2.1 and 7.4.2.7: its content.
+static void test_location_user_config() {
+  using mcx::client_rules::location_document_path;
+  using mcx::client_rules::parse_location_user_config;
+  check(location_document_path("https://cms:8443/xcap-root/org.3gpp.mcs.location-user-config/users/"
+                               "sip:client-c.mcptt@mcx.test/location-user-config-1.xml") ==
+            "org.3gpp.mcs.location-user-config/users/sip:client-c.mcptt@mcx.test/location-user-config-1.xml",
+        "location document path below the CMS XCAP root");
+  check(location_document_path("org.3gpp.mcs.location-user-config/users/sip:a@b/location-user-config-12.xml") ==
+            "org.3gpp.mcs.location-user-config/users/sip:a@b/location-user-config-12.xml",
+        "relative location document path");
+  check(
+      location_document_path("https://cms/xcap-root/org.3gpp.mcs.location-user-config/users/sip:a@b/other.xml").empty(),
+      "location document of another name");
+  check(location_document_path("https://cms/xcap-root/org.3gpp.mcs.location-user-config/users/sip:a@b/x/"
+                               "location-user-config-1.xml")
+            .empty(),
+        "location document in a subdirectory");
+  check(location_document_path("https://cms/xcap-root/org.3gpp.mcs.location-user-config/global/"
+                               "location-user-config-1.xml")
+            .empty(),
+        "location document in the global tree");
+  check(
+      location_document_path("https://cms/xorg.3gpp.mcs.location-user-config/users/sip:a@b/location-user-config-1.xml")
+          .empty(),
+      "location document of another AUID");
+  check(location_document_path("").empty(), "no location document URI");
+
+  const auto config = parse_location_user_config(
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+      "<location-user-configuration-data xmlns=\"urn:3gpp:mcs:location-user-config:1.0\" domain=\"mcx.test\">"
+      "<mc-service-id>sip:c.mcptt@mcx.test</mc-service-id><mc-service-id>sip:c.mcdata@mcx.test</mc-service-id>"
+      "<default-location-config-URI>https://lms/lmc</default-location-config-URI>"
+      "<anyExt><location-reporting-disabled xmlns=\"urn:openmcx:ns:userProfile:1.0\"/></anyExt>"
+      "<cp:ruleset xmlns:cp=\"urn:ietf:params:xml:ns:common-policy\">"
+      "<cp:rule id=\"location\"><cp:actions><allow-request-location-of-users>true</allow-request-location-of-users>"
+      "<allow-request-location-of-groups>false</allow-request-location-of-groups>"
+      "<allow-change-location-configuration-of-users> 1 </allow-change-location-configuration-of-users>"
+      "</cp:actions></cp:rule>"
+      "<cp:rule id=\"share\"><cp:conditions><cp:identity><cp:one id=\"sip:a@mcx.test\"/><cp:one id=\"sip:b@mcx.test\"/>"
+      "</cp:identity></cp:conditions><cp:actions><allow-to-share-location-information>true"
+      "</allow-to-share-location-information></cp:actions></cp:rule>"
+      "<cp:rule id=\"later\"><cp:conditions><cp:validity><cp:from>2026-01-01T00:00:00Z</cp:from></cp:validity>"
+      "</cp:conditions><cp:actions><allow-subscription-on-location-information>true"
+      "</allow-subscription-on-location-information></cp:actions></cp:rule>"
+      "</cp:ruleset></location-user-configuration-data>");
+  check(config.domain == "mcx.test", "location configuration domain");
+  check(config.service_ids == std::vector<std::string>{"sip:c.mcptt@mcx.test", "sip:c.mcdata@mcx.test"},
+        "location configuration MC service IDs");
+  check(config.default_config_uri == "https://lms/lmc", "location configuration default URI");
+  check(config.reporting_disabled, "location reporting disabled");
+  check(config.granted ==
+            std::set<std::string>{"allow-request-location-of-users", "allow-change-location-configuration-of-users"},
+        "location actions for any target");
+  check(config.granted_to.size() == 1 && config.granted_to.at("allow-to-share-location-information") ==
+                                             std::vector<std::string>{"sip:a@mcx.test", "sip:b@mcx.test"},
+        "location action for the identities of a rule; a rule with another condition left out");
+
+  const auto bare = parse_location_user_config(
+      "<l:location-user-configuration-data xmlns:l=\"urn:3gpp:mcs:location-user-config:1.0\" domain='d'>"
+      "<l:mc-service-id>sip:x@d</l:mc-service-id></l:location-user-configuration-data>");
+  check(bare.domain == "d" && bare.service_ids.size() == 1 && bare.granted.empty() && !bare.reporting_disabled &&
+            bare.default_config_uri.empty(),
+        "prefixed location configuration without rules");
+  const auto refused = [](const char *xml) {
+    try {
+      parse_location_user_config(xml);
+    } catch (const std::invalid_argument &) {
+      return true;
+    }
+    return false;
+  };
+  check(refused("<mcptt-user-profile domain=\"d\"><mc-service-id>x</mc-service-id></mcptt-user-profile>"),
+        "another root refused");
+  check(refused("<location-user-configuration-data><mc-service-id>x</mc-service-id>"
+                "</location-user-configuration-data>"),
+        "no domain refused");
+  check(refused("<location-user-configuration-data domain=\"d\"/>"), "no mc-service-id refused");
+  check(refused("<location-user-configuration-data domain=\"d\"><mc-service-id>x</mc-service-id>"),
+        "unterminated document refused");
+  check(refused(""), "empty document refused");
+}
+
 int main() {
   test_store_search();
   Clause_9_2_1_4_CskRenewalDue();
@@ -1160,6 +1246,7 @@ int main() {
   test_ambient_release_info();
   test_extension_controller_psi();
   test_group_key_removal();
+  test_location_user_config();
   if (failures) std::fprintf(stderr, "%d check(s) failed\n", failures);
   return failures ? 1 : 0;
 }

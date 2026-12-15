@@ -2627,6 +2627,121 @@ void test_mikey_first_to_answer_emergency(KmsStandIn &kms, Peer &bob_keys) {
 
 } // namespace
 
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2, the configuration subscription with identity hiding (cms.identity_hiding): p1 d) 2) the
+// initial SUBSCRIBE carries "an application/mikey MIME body with the CSK" (TS 24.379 clause 7.2.2 step 3: an
+// I_MESSAGE the MCPTT server, the CMS's SIP front, opens as signed by alice); p1 d) 1) its mcptt-info and
+// resource-lists bodies leave under "the confidentiality protection procedures and integrity protection procedures
+// defined in 3GPP TS 24.379 for MCPTT client" with that CSK (the access token, the client ID and the <entry> URIs
+// encrypted, every XML body signed), which the CMS opens with the CSK it received; p3 c) a re-SUBSCRIBE's bodies
+// "using the CSK included in the initial SIP SUBSCRIBE request"; p2 1) a NOTIFY under that CSK is verified and opened
+// (TS 24.379 clause 6.6.1.4), a tampered one refused with 139. Without identity hiding nothing changes: no CSK, the
+// bodies in the clear.
+void test_configuration_identity_hiding(KmsStandIn &kms, Peer &server) {
+  using mcx::BodyPart;
+  const auto list_mime = std::string("application/resource-lists+xml");
+  const auto signed_mime = std::string("application/vnd.3gpp.mcptt-signed+xml");
+  const auto find = [](const std::vector<BodyPart> &parts, const std::string &type) -> const BodyPart * {
+    for (const auto &part : parts)
+      if (part.content_type == type) return &part;
+    return nullptr;
+  };
+  // Off (the default): no CSK, the bodies in the clear.
+  auto plain = protected_client(kms);
+  plain->subscribe_configuration();
+  const auto *clear_sub = mcx::fake_sip::last("SUBSCRIBE");
+  const auto clear_parts =
+      clear_sub ? mcx::parse_body_parts(clear_sub->content_type, clear_sub->body) : std::vector<BodyPart>{};
+  mcx::SipTransmission initial;
+  initial.method = "SUBSCRIBE";
+  initial.headers = {{"Event", "xcap-diff"}};
+  check(!plain->config_subscription_csk_ && !find(clear_parts, "application/mikey") &&
+            plain->protect_outgoing(initial, clear_parts).size() == clear_parts.size(),
+        "TS 24.484 6.3.13.2.2 p1 d): without identity hiding, no CSK and no protection");
+
+  auto c = protected_client(kms);
+  c->token_ = alice;
+  c->cfg_["cms"]["identity_hiding"] = true;
+  c->subscribe_configuration();
+  const auto *sub = mcx::fake_sip::last("SUBSCRIBE");
+  check(sub && c->config_subscription_csk_, "p1 d): the configuration SUBSCRIBE with a CSK of its own");
+  if (!sub || !c->config_subscription_csk_) return;
+  const auto parts = mcx::parse_body_parts(sub->content_type, sub->body);
+  const auto *mikey = find(parts, "application/mikey");
+  std::optional<mcx::keying::KeyMessage> received;
+  try {
+    if (mikey) received = server.keys.accept_csk(alice, mikey->body);
+  } catch (const std::exception &) {}
+  check(received && received->csb_id == c->config_subscription_csk_->csb_id &&
+            received->key == c->config_subscription_csk_->key && received->properties &&
+            received->properties->type == 2,
+        "p1 d) 2): an application/mikey body with the CSK, an I_MESSAGE from alice the MCPTT server opens");
+  // The engine's outgoing filter on the initial SUBSCRIBE (its dialog not known yet).
+  const auto sent = c->protect_outgoing(initial, parts);
+  const auto *info = find(sent, mcptt_mime);
+  const auto *list = find(sent, list_mime);
+  check(info && list && find(sent, signed_mime) && find(sent, "application/mikey") &&
+            info->body.find("EncryptedData") != std::string::npos && info->body.find(alice) == std::string::npos &&
+            info->body.find(c->client_id()) == std::string::npos && mcx::xmlsec::is_protected(list->body) &&
+            list->body.find("alice.mcptt") == std::string::npos,
+        "p1 d) 1): the access token, the client ID and the documents encrypted, the XML bodies signed");
+  // The CMS's side: verified and decrypted with the CSK it received (TS 24.484 6.3.13.3.2.2 p2 a) and b)).
+  bool opened = false;
+  if (received && info && list) {
+    const mcx::xmlsec::Key key{received->key, received->csb_id, alice};
+    std::vector<mcx::xmlsec::SignedBody> bodies;
+    for (const auto &part : sent)
+      if (!part.content_id.empty() && part.content_type != signed_mime) bodies.push_back({part.content_id, part.body});
+    try {
+      (void)mcx::xmlsec::verify(find(sent, signed_mime)->body, bodies, key);
+      // The same documents, but for the line breaks the XML library writes after the declaration and at the end.
+      const auto flat = [](std::string text) {
+        std::erase(text, '\n');
+        return text;
+      };
+      opened = flat(mcx::xmlsec::decrypt(info->body, key)) == flat(find(parts, mcptt_mime)->body) &&
+               flat(mcx::xmlsec::decrypt(list->body, key)) == flat(find(parts, list_mime)->body);
+    } catch (const std::exception &error) {
+      std::cerr << "CMS side: " << error.what() << "\n";
+    }
+  }
+  check(opened, "p1 d) 1): the CMS verifies and decrypts them with the CSK of the application/mikey body");
+
+  // p3 c): a re-SUBSCRIBE in the dialog with a resource list, under the same CSK.
+  mcx::SipTransmission again;
+  again.method = "SUBSCRIBE";
+  again.call_id = c->config_subscription_;
+  const auto resent = c->protect_outgoing(again, {{list_mime, find(parts, list_mime)->body}});
+  const auto *relist = find(resent, list_mime);
+  check(relist && mcx::xmlsec::key_id(relist->body) == c->config_subscription_csk_->csb_id && find(resent, signed_mime),
+        "p3 c): the re-SUBSCRIBE's resource list protected with the CSK of the initial SUBSCRIBE");
+
+  // p2 1): the CMS's NOTIFY, signed under the CSK, verified and opened; a tampered one refused.
+  const mcx::xmlsec::Key key{c->config_subscription_csk_->key, c->config_subscription_csk_->csb_id, alice};
+  const std::string diff = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff "
+                           "xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://cms/\"/>";
+  std::vector<BodyPart> notify{{"application/xcap-diff+xml", diff, "n1@mcx"}};
+  notify.push_back({signed_mime, mcx::xmlsec::sign({{"n1@mcx", diff}}, key, "urn:3gpp:ns:mcpttSignedDoc:1.0")});
+  mcx::SipTransmission incoming;
+  incoming.method = "NOTIFY";
+  incoming.call_id = c->config_subscription_;
+  std::vector<BodyPart> received_notify;
+  try {
+    received_notify = c->protect_incoming(incoming, notify);
+  } catch (const std::exception &) {}
+  check(received_notify.size() == 1 && received_notify.front().body == diff,
+        "p2 1): the NOTIFY under the CSK verified, its signatures removed");
+  auto tampered = notify;
+  tampered.front().body.insert(tampered.front().body.size() - 2, " ");
+  std::string refusal;
+  try {
+    (void)c->protect_incoming(incoming, tampered);
+  } catch (const std::exception &error) {
+    refusal = error.what();
+  }
+  check(refusal.starts_with("139"), "p2 1): a NOTIFY whose signature fails is refused (139)");
+}
+
 int main() {
   const std::pair<const char *, void (*)()> tests[] = {
       {"emergency_private_call_granted", test_emergency_private_call_granted},
@@ -2679,12 +2794,18 @@ int main() {
         {"mikey_terminating", test_mikey_terminating},
         {"mikey_first_to_answer", test_mikey_first_to_answer},
         {"mikey_first_to_answer_emergency", test_mikey_first_to_answer_emergency}};
+    Peer mcptt_server(kms, "sip:mcptt@mcx.test");
     for (const auto &[name, test] : mikey_tests) {
       try {
         test(kms, bob_keys);
       } catch (const std::exception &error) {
         harness::check(false, (std::string(name) + " threw: " + error.what()).c_str());
       }
+    }
+    try {
+      test_configuration_identity_hiding(kms, mcptt_server);
+    } catch (const std::exception &error) {
+      harness::check(false, (std::string("configuration_identity_hiding threw: ") + error.what()).c_str());
     }
   } catch (const std::exception &error) {
     harness::check(false, (std::string("mikey threw: ") + error.what()).c_str());

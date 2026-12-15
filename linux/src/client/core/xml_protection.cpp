@@ -182,6 +182,7 @@ std::vector<BodyPart> Client::mcvideo_protect_outgoing(std::vector<BodyPart> par
 // body, its Contact naming every service of the UE. The MCData REGISTER body is encrypted by the MCData service
 // (mcdata_authorize) and signed here, and a REGISTER without service authorisation has no body to protect.
 std::vector<BodyPart> Client::protect_outgoing(const SipTransmission &transmission, std::vector<BodyPart> parts) {
+  if (auto hidden = protect_hidden_subscription(transmission, parts)) return std::move(*hidden);
   if (unprotected_subscription(transmission, parts)) return parts;
   const auto carries = [&parts](const std::string &type) {
     return std::any_of(parts.begin(), parts.end(), [&type](const BodyPart &part) { return part.content_type == type; });
@@ -234,10 +235,54 @@ std::vector<BodyPart> Client::protect_outgoing(const SipTransmission &transmissi
 }
 
 //------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 p1 d) "if identity hiding is required: 1) shall perform the confidentiality protection
+// procedures and integrity protection procedures defined in 3GPP TS 24.379 for MCPTT client on the
+// application/vnd.3gpp.mcptt-info+xml MIME body and on the application/resource-lists+xml MIME body; and 2) shall
+// include an application/mikey MIME body with the CSK", and p3 c) for the re-SUBSCRIBE "using the CSK included in the
+// initial SIP SUBSCRIBE request": the requests of the configuration subscription with identity hiding (cms.identity_hiding,
+// config_subscription_csk_), its initial SUBSCRIBE told by the I_MESSAGE it carries, the others by its dialog: the
+// content of TS 24.379 clause 4.8 encrypted (clause 6.6.2.3.1 with 6.6.2.3.3: the access token, the client ID and the
+// <entry> URIs) and every XML MIME body signed (clause 6.6.3.3.1 with 6.6.3.3.3) under that CSK, whatever the service
+// configuration document enables (the clause asks for the procedures whenever identity hiding is required, before
+// that document is read as well). Past its Expiry time (TS 33.180 annex E.6.10) a request with XML bodies is not sent.
+// Nothing for any other message.
+std::optional<std::vector<BodyPart>> Client::protect_hidden_subscription(const SipTransmission &transmission,
+                                                                         std::vector<BodyPart> &parts) {
+  if (!config_subscription_csk_) return std::nullopt;
+  const bool initial = !transmission.response && transmission.method == "SUBSCRIBE" &&
+                       std::any_of(parts.begin(), parts.end(), [this](const BodyPart &part) {
+                         return part.content_type == "application/mikey" && part.body == config_subscription_upload_;
+                       });
+  if (!initial && (transmission.call_id.empty() || transmission.call_id != config_subscription_)) return std::nullopt;
+  if (std::none_of(parts.begin(), parts.end(), [](const BodyPart &part) { return signable_part(part.content_type); }))
+    return std::move(parts);
+  const auto &csk = *config_subscription_csk_;
+  keying::require_in_use(csk, static_cast<std::uint64_t>(std::time(nullptr)));
+  const xmlsec::Key key{csk.key, csk.csb_id, user()};
+  for (auto &part : parts)
+    if (mcptt_xml_part(part.content_type) && !xmlsec::is_protected(part.body)) {
+      part.body = xmlsec::encrypt(part.body, key, mcptt_xml_profile());
+      ++xml_encrypted_;
+    }
+  if (std::none_of(parts.begin(), parts.end(), [](const BodyPart &part) { return part.content_type == signed_mime; })) {
+    std::vector<xmlsec::SignedBody> bodies;
+    for (auto &part : parts)
+      if (signable_part(part.content_type)) {
+        if (part.content_id.empty()) part.content_id = random_id().substr(0, 16) + "@mcx";
+        bodies.push_back({part.content_id, part.body});
+      }
+    parts.push_back({signed_mime, xmlsec::sign(bodies, key, "urn:3gpp:ns:mcpttSignedDoc:1.0")});
+    ++xml_signed_;
+  }
+  return std::move(parts);
+}
+
+//------------------------------------------------------------------------------
 // TS 24.484 clause 6.3.13.2.2 step d and TS 24.481 clause 6.3.13.2.1 step d (which the GKTP subscription of TS 24.481
 // clause 7.7 follows): the CMC and the GMC protect the mcptt-info and resource-lists bodies of their subscription
-// "if identity hiding is required", including the CSK in an application/mikey body; this client does not apply
-// identity hiding, so the requests of these subscriptions are sent without XML protection, before and after the
+// "if identity hiding is required", including the CSK in an application/mikey body. Without identity hiding (the
+// configuration subscription with it is protect_hidden_subscription's; the GMC does not apply it), the requests of
+// these subscriptions are sent without XML protection, before and after the
 // service authorisation alike (the service configuration document does not decide them). A message belongs to one of
 // them by its dialog (the configuration, group document and group key subscriptions held), or, for the initial
 // SUBSCRIBE whose dialog is not known yet, by the documents its resource list subscribes to
@@ -265,6 +310,13 @@ std::vector<BodyPart> Client::protect_incoming(const SipTransmission &transmissi
   // may be used (TS 33.180 annex E.6.10).
   const auto key_for = [this](std::optional<std::uint32_t> id) -> std::optional<xmlsec::Key> {
     if (id && csk_ && *id == csk_->csb_id) return xml_key();
+    // TS 24.484 clause 6.3.13.2.2 p2 1): the NOTIFYs of the configuration subscription with identity hiding, under the
+    // CSK of its initial SUBSCRIBE (or of the one it replaced, for that one's last NOTIFYs).
+    for (const auto *held : {&config_subscription_csk_, &config_subscription_csk_replaced_})
+      if (id && *held && *id == (*held)->csb_id) {
+        keying::require_in_use(**held, static_cast<std::uint64_t>(std::time(nullptr)));
+        return xmlsec::Key{(*held)->key, (*held)->csb_id, user()};
+      }
     if (id && mcvideo_csk_ && *id == mcvideo_csk_->csb_id) return mcvideo_xml_key();
     const auto replaced = [&id](const std::optional<keying::KeyMessage> &csk,
                                 const std::string &owner) -> std::optional<xmlsec::Key> {
@@ -282,10 +334,12 @@ std::vector<BodyPart> Client::protect_incoming(const SipTransmission &transmissi
         [this](std::uint32_t id) {
           const auto names = [id](const std::optional<keying::KeyMessage> &csk) { return csk && csk->csb_id == id; };
           return names(csk_) || names(mcvideo_csk_) || names(mcdata_csk_) || names(csk_replaced_) ||
-                 names(mcvideo_csk_replaced_) || mcdata_replaced_csk(id);
+                 names(mcvideo_csk_replaced_) || mcdata_replaced_csk(id) || names(config_subscription_csk_) ||
+                 names(config_subscription_csk_replaced_);
         },
         [](const std::string &type) { return mcptt_xml_part(type) || mcvideo_xml_part(type) || mcdata_xml_part(type); });
-  if (!csk_ && !mcvideo_csk_ && !mcdata_csk_) return parts;
+  if (!csk_ && !mcvideo_csk_ && !mcdata_csk_ && !config_subscription_csk_ && !config_subscription_csk_replaced_)
+    return parts;
   // TS 24.282 clause 6.5.3.2: signatures of the MCData server are under the MCData CSK (also while it is uploaded:
   // the server's first request can overtake its 200 (OK) to the service authorisation).
   const auto signing_key_for = [this, &key_for](std::optional<std::uint32_t> id) -> std::optional<xmlsec::Key> {

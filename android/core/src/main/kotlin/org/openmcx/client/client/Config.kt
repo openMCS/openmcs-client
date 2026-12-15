@@ -158,6 +158,11 @@ data class ClientConfig(
          * priority (`group_priority_switch`, off by default, as the Linux client's `mcptt.group_priority_switch`).
          */
         val groupPrioritySwitch: Boolean = false,
+        /**
+         * TS 24.484 §6.3.13.2.2 p1 d) "if identity hiding is required" (`cms_identity_hiding`, off by default, as the
+         * Linux client's `cms.identity_hiding`): no configuration item of TS 24.483 or TS 24.484 §7 says when it is.
+         */
+        val cmsIdentityHiding: Boolean = false,
     )
 
     data class Mcdata(
@@ -319,7 +324,8 @@ data class ClientConfig(
                         it.flag("implicit_floor_request"), it.flag("offer_granted"),
                         (it["floor_priority"] as? JsonPrimitive)?.intOrNull?.takeIf { p -> p in 0..255 },
                         it.strings("adhoc_security_groups").onEach(::sipUri), it.flag("authorise_by_register"),
-                        it.bool("conference_auto_subscribe", true), it.bool("group_priority_switch", false))
+                        it.bool("conference_auto_subscribe", true), it.bool("group_priority_switch", false),
+                        it.flag("cms_identity_hiding"))
                 },
                 mcdata = (root["mcdata"] as? JsonObject)?.let {
                     Mcdata(it.str("user_id"), it.str("psi"), it.strings("groups"), it.int("max_payload_size_sds_cplane_bytes", 1000),

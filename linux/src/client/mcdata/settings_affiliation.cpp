@@ -176,6 +176,7 @@ void Client::mcdata_settings_command(const std::string &verb, std::istringstream
     // it has no profile for, applies the pre-selected one.
     try {
       read_mcdata_profile();
+      read_location_configuration(); // TS 24.484 clause 7.4.1.1: that of the active profiles
     } catch (const std::exception &error) {
       event("user_profile_unavailable", {{"service", "mcdata"}, {"index", *mcdata_profile_index_}, {"reason", error.what()}});
     }

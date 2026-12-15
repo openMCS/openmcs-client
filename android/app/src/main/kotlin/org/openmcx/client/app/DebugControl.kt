@@ -1317,6 +1317,23 @@ class DebugControl(private val context: Context) {
             } ?: emptyMap<String, JSONObject>()))
     }
 
+    /**
+     * TS 24.484 §7.4: the location user configuration data document of the active user profiles, as the Linux client's
+     * status "location_configuration": its path, the profiles' URIs, the GET's status, entity tag and content.
+     */
+    private fun locationConfigurationJson(c: org.openmcx.client.client.ConfigurationProcedures): JSONObject {
+        val uris = c.locationProfileUris()
+        val reading = c.locationReading
+        val out = JSONObject().put("document", reading?.document ?: c.locationPath() ?: "").put("profile_uris", JSONObject(uris))
+            .put("status", reading?.status ?: JSONObject.NULL).put("etag", c.locationEtag ?: "").put("valid", c.location != null)
+        c.location?.let { l ->
+            out.put("domain", l.domain).put("mc_service_ids", JSONArray(l.serviceIds)).put("default_location_config_uri", l.defaultConfigUri ?: "")
+                .put("granted", JSONArray(l.granted.toList())).put("granted_to", JSONObject(l.grantedTo.mapValues { JSONArray(it.value) }))
+                .put("reporting_disabled", l.reportingDisabled)
+        }
+        return out
+    }
+
     /** The UE configuration documents as read and what the client uses of them (TS 24.484 §7.2, §8.2, §9.2, §10.2). */
     private fun configurationJson(c: org.openmcx.client.client.ConfigurationProcedures): JSONObject {
         fun reading(name: String, settings: JSONObject) = (c.readings[name]?.let {
@@ -1335,6 +1352,7 @@ class DebugControl(private val context: Context) {
                 .put("max_group_calls", c.ue.maxGroupCalls ?: JSONObject.NULL).put("max_transmissions", c.ue.maxTransmissions ?: JSONObject.NULL)
                 .put("group_priorities", JSONObject(c.ue.groupPriorities)).put("ipv6_preferred", c.ue.ipv6Preferred).put("calls_at_once", 1)))
             .put("mcvideo_ue_configuration", service("mcvideo")).put("mcdata_ue_configuration", service("mcdata"))
+            .put("location_configuration", locationConfigurationJson(c))
             .put("configuration_nodes", JSONObject().also { o -> c.nodes.forEach { (name, n) ->
                 o.put(name, JSONObject().put("status", n.status).put("kind", n.kind).put("value", n.value)) } })
     }

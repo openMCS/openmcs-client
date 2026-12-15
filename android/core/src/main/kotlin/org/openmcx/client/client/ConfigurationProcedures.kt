@@ -7,6 +7,7 @@ package org.openmcx.client.client
 import org.openmcx.client.body.McService
 import org.openmcx.client.documents.DocumentClient
 import org.openmcx.client.documents.InitialConfiguration
+import org.openmcx.client.documents.LocationUserConfig
 import org.openmcx.client.documents.ServiceCallSettings
 import org.openmcx.client.documents.ServiceUeConfiguration
 import org.openmcx.client.documents.UeConfiguration
@@ -26,7 +27,9 @@ import java.util.concurrent.ConcurrentHashMap
  *   reported. The MCData document is read and shown;
  * - the initial configuration: T100, T101, T104 and T132 apply to the next call (T103 is optional in TS 24.380 §11.1.1 and
  *   this client has none). Its addresses that are not those in use are reported and taken at the next activation;
- * - <IPv6Preferred> and <IPv6-Required> are shown.
+ * - <IPv6Preferred> and <IPv6-Required> are shown;
+ * - the location user configuration data document of the active user profiles (§7.4) is read and shown
+ *   ([readLocation]).
  */
 class ConfigurationProcedures(private val client: McxClient) {
     /** What was read of one document: its path, the status of the GET (0: none) and whether it could be used. */
@@ -46,6 +49,15 @@ class ConfigurationProcedures(private val client: McxClient) {
         internal set
     @Volatile var initial: InitialConfiguration = InitialConfiguration()
         internal set
+    /** TS 24.484 §7.4: the location user configuration data document read ([readLocation]); null when none is held. */
+    @Volatile var location: LocationUserConfig? = null
+        private set
+    /** Its path relative to the CMS XCAP root, entity tag and the GET's status (0: none). */
+    @Volatile var locationReading: Reading? = null
+        private set
+    @Volatile var locationEtag: String? = null
+        private set
+
     /** The call values of the service configurations read, by service. */
     @Volatile var calls: Map<String, ServiceCallSettings> = emptyMap()
         internal set
@@ -67,8 +79,55 @@ class ConfigurationProcedures(private val client: McxClient) {
     /** TS 24.484 §7.2.1.1: users/sip:<MCSUEID>/<MCSUEID>. */
     private val initialPath get() = "org.3gpp.mcptt.ue-init-config/users/${KeyClient.xcapSegment("sip:$ueId")}/${KeyClient.xcapSegment(ueId)}"
 
-    /** The documents of the configuration subscription besides the MCPTT ones (§7.2.2.12, §9.2.2.12, §10.2.2.12). */
-    fun subscribedEntries(): List<String> = listOf(initialPath) + ueServices.filter { it != "mcptt" }.map(::uePath)
+    /**
+     * The documents of the configuration subscription besides the MCPTT ones (§7.2.2.12, §9.2.2.12, §10.2.2.12), and
+     * the location user configuration data document once a profile read refers to one (§7.4.1.2, §7.4.2.12).
+     */
+    fun subscribedEntries(): List<String> =
+        listOf(initialPath) + ueServices.filter { it != "mcptt" }.map(::uePath) + listOfNotNull(locationPath())
+
+    /** The <LocationUserProfileURI> of each active user profile read, by service (§8.3.2.7, §9.3.2.7, §10.3.2.7). */
+    fun locationProfileUris(): Map<String, String> = listOfNotNull(
+        client.profile?.locationUserProfileUri?.let { "mcptt" to it },
+        client.videoProfile()?.locationUserProfileUri?.let { "mcvideo" to it },
+        client.mcdataProfile?.locationUserProfileUri?.let { "mcdata" to it }).toMap()
+
+    /**
+     * TS 24.484 §7.4.1.1: "Only one location user configuration data document is active and used at one time in an MC
+     * UE", and the active profiles of the MC services refer to the same one (item 1)): that of the MCPTT user profile,
+     * else of the MCVideo or the MCData one; §7.4.1.2: its path relative to the CMS XCAP root. Null when none refers to one.
+     */
+    fun locationPath(): String? = locationProfileUris().values.firstNotNullOfOrNull { LocationUserConfig.documentPath(it) }
+
+    /**
+     * TS 24.484 §6.3.3.2.2 and §7.4.1.2: retrieve the location user configuration data document of the active user
+     * profiles, CMSXCAPROOTURI/org.3gpp.mcs.location-user-config/users/sip:<MCSERVICEID>/location-user-config-<INDEX>.xml,
+     * with the access token, after the profiles and at each NOTIFY of the configuration subscription (§7.4.2.12). A
+     * document that cannot be read (404: deleted, §6.3.5) is no longer held; an unreachable CMS leaves the one read last.
+     */
+    internal suspend fun readLocation(token: String) {
+        val path = locationPath()
+        if (path != locationReading?.document) { location = null; locationEtag = null }
+        if (path == null) {
+            if (locationProfileUris().isNotEmpty()) client.event("location user configuration: no usable URI")
+            locationReading = null
+            return
+        }
+        val response = runCatching { client.documents.get(path, token) }
+            .getOrElse { client.event("location user configuration: ${it.message}"); null }
+        if (response?.status == 200) {
+            val etag = response.header("ETag")
+            if (locationEtag != null && etag != locationEtag) client.event("location user configuration changed: $etag")
+            locationEtag = etag
+            location = runCatching { LocationUserConfig.parse(response.text) }
+                .onFailure { client.event("location user configuration: ${it.message}") }.getOrNull()
+            if (location != null) client.event("location user configuration read")
+        } else if (response != null) {
+            client.event("location user configuration: HTTP ${response.status}")
+            if (response.status == 404) { location = null; locationEtag = null }
+        }
+        locationReading = Reading(path, response?.status ?: 0, location != null)
+    }
 
     /** Read the initial configuration and each UE configuration; one that cannot be read changes nothing. */
     internal suspend fun read(token: String) {

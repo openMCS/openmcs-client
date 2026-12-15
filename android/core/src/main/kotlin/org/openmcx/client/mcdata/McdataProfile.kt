@@ -23,6 +23,8 @@ data class McdataProfile(
     val actions: Set<String> = emptySet(),
     val targets: Map<String, Target> = emptyMap(),
     val contentServer: String? = null,
+    /** TS 24.484 §10.3.2.7: the <LocationUserProfileURI> of <Common>, the location user configuration data document (§7.4.1.2). */
+    val locationUserProfileUri: String? = null,
 ) {
     /** TS 24.484 §10.3.2.3 EntryType: the "entry-info" of an <entry> and its <uri-entry> (null when empty). */
     data class Target(val entryInfo: String, val uri: String?)
@@ -73,7 +75,8 @@ data class McdataProfile(
                 userId = common.kids("MCDataUserID").kids("uri-entry").firstOrNull()?.text()?.trim()
                     ?: root.getAttribute("XUI-URI").takeIf { it.isNotEmpty() },
                 actions = granted, targets = targets,
-                contentServer = onNetwork.kids("MCDataContentServerURI").firstOrNull()?.text()?.trim()?.takeIf { it.isNotEmpty() })
+                contentServer = onNetwork.kids("MCDataContentServerURI").firstOrNull()?.text()?.trim()?.takeIf { it.isNotEmpty() },
+                locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root))
         }
     }
 }

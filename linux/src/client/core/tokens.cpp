@@ -56,13 +56,17 @@ void Client::keep_refresh_state(const Json &tokens) {
 // TS 24.482 clause 6.2.1 and TS 33.180 annex B.4 and annex B.5, on the worker thread: obtain tokens with the refresh
 // token when there is one; else with the authorization code of a sign-in in the user's browser (oauth.authorization:
 // the code, the PKCE code verifier and the nonce of its request, used once); the password otherwise, or when IdMS
-// refuses the refresh token and a password is configured (a lab client). A device without a password whose refresh
+// refuses the refresh token and a password is configured (a lab client); without a configured password, the user is
+// asked for it on the terminal (TS 24.482 clause 6.2.1). A device without a password or a terminal whose refresh
 // token is refused (suspended, Revoke devices) must sign in again: activation, or the browser. Any other failure of
 // the refresh grant (IdMS unreachable, a server error) is transient: the refresh token is kept and renew_token()
 // tries again. The outcome, an error included, is in the returned grant; the run loop takes it (take_token_grant).
 Client::TokenGrant Client::grant_tokens(const HttpClient &idms, TokenGrant grant) {
   try {
     const bool has_password = !grant.oauth.value("password", std::string{}).empty();
+    // A user at a terminal is asked instead (TS 24.482 clause 6.2.1); not a dispatcher position (forget_password),
+    // whose session a refused refresh token ends.
+    const bool can_prompt = !has_password && !grant.oauth.value("forget_password", false) && has_terminal();
     if (!grant.refresh_token.empty()) {
       try {
         auto tokens = oidc_refresh(idms, grant.oauth, grant.refresh_token, grant.nonce);
@@ -80,7 +84,7 @@ Client::TokenGrant Client::grant_tokens(const HttpClient &idms, TokenGrant grant
           throw;
         grant.refresh_cleared = true;
         grant.refusals = 0;
-        if (!has_password) throw;
+        if (!has_password && !can_prompt) throw;
       }
     }
     if (grant.oauth.contains("authorization")) {
@@ -91,8 +95,11 @@ Client::TokenGrant Client::grant_tokens(const HttpClient &idms, TokenGrant grant
       grant.kind = TokenGrant::Kind::browser;
       return grant;
     }
-    if (!has_password) throw std::runtime_error("IdMS refused the refresh token, and no password is configured");
-    grant.tokens = oidc_login(idms, grant.oauth);
+    if (!has_password && !can_prompt)
+      throw std::runtime_error(grant.refresh_token.empty()
+                                   ? "no password is configured, and no terminal to ask for it"
+                                   : "IdMS refused the refresh token, and no password is configured");
+    grant.tokens = has_password ? oidc_login(idms, grant.oauth) : oidc_login(idms, grant.oauth, prompt_on_terminal);
     grant.kind = TokenGrant::Kind::password;
   } catch (...) {
     grant.error = std::current_exception();
@@ -284,8 +291,8 @@ void Client::access_ended() {
     token->clear();
   }
   signed_in_ = false;
-  const bool again =
-      !refresh_token_.empty() || !cfg_.at("oauth").value("password", std::string{}).empty();
+  const bool again = !refresh_token_.empty() || !cfg_.at("oauth").value("password", std::string{}).empty() ||
+                     (!cfg_.at("oauth").value("forget_password", false) && has_terminal());
   event("access_token_expired", {{"expires_at", expires_}, {"keys_deleted", true}, {"sign_in_again", again}});
   failure("service authorization expired");
   if (again) schedule([this] { sign_in(); });

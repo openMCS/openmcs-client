@@ -20,6 +20,7 @@
 #include "adhoc_refer.hpp"
 #include "client_rules.hpp"
 #include "handoff.hpp"
+#include "location_user_config.hpp"
 #include "transport_key_config.hpp"
 #include "mcx/floor.hpp"
 #include "mcx/group_dynamic_data.hpp"
@@ -1322,6 +1323,10 @@ class Client {
                                         GroupDocService service = GroupDocService::Mcptt);
 
   void profile_command(const std::string &cmd);
+  // TS 24.484 clause 6.3.2.2: the creation of a configuration document (core/group_management.cpp).
+  static std::string created_profile_xml(const std::string &source, unsigned index);
+  void note_configuration_created(const std::string &url, const HttpResponse &response);
+  void profile_create_command(const std::string &cmd);
 
   void group_management_command(const std::string &cmd);
 
@@ -1349,6 +1354,20 @@ class Client {
   // 2xx (RFC 6665 sections 4.1.2.1 and 4.1.2.2).
   std::int64_t config_expires_at_ = 0;
   unsigned config_notifies_ = 0, config_refreshes_ = 0;
+  // TS 24.484 clause 6.3.13.2.2 p1 d) "if identity hiding is required": cms.identity_hiding (no configuration item of
+  // TS 24.483 or TS 24.484 clause 7 says when it is required: a client setting, off by default).
+  bool config_identity_hiding() const { return cfg_.value("cms", Json::object()).value("identity_hiding", false); }
+  // p1 d) 2): the CSK of the configuration subscription with identity hiding, generated for its initial SUBSCRIBE and
+  // sent there in an application/mikey body (config_subscription_upload_), under which the subscription's requests are
+  // protected (p1 d) 1), p3 c): "using the CSK included in the initial SIP SUBSCRIBE request") and its NOTIFYs opened
+  // (p2 1)). None without identity hiding.
+  std::optional<keying::KeyMessage> config_subscription_csk_;
+  std::string config_subscription_upload_;
+  // The CSK of the configuration subscription a new one replaced (replace_configuration_subscription), still accepted
+  // for the NOTIFYs that end the replaced one (RFC 6665 section 4.1.2.3), never used to send.
+  std::optional<keying::KeyMessage> config_subscription_csk_replaced_;
+  std::optional<std::vector<BodyPart>> protect_hidden_subscription(const SipTransmission &transmission,
+                                                                   std::vector<BodyPart> &parts);
 
   // TS 24.484 clause 8.3.1A: the user's MCPTT user profile document, mcptt-user-profile-<index>.xml.
   std::string profile_document_path() const {
@@ -1372,7 +1391,21 @@ class Client {
 
   void take_profile_groups(const std::string &profile);
 
+  // TS 24.484 clause 7.4 (core/group_management.cpp): the location user configuration data document of the active
+  // user profiles. The <LocationUserProfileURI> of each active profile, by service ("mcptt", "mcvideo", "mcdata";
+  // clauses 8.3.2.7, 9.3.2.7 and 10.3.2.7), the document read (its path relative to the CMS XCAP root, clause
+  // 7.4.1.2) and its content (clause 7.4.2.7). Status "location_configuration".
+  std::map<std::string, std::string> location_profile_uris_;
+  std::string location_document_, location_etag_;
+  std::optional<client_rules::LocationUserConfig> location_user_config_;
+  void note_location_profile_uri(const std::string &service, const std::string &profile);
+  std::string location_configuration_document_path() const;
+  void read_location_configuration();
+
   void subscribe_configuration();
+  std::vector<std::string> configuration_documents() const;
+  void resubscribe_configuration();
+  void replace_configuration_subscription();
 
   void configuration_notified();
 

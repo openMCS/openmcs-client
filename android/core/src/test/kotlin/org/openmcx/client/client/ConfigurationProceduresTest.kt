@@ -16,6 +16,7 @@ import org.openmcx.client.body.McService
 import org.openmcx.client.body.Multipart
 import org.openmcx.client.body.PocSettings
 import org.openmcx.client.body.ResourceLists
+import org.openmcx.client.documents.DocumentSubscriptions
 import org.openmcx.client.documents.ServiceCallSettings
 import org.openmcx.client.http.HttpClient
 import org.openmcx.client.http.HttpResponse
@@ -52,7 +53,7 @@ class ConfigurationProceduresTest {
     }
 
     private val cores = CopyOnWriteArrayList<FakeSipCore>()
-    private fun start(video: String = ""): McxClient {
+    private fun start(video: String = "", statusFor: (SipRequest) -> Int? = { null }): McxClient {
         val config = ClientConfig.parse("""{
             "name": "client-a", "domain": "mcx.test", "client_id": "urn:uuid:1",
             "sip": {"public_user_id": "sip:alice@mcx.test", "private_user_id": "alice", "password": "s",
@@ -62,7 +63,7 @@ class ConfigurationProceduresTest {
             "mcptt": {"user_id": "$alice", "psi": "sip:mcptt@mcx.test", "groups": [], "subscribe_group_documents": false},
             $video
             "media": {"port_range": [22000, 22400], "amr_wb_mode": 2}}""")
-        val client = McxClient(CoroutineScope(SupervisorJob() + Dispatchers.Default), config, http, connector = { _, _ -> FakeSipCore().also { cores += it } })
+        val client = McxClient(CoroutineScope(SupervisorJob() + Dispatchers.Default), config, http, connector = { _, _ -> FakeSipCore(statusFor = statusFor).also { cores += it } })
         client.tokens = Tokens(accessToken = "AT", idToken = "ID", expiresAt = System.currentTimeMillis() / 1000 + 3600, mcpttId = alice,
             mcdataId = null, mcvideoId = null, sipUri = null, clientId = null, refreshToken = "RT", nonce = "n")
         client.serviceProtection = mapOf("mcptt" to (false to false))
@@ -77,7 +78,14 @@ class ConfigurationProceduresTest {
     private fun publishedIndexes() = cores[0].requests.filter { it.method == "PUBLISH" && it.headers["Event"] == "poc-settings" }.map { r ->
         PocSettings.parse(Multipart.parse(r.contentType, r.body).first { it.mediaType == PocSettings.CONTENT_TYPE }.text).single().profileIndex }
 
-    /** Selected, published and followed by a new subscription; one that cannot be read changes nothing; deleted: the activation's. */
+    private fun listed(request: SipRequest) = ResourceLists.parse(Multipart.parse(request.contentType, request.body)
+        .first { it.mediaType == ResourceLists.CONTENT_TYPE }.text)
+    private fun inDialog(request: SipRequest) = request.headers["To"]!!.contains("tag=")
+
+    /**
+     * Selected, published and followed by a re-SUBSCRIBE with the modified list (TS 24.484 §6.3.13.2.2 p3); one that
+     * cannot be read changes nothing; deleted: the activation's.
+     */
     @Test fun anotherUserProfile() = runBlocking {
         cms[profileUrl(1)] = profile(1); cms[profileUrl(2)] = profile(2)
         val client = start()
@@ -86,11 +94,17 @@ class ConfigurationProceduresTest {
         assertEquals(2, client.profileIndexOf(McService.MCPTT))
         assertEquals(listOf("sip:group-2@mcx.test"), client.profile!!.groups)
         assertEquals(listOf(1, 2), publishedIndexes())
-        // The old subscription ends, the new one names the selected profile.
-        val (old, end, new) = subscriptions()
-        assertEquals(old.callId to "0", end.callId to end.headers["Expires"])
-        assertTrue(ResourceLists.parse(Multipart.parse(new.contentType, new.body).first { it.mediaType == ResourceLists.CONTENT_TYPE }.text)
-            .contains("org.3gpp.mcptt.user-profile/users/$alice/mcptt-user-profile-2.xml"))
+        // §6.3.13.2.2 p3: a re-SUBSCRIBE in the dialog of the subscription (not its end and a new initial SUBSCRIBE), b) 1)
+        // the modified list, one relative <entry> per document, the selected profile's; d) the MCPTT ICSI in the Contact.
+        val (new, again) = subscriptions()
+        assertEquals(2, subscriptions().size)
+        assertTrue(inDialog(again) && !inDialog(new))
+        assertEquals(new.callId to DocumentSubscriptions.EXPIRES_SECONDS.toString(), again.callId to again.headers["Expires"])
+        assertEquals(ResourceLists.CONTENT_TYPE, again.contentType!!.substringBefore(';'))
+        val entries = listed(again)
+        assertTrue(entries.contains("org.3gpp.mcptt.user-profile/users/$alice/mcptt-user-profile-2.xml"))
+        assertTrue(entries.none { it.contains("mcptt-user-profile-1") || it.startsWith("/") || it.contains("://") })
+        assertTrue(again.headers["Contact"]!!.contains("g.3gpp.icsi-ref"))
 
         cms[profileUrl(4)] = profile(5)
         for (index in listOf(3, 4)) assertTrue(runCatching { client.selectProfile(McService.MCPTT, index) }.isFailure)
@@ -101,6 +115,30 @@ class ConfigurationProceduresTest {
         notified(new)
         waitFor("the profile of the activation") { client.profile?.groups == listOf("sip:group-1@mcx.test") && publishedIndexes().last() == 1 }
         assertEquals(1, client.profileIndexOf(McService.MCPTT))
+        client.stop()
+    }
+
+    /**
+     * RFC 6665 §4.1.2.2: a re-SUBSCRIBE answered 481 (the subscription terminated) leaves a new initial SUBSCRIBE that
+     * names the modified list; any other refusal ends the old subscription (Expires 0) before the new one.
+     */
+    @Test fun refusedResubscription() = runBlocking {
+        cms[profileUrl(1)] = profile(1); cms[profileUrl(2)] = profile(2)
+        val refusals = java.util.concurrent.ConcurrentLinkedQueue(listOf(481, 500))
+        val client = start(statusFor = { r ->
+            if (r.method == "SUBSCRIBE" && r.headers["Event"] == "xcap-diff" && inDialog(r) && r.headers["Expires"] != "0") refusals.poll() else null
+        })
+        client.selectProfile(McService.MCPTT, 2)
+        val (first, refused, second) = subscriptions()
+        assertTrue(inDialog(refused) && refused.callId == first.callId)
+        assertTrue(!inDialog(second) && second.callId != first.callId && listed(second).any { it.endsWith("mcptt-user-profile-2.xml") })
+        assertEquals(3, subscriptions().size)
+        client.selectProfile(McService.MCPTT, 1)
+        val (again, end, third) = subscriptions().drop(3)
+        assertEquals(listOf(second.callId, second.callId), listOf(again.callId, end.callId))
+        assertEquals("0", end.headers["Expires"])
+        assertTrue(!inDialog(third) && listed(third).any { it.endsWith("mcptt-user-profile-1.xml") })
+        assertEquals(200, client.status.value.configurationSubscription)
         client.stop()
     }
 

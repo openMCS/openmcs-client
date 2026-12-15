@@ -324,7 +324,9 @@ class McxClient(
      */
     val protection = SignallingProtection(config, { serviceProtection[it] }, { csks[it] },
         // A renewal's upload (a replaced CSK) does not stop XML protection: the new CSK protects what is sent from now on.
-        { csks[it] != null && (cskUploads[it] == null || cskReplaced[it] != null) }, clock, { replacedCskOf(it) })
+        { csks[it] != null && (cskUploads[it] == null || cskReplaced[it] != null) }, clock, { replacedCskOf(it) },
+        { callId, receiving -> configCsk?.takeIf { it.first == callId }?.second
+            ?: configCskReplaced?.takeIf { receiving && it.first == callId }?.second })
 
     /** The GMKs of the MCPTT groups (the MCPTT service's, TS 33.180 clause 5.7), which also protect MCData payloads. */
     @Volatile var mcpttGroupKeys: org.openmcx.client.security.GroupKeys? = null
@@ -344,6 +346,19 @@ class McxClient(
 
     private suspend fun provisionKeys(service: McService, token: String) {
         val security = config.security ?: return
+        val keys = identityKeys(service, token) ?: return
+        if (csks[service] == null && uploadsCsk(service)) {
+            val (csk, upload) = keys.makeCsk(psi(service))
+            cskUploads[service] = upload
+            useCsk(service, csk)
+            event("${service.name} keys: KMS ${security.kmsUri}, CSK %08x".format(csk.csbId) +
+                if (keys.signedExchange) ", signed KMS exchange" else "")
+        }
+    }
+
+    /** TS 33.180 §5.3.3: the key management client of [service]'s ID, its identity keys provisioned with [token]. */
+    private suspend fun identityKeys(service: McService, token: String): KeyClient? {
+        val security = config.security ?: return null
         val userId = ownId(service)
         val account = config.mcptt?.userId ?: userId
         val keys = keyClients[service] ?: KeyClient(kmsHttp, security.kmsUri, userId, account,
@@ -352,13 +367,7 @@ class McxClient(
             accountTransportKeys = { transportKeys(account) }, viaProxy = security.kmsViaProxy)
             .also { keyClients[service] = it }
         keys.provision(token)
-        if (csks[service] == null && uploadsCsk(service)) {
-            val (csk, upload) = keys.makeCsk(psi(service))
-            cskUploads[service] = upload
-            useCsk(service, csk)
-            event("${service.name} keys: KMS ${security.kmsUri}, CSK %08x".format(csk.csbId) +
-                if (keys.signedExchange) ", signed KMS exchange" else "")
-        }
+        return keys
     }
 
     /**
@@ -459,6 +468,8 @@ class McxClient(
     /** TS 24.484 §10.3: the MCData user profile read at the login (null: not read, the server then decides). */
     @Volatile var mcdataProfile: org.openmcx.client.mcdata.McdataProfile? = null
         internal set // set by the module's tests too
+    /** The MCVideo user profile read (TS 24.484 §9.3), when MCVideo is provisioned. */
+    internal fun videoProfile() = handlers.filterIsInstance<org.openmcx.client.mcvideo.McvideoService>().firstOrNull()?.profile
     /**
      * TS 24.282 §16.2.1.1 p3: the group of this client's most recent MCData group communication or affiliation request since
      * it last acquired the MCData service; null: none.
@@ -549,11 +560,21 @@ class McxClient(
      * first), its dialog once accepted, and when it expires (seconds of [clock], 0: none known). No refresh timer: the
      * next initial registration subscribes anew (as the Linux client).
      */
-    private class DocumentSubscription(val request: SipRequest) {
+    private class DocumentSubscription(val request: SipRequest, entries: List<String> = emptyList()) {
+        /** The documents subscribed to: those of the initial SUBSCRIBE, then of the last re-SUBSCRIBE (§6.3.13.2.2 p3). */
+        @Volatile var entries: List<String> = entries
         @Volatile var dialog: Dialog? = null
         @Volatile var expiresAt: Long = 0
     }
     @Volatile private var configSubscription: DocumentSubscription? = null
+    /**
+     * TS 24.484 §6.3.13.2.2 p1 d) 2) (identity hiding, [ClientConfig.Mcptt.cmsIdentityHiding]): the Call-ID of the
+     * configuration subscription and the CSK its initial SUBSCRIBE carries, under which its requests are protected and
+     * its NOTIFYs opened ([SignallingProtection]); and those of the subscription a new one replaced, for its last
+     * NOTIFYs only. As the Linux client's config_subscription_csk_.
+     */
+    @Volatile private var configCsk: Pair<String, KeyMessage>? = null
+    @Volatile private var configCskReplaced: Pair<String, KeyMessage>? = null
     private val groupDocSubscriptions = ConcurrentHashMap<String, DocumentSubscription>()
     /** With `documents_on_notify`: completed once the documents of the first configuration NOTIFY have been read. */
     @Volatile private var configurationRead: CompletableDeferred<Unit>? = null
@@ -1025,6 +1046,8 @@ class McxClient(
             readMcdataProfile(it.userId, t.accessToken)
             if (mcdataProfile == null && dropSelectedProfile(McService.MCDATA)) readMcdataProfile(it.userId, t.accessToken)
         }
+        // TS 24.484 §7.4.1.2: the location user configuration data document the profiles read refer to.
+        configuration.readLocation(t.accessToken)
         val subscribedGroups = if (onNotify && groupDocumentsSubscribed()) config.mcptt?.groups.orEmpty().toSet() else emptySet()
         for (group in ((config.mcptt?.groups ?: emptyList()) + (config.mcdata?.groups ?: emptyList())).distinct() - subscribedGroups)
             readGroupDocument(group, t.accessToken)
@@ -1064,6 +1087,7 @@ class McxClient(
                 readUserProfile(mcptt, token, index)?.let { throw IllegalStateException("user profile $index: ${it.message}", it) }
                 selectedProfiles[service] = index
                 if (status.value.mcptt.authorised) procedures?.settingsPublish()
+                configuration.readLocation(token)
                 followSelectedProfile(token)
             }
             McService.MCVIDEO -> {
@@ -1084,20 +1108,73 @@ class McxClient(
                 if (mcdataProfile == null) mcdataProfile = before
             }
         }
+        // TS 24.484 §7.4.1.1: the location user configuration data document of the active profiles (MCPTT: read before
+        // the subscription that follows the selected profile, which names it).
+        if (service != McService.MCPTT) configuration.readLocation(token)
         event("${service.name} user profile $index selected")
         locationRules.reload(service)
     }
 
     /**
-     * TS 24.484 §6.3.13.2.2: the configuration subscription names the user profile document in use: it ends (RFC 6665
-     * §4.1.2.3) and a new one follows the document of the selected profile.
+     * TS 24.484 §6.3.13.2.2 p3: the configuration subscription names the user profile document in use (and the location
+     * user configuration data document of the active profiles): the modified list goes in a re-SUBSCRIBE in its dialog
+     * ([resubscribeConfiguration]). Not while the start-up waits for the first NOTIFY of the subscription.
      */
     private suspend fun followSelectedProfile(token: String) {
         val subscription = configSubscription ?: return
         if (configurationRead != null) return
+        resubscribeConfiguration(subscription, token)
+    }
+
+    /**
+     * TS 24.484 §6.3.13.2.2 p3: "In order to re-subscribe to notification of changes of a modified list of one or more
+     * configuration management documents; a CMC shall send a SIP re-SUBSCRIBE request" (RFC 6665 §4.1.2.2: in the dialog
+     * of the subscription), b) 1) with "an application/resource-lists+xml MIME body" of "one <entry> element for each
+     * document", its "uri" a relative path (RFC 5875), d) the g.3gpp.icsi-ref media feature tag with the MCPTT ICSI in the
+     * Contact, and c) with identity hiding the resource list protected "using the CSK included in the initial SIP
+     * SUBSCRIBE request" ([SignallingProtection], by the dialog's Call-ID: [configCsk] kept). The CMS answers with a
+     * NOTIFY of the full state of the new list (RFC 5875 §4.7). A re-SUBSCRIBE answered with a code that terminates the
+     * subscription (RFC 6665 §4.1.2.2), or that cannot be sent, leaves no dialog: a new initial SUBSCRIBE names the list;
+     * any other failure leaves the old subscription with the old list, which ends (Expires 0) before the new one. As the
+     * Linux client's resubscribe_configuration.
+     */
+    private suspend fun resubscribeConfiguration(subscription: DocumentSubscription, token: String) {
+        val entries = configurationEntries() ?: return
+        val dialog = subscription.dialog
+        var status: Int? = null
+        if (dialog != null) {
+            val request = ua.inDialog(dialog, "SUBSCRIBE")
+            request.headers.add("Contact", contactFor(McService.MCPTT)).add("P-Preferred-Service", icsi(McService.MCPTT))
+                .add("Event", DocumentSubscriptions.EVENT).add("Accept", DocumentSubscriptions.ACCEPT)
+                .add("Expires", DocumentSubscriptions.EXPIRES_SECONDS.toString()).add("Content-Type", ResourceLists.CONTENT_TYPE)
+            // The list is the subscription's from now on (a NOTIFY that comes before the 2xx does not ask for another).
+            val before = subscription.entries
+            subscription.entries = entries
+            val response = runCatching {
+                ua.send(SipRequest(request.method, request.uri, request.headers, DocumentSubscriptions.resourceList(entries).toByteArray()), dialog)
+            }.getOrNull()
+            if (configSubscription !== subscription) return
+            status = response?.status
+            event("configuration re-subscription with the modified list: $status")
+            if (response != null && response.isSuccess) {
+                val granted = response.headers["Expires"]?.trim()?.toLongOrNull() ?: DocumentSubscriptions.EXPIRES_SECONDS
+                subscription.expiresAt = if (granted > 0) clock() + granted else 0
+                _status.update { it.copy(configurationSubscription = response.status) }
+                return
+            }
+            subscription.entries = before
+        }
         configSubscription = null
-        endDocumentSubscription(subscription, send = true)
+        val terminated = status == null || status in TERMINATING_SUBSCRIBE_STATUS
+        endDocumentSubscription(subscription, send = !terminated)
         subscribeConfiguration(token)
+    }
+
+    /** The documents of the configuration subscription (§6.3.13.2.2 p1 b) 1) and p3 b) 1)): of the profile in use. */
+    private fun configurationEntries(): List<String>? {
+        val mcptt = config.mcptt ?: return null
+        return DocumentSubscriptions.configurationEntries(mcptt.userId, mcptt.ueId ?: config.clientId,
+            profileIndexOf(McService.MCPTT), configuration.subscribedEntries())
     }
 
     /** TS 24.484 §10.3.1A: the MCData user profile, for TS 24.282 §6.2.8.1.6 to §6.2.8.3.1; one of another user is not taken. */
@@ -1788,17 +1865,19 @@ class McxClient(
      * The initial SUBSCRIBE to [uri] for [entries] (TS 24.484 §6.3.13.2.2, TS 24.481 §6.3.13.2.1, both "according
      * to ... IETF RFC 5875"): items b) 1) / a) the resource list, c) the mcptt-info body with the access token, e) the
      * MCPTT ICSI in P-Preferred-Service, f) the MCPTT ICSI in the Contact. Event xcap-diff, Expires of RFC 5875 §4.5.
-     * Identity hiding (item d), "if identity hiding is required") is not applied: the subscription is sent without XML
-     * protection, as the Linux client ([SignallingProtection]).
+     * Item d) 2) (identity hiding of the configuration subscription): the CSK's I_MESSAGE [mikey] in an
+     * application/mikey body; the protection of item d) 1) is applied as the request is sent ([SignallingProtection]).
+     * The group document subscription is sent without identity hiding, as the Linux client's.
      */
-    private fun documentSubscription(uri: String, entries: List<String>, token: String): DocumentSubscription {
+    private fun documentSubscription(uri: String, entries: List<String>, token: String, mikey: String? = null): DocumentSubscription {
         val request = ua.newRequest("SUBSCRIBE", uri, NameAddr(uri))
-        val (type, body) = Multipart.encode(listOf(infoPart(McService.MCPTT, token = token),
-            Part(ResourceLists.CONTENT_TYPE, DocumentSubscriptions.resourceList(entries).toByteArray())))
+        val (type, body) = Multipart.encode(listOfNotNull(infoPart(McService.MCPTT, token = token),
+            Part(ResourceLists.CONTENT_TYPE, DocumentSubscriptions.resourceList(entries).toByteArray()),
+            mikey?.let { Part("application/mikey", it.toByteArray()) }))
         request.headers.add("P-Preferred-Service", icsi(McService.MCPTT)).add("Event", DocumentSubscriptions.EVENT)
             .add("Accept", DocumentSubscriptions.ACCEPT).add("Contact", contactFor(McService.MCPTT))
             .add("Expires", DocumentSubscriptions.EXPIRES_SECONDS.toString()).add("Content-Type", type)
-        return DocumentSubscription(SipRequest(request.method, request.uri, request.headers, body))
+        return DocumentSubscription(SipRequest(request.method, request.uri, request.headers, body), entries)
     }
 
     /**
@@ -1821,9 +1900,21 @@ class McxClient(
      */
     private suspend fun subscribeConfiguration(token: String): Boolean {
         val mcptt = config.mcptt ?: return false
-        val entries = DocumentSubscriptions.configurationEntries(mcptt.userId, mcptt.ueId ?: config.clientId,
-            profileIndexOf(McService.MCPTT), configuration.subscribedEntries())
-        val subscription = documentSubscription(mcptt.cmsSubscriptionPsi ?: mcptt.psi, entries, token)
+        val entries = configurationEntries() ?: return false
+        // Item d) 2): with identity hiding, "an application/mikey MIME body with the CSK as specified in 3GPP TS 24.379"
+        // (TS 24.379 §7.2.2 step 3: the MIKEY-SAKKE I_MESSAGE of TS 33.180 §5.4), a CSK of this subscription, to the
+        // MCPTT server whose PSI fronts the CMS and whose identity opens it. No CSK without the identity keys of the
+        // MCPTT ID: the subscription is not sent then, never with the access token and the documents in the clear.
+        var hiding: Pair<KeyMessage, String>? = null
+        if (mcptt.cmsIdentityHiding) {
+            hiding = runCatching { identityKeys(McService.MCPTT, token)?.makeCsk(mcptt.psi) }.getOrElse {
+                event("configuration subscription with identity hiding: ${it.message}"); return false
+            } ?: run { event("configuration subscription with identity hiding: no key management configured"); return false }
+        }
+        val subscription = documentSubscription(mcptt.cmsSubscriptionPsi ?: mcptt.psi, entries, token, hiding?.second)
+        configCsk?.let { configCskReplaced = it }
+        configCsk = hiding?.let { subscription.request.callId to it.first }
+        hiding?.let { event("configuration subscription with identity hiding: CSK %08x".format(it.first.csbId)) }
         configSubscription = subscription
         val status = send(subscription, "configuration subscription")
         _status.update { it.copy(configurationSubscription = status) }
@@ -1888,7 +1979,16 @@ class McxClient(
             scope.launch { runCatching { selectProfile(McService.MCPTT, profileIndexOf(McService.MCPTT)) }.onFailure { event("user profile: ${it.message}") } }
         }
         readServiceConfiguration("mcptt", token)
+        configuration.readLocation(token)
         configurationRead?.complete(Unit)
+        // A profile read now refers to a location user configuration data document the subscription does not name (the
+        // first profile read on this NOTIFY, or one changed to another document): a subscription naming it follows, once
+        // the start-up no longer waits for this one.
+        val location = configuration.locationPath()
+        if (location != null && configSubscription?.let { location !in it.entries } == true) scope.launch {
+            repeat(100) { if (configurationRead != null) delay(50) }
+            runCatching { followSelectedProfile(token) }.onFailure { event("configuration subscription: ${it.message}") }
+        }
     }
 
     /** A NOTIFY of a group document subscription (RFC 5874): each changed group document read again. */
@@ -2642,3 +2742,9 @@ private const val IMS_AKA_REGISTER_EXPIRES = 600_000
 /** The service settings PUBLISH after an authorisation by REGISTER (TS 24.379 §7.2.3): how often, and how far apart. */
 private const val SETTINGS_AFTER_REGISTER_ATTEMPTS = 3
 private const val SETTINGS_AFTER_REGISTER_RETRY_MS = 1_000L
+
+/**
+ * RFC 6665 §4.1.2.2: the answers to a subscription refresh on which the subscriber "MUST consider the subscription
+ * terminated" (the configuration re-SUBSCRIBE, TS 24.484 §6.3.13.2.2 p3).
+ */
+private val TERMINATING_SUBSCRIBE_STATUS = setOf(404, 405, 410, 416, 480, 481, 482, 483, 484, 485, 489, 501, 604)
