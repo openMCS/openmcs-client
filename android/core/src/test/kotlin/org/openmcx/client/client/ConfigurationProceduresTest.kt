@@ -163,6 +163,112 @@ class ConfigurationProceduresTest {
         client.stop()
     }
 
+    /**
+     * TS 24.484 §6.3.13.2.2 p2 2): a NOTIFY of the configuration subscription handled "according to IETF RFC 5875": the
+     * documents its xcap-diff body names (RFC 5874 §4) are read again, not the others; a removed one (no "new-etag") is
+     * read, and the user profile the user selected gone (404) gives way to the activation's. A body that is not an
+     * xcap-diff document, or one naming no document of the subscription, has them all read (TS 37.579-1 table
+     * 5.3.2.6.1-1 steps 5, 7 and 9).
+     */
+    @Test fun theNotifiedDocumentsAreRead() = runBlocking {
+        cms[profileUrl(1)] = profile(1); cms[profileUrl(2)] = profile(2)
+        val client = start()
+        val subscribe = subscriptions().single()
+        val service = "org.3gpp.mcptt.service-config/global/service-config.xml"
+        val ue = "org.3gpp.mcptt.ue-config/users/$alice/urn:uuid:1"
+        val initial = "org.3gpp.mcptt.ue-init-config/users/sip:urn:uuid:1/urn:uuid:1"
+        fun profilePath(index: Int) = profileUrl(index).removePrefix("GET https://cms/")
+        fun diff(vararg documents: String) = "<?xml version=\"1.0\"?><xcap-diff xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" " +
+            "xcap-root=\"https://cms/\">${documents.joinToString("") { "<document sel=\"$it/>" }}</xcap-diff>"
+        // The GETs of one NOTIFY: those expected, and no other within a while.
+        fun gets(body: String?, vararg expected: String): Set<String> {
+            sent.clear()
+            val before = client.status.value.configurationNotifications
+            cores[0].notify(subscribe, "xcap-diff", "active;expires=3600", body?.let { "application/xcap-diff+xml" }, body)
+            waitFor("the NOTIFY handled") { client.status.value.configurationNotifications == before + 1 }
+            val wanted = expected.toSet()
+            fun got() = sent.filter { it.first == "GET" }.map { it.second.removePrefix("https://cms/") }.toSet()
+            waitFor("the GETs of $wanted") { got().containsAll(wanted) }
+            Thread.sleep(500)
+            return got()
+        }
+        assertEquals(setOf(service), gets(diff("$service\" previous-etag=\"a\" new-etag=\"b\""), service))
+        assertEquals(setOf(profilePath(1), ue), gets(diff("${profilePath(1)}\" new-etag=\"p\"", "$ue\" new-etag=\"u\""), profilePath(1), ue))
+        // The profile selected removed: read (404), then the activation's.
+        client.selectProfile(McService.MCPTT, 2)
+        cms.remove(profileUrl(2))
+        assertTrue(gets(diff("${profilePath(2)}\" previous-etag=\"p2\""), profilePath(2), profilePath(1)).contains(profilePath(2)))
+        waitFor("the profile of the activation") { client.profileIndexOf(McService.MCPTT) == 1 && client.profile?.groups == listOf("sip:group-1@mcx.test") }
+        // No body, another body, or no document of the subscription named: all of them.
+        val all = arrayOf(initial, ue, profilePath(1), service)
+        for (body in listOf(null, "<other/>", diff(), diff("org.openmobilealliance.groups/global/byGroupID/g\" new-etag=\"1\"")))
+            assertTrue(body.toString(), gets(body, *all).containsAll(all.toList()))
+        client.stop()
+    }
+
+    /**
+     * RFC 5874 §4 on a NOTIFY (TS 24.484 §6.3.13.2.2 p2 2)): the documents named with the entity tags of those held (the
+     * initial configuration, the UE configuration, the MCPTT user profile, the MCPTT service configuration and the
+     * location document, as the Linux client)
+     * are not read again; named with other entity tags they are, and a changed user profile counts as a refresh.
+     */
+    @Test fun heldEntityTagsAreNotReadAgain() = runBlocking {
+        val location = "org.3gpp.mcs.location-user-config/users/$alice/location-user-config-1.xml"
+        val initial = "org.3gpp.mcptt.ue-init-config/users/sip:urn:uuid:1/urn:uuid:1"
+        val ue = "org.3gpp.mcptt.ue-config/users/$alice/urn:uuid:1"
+        val profile1 = profileUrl(1).removePrefix("GET https://cms/")
+        val service = "org.3gpp.mcptt.service-config/global/service-config.xml"
+        fun tagged(text: String, etag: String) = HttpResponse(200, mapOf("Content-Type" to listOf("application/xml"), "ETag" to listOf(etag)), text.toByteArray())
+        // Signalling protection off, as the other tests' NOTIFYs come unprotected (an absent element is enabled).
+        fun serviceConfig(etag: String) = tagged("<service-configuration-info xmlns=\"urn:3gpp:ns:mcpttServiceConfig:1.0\">" +
+            "<service-configuration-params><on-network><signalling-protection><confidentiality-protection>false</confidentiality-protection>" +
+            "<integrity-protection>false</integrity-protection></signalling-protection></on-network></service-configuration-params>" +
+            "</service-configuration-info>", etag)
+        fun profileWith(etag: String, comment: String = "") = tagged("<mcptt-user-profile xmlns=\"urn:3gpp:mcptt:user-profile:1.0\" XUI-URI=\"$alice\" " +
+            "user-profile-index=\"1\"><Common index=\"0\"><anyExt><LocationUserProfileURI>https://cms/$location</LocationUserProfileURI></anyExt>" +
+            "</Common><OnNetwork><MCPTTGroupInfo><entry><uri-entry>sip:group-1@mcx.test</uri-entry></entry></MCPTTGroupInfo></OnNetwork>$comment" +
+            "</mcptt-user-profile>", etag)
+        cms[profileUrl(1)] = profileWith("p1")
+        cms["GET https://cms/$location"] = tagged("<location-user-config/>", "l1")
+        cms["GET https://cms/$initial"] = tagged("<mcptt-UE-initial-configuration/>", "i1")
+        cms["GET https://cms/$ue"] = tagged("<mcptt-UE-configuration/>", "u1")
+        cms["GET https://cms/$service"] = serviceConfig("s1")
+        val client = start()
+        val subscribe = subscriptions().single()
+        fun diff(vararg documents: Pair<String, String>) = "<?xml version=\"1.0\"?><xcap-diff xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" " +
+            "xcap-root=\"https://cms/\">${documents.joinToString("") { (sel, etag) -> "<document sel=\"$sel\" new-etag=\"$etag\"/>" }}</xcap-diff>"
+        fun gets(body: String, vararg expected: String): Set<String> {
+            sent.clear()
+            val before = client.status.value.configurationNotifications
+            cores[0].notify(subscribe, "xcap-diff", "active;expires=3600", "application/xcap-diff+xml", body)
+            waitFor("the NOTIFY handled") { client.status.value.configurationNotifications == before + 1 }
+            fun got() = sent.filter { it.first == "GET" }.map { it.second.removePrefix("https://cms/") }.toSet()
+            waitFor("the GETs of ${expected.toList()}") { got().containsAll(expected.toList()) }
+            Thread.sleep(500)
+            return got()
+        }
+        // The full state: each document not held yet is read (the location document too, once the profile refers to it).
+        gets(diff(initial to "i1", ue to "u1", profile1 to "p1", service to "s1", location to "l1"), initial, ue)
+        assertEquals("s1", client.documents.etag(service))
+        waitFor("the location document held") { client.configuration.locationEtag == "l1" }
+        assertEquals("u1", client.configuration.readings["mcptt"]!!.etag)
+        // All five held: none read.
+        assertEquals(emptySet<String>(), gets(diff(initial to "i1", ue to "u1", profile1 to "p1", service to "s1", location to "l1")))
+        // All five changed: each read; the profile's change a refresh.
+        cms[profileUrl(1)] = profileWith("p2", "<!-- changed -->")
+        cms["GET https://cms/$location"] = tagged("<location-user-config/>", "l2")
+        cms["GET https://cms/$initial"] = tagged("<mcptt-UE-initial-configuration/>", "i2")
+        cms["GET https://cms/$ue"] = tagged("<mcptt-UE-configuration/>", "u2")
+        cms["GET https://cms/$service"] = serviceConfig("s2")
+        assertEquals(setOf(initial, ue, profile1, service, location),
+            gets(diff(initial to "i2", ue to "u2", profile1 to "p2", service to "s2", location to "l2"), initial, ue, profile1, service, location))
+        assertEquals("s2", client.documents.etag(service))
+        assertEquals(1, client.status.value.configurationRefreshes)
+        // The new entity tags now held: none read again.
+        assertEquals(emptySet<String>(), gets(diff(initial to "i2", ue to "u2", profile1 to "p2", service to "s2", location to "l2")))
+        client.stop()
+    }
+
     /** Read at the NOTIFY; another service's document or an unreadable one changes nothing. */
     @Test fun theUeConfigurationOfAnotherServiceIsNotTaken() = runBlocking {
         val client = start(""""mcvideo": {"user_id": "sip:alice.mcvideo@mcx.test", "psi": "sip:mcvideo@mcx.test", "groups": [],

@@ -410,6 +410,7 @@ std::string Client::group_documents_subscribe(const std::vector<std::string> &ar
   for (const auto &group_id : args)
     entries.push_back("org.openmobilealliance.groups/global/byGroupID/" + xcap_segment(group_id));
   parts.push_back({resource_lists_mime, xcap_resource_list(entries)});
+  hide_group_subscription(parts); // step d), with identity hiding
   const auto boundary = "mcx-" + random_id();
   // A refused SUBSCRIBE (403 when no group of the list may be followed, clause 6.3.13.3.2.2) creates no subscription
   // (RFC 6665 section 4.1.2.1), so it is not kept for a later re-SUBSCRIBE.
@@ -424,8 +425,50 @@ std::string Client::group_documents_subscribe(const std::vector<std::string> &ar
       },
       "multipart/mixed; boundary=" + boundary, multipart_body(parts, boundary));
   *created = dialog;
+  hold_group_subscription_csk(dialog);
   group_doc_subscriptions_[dialog] = args;
   return dialog;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clause 6.3.13.2.1 p2 d) "if identity hiding is required" (gms.identity_hiding): "2) shall include an
+// application/mikey MIME body with the CSK as specified in 3GPP TS 24.379" (TS 24.379 clause 7.2.2 step 3: the
+// MIKEY-SAKKE I_MESSAGE of TS 33.180 clause 5.4), a CSK of this subscription, to the MCPTT server, whose identity opens
+// it for the GMS subscription proxy function (TS 24.481 clause 6.3.13.3.2.2), as for the configuration subscription
+// (subscribe_configuration); "1)" the mcptt-info and resource-lists bodies are protected under it as they are sent
+// (protect_hidden_subscription, gm_pending_ until the dialog is known). No CSK can be made without the identity keys
+// of the MCPTT ID (TS 33.180 clause 5.3.3): throws then, and the SUBSCRIBE is not sent, never with the access token and
+// the group IDs in the clear. Nothing without identity hiding.
+void Client::hide_group_subscription(std::vector<BodyPart> &parts) {
+  gm_pending_.reset();
+  if (!gms_identity_hiding()) return;
+  if (!keys_) throw std::runtime_error("group subscription with identity hiding: no identity keys of the MCPTT ID");
+  auto [key, upload] = keys_->make_csk(service());
+  parts.push_back({"application/mikey", upload});
+  keylog_csk(key, user());
+  gm_pending_ = HiddenSubscription{std::move(key), std::move(upload)};
+}
+
+//------------------------------------------------------------------------------
+// The CSK of the initial SUBSCRIBE just sent (hide_group_subscription) held for its dialog; those of dialogs that are
+// no group document or GKTP subscription any more go.
+void Client::hold_group_subscription_csk(const std::string &dialog) {
+  if (!gm_pending_) return;
+  std::erase_if(gm_hidden_, [this](const auto &entry) {
+    return !group_doc_subscriptions_.contains(entry.first) && !key_subscriptions_.contains(entry.first);
+  });
+  const auto id = gm_pending_->csk.csb_id;
+  gm_hidden_[dialog] = std::move(*gm_pending_);
+  gm_pending_.reset();
+  event("group_subscription_identity_hiding", {{"csk_id", id}});
+}
+
+//------------------------------------------------------------------------------
+// The CSK of a group document or GKTP subscription with identity hiding whose CSK-ID is id; none otherwise.
+const keying::KeyMessage *Client::group_subscription_csk(std::uint32_t id) const {
+  for (const auto &[dialog, hidden] : gm_hidden_)
+    if (hidden.csk.csb_id == id) return &hidden.csk;
+  return nullptr;
 }
 
 //------------------------------------------------------------------------------
@@ -941,20 +984,19 @@ void Client::read_location_configuration() {
 }
 
 //------------------------------------------------------------------------------
-// TS 24.484 clause 6.3.13.2.2 (RFC 5875): on a NOTIFY of the configuration subscription, retrieve the subscribed
-// documents again (TS 24.484 clause 6.3.3.2.2; test view TS 37.579-1 table 5.3.2.6.1-1 steps 5, 7 and 9): the UE
-// initial configuration, the UE configuration, the user profile, whose actions are taken when its entity tag changed, and the service
-// configuration (its Resource-Priority values).
-void Client::configuration_notified() {
-  ++config_notifies_;
-  read_initial_configuration();
-  for (const auto &service : ue_configuration_services()) read_ue_configuration(service);
-  const auto response =
-      http_.request("GET", cms_xcap_root() + "/" + profile_document_path(),
-                    {}, {{"Authorization", bearer()}});
+// TS 24.484 clause 8.3.1A on a NOTIFY of the configuration subscription (configuration_notified): the MCPTT user profile
+// in use read again; its actions are taken when its entity tag changed. A profile the user selected that is gone (404)
+// gives way to the one of the activation.
+void Client::read_notified_profile() {
+  HttpResponse response;
+  try {
+    response = http_.request("GET", cms_xcap_root() + "/" + profile_document_path(), {}, {{"Authorization", bearer()}});
+  } catch (const std::exception &error) {
+    return event("user_profile_unavailable", {{"service", "mcptt"}, {"reason", error.what()}});
+  }
+  if (!status_["configuration"].is_object()) status_["configuration"] = Json::object();
   if (response.status == 200) {
-    event("document_retrieved",
-          {{"resource", "/" + profile_document_path()}, {"bytes", response.body.size()}});
+    event("document_retrieved", {{"resource", "/" + profile_document_path()}, {"bytes", response.body.size()}});
     const auto etag = response.headers.contains("etag") ? response.headers.at("etag") : std::string{};
     if (etag != status_["configuration"].value("etag", std::string{})) {
       if (status_["configuration"].contains("etag")) ++config_refreshes_;
@@ -972,8 +1014,101 @@ void Client::configuration_notified() {
       if (dialog_.empty()) select_profile_command("profile " + std::to_string(configured_profile_index()));
     });
   }
-  read_service_configurations({"mcptt"});
-  read_location_configuration();
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 p2 2): the CMC "shall handle the SIP NOTIFY request according to IETF RFC 5875": the
+// xcap-diff body (RFC 5875 section 4.6, RFC 5874 section 4) names the documents of the subscription that changed (the
+// first NOTIFY of a subscription, and the one after a re-SUBSCRIBE, all of them: RFC 5875 section 4.7, the full
+// state), and the subscriber retrieves those (TS 24.484 clause 6.3.3.2.2; test view TS 37.579-1 table 5.3.2.6.1-1
+// steps 5, 7 and 9 after step 3, whose NOTIFY names the UE configuration, the user profile and the service
+// configuration), not the others:
+// - org.3gpp.mcptt.ue-init-config: the MCS UE initial configuration (read_initial_configuration);
+// - org.3gpp.<service>.ue-config: that service's UE configuration (read_ue_configuration);
+// - org.3gpp.mcptt.user-profile: the MCPTT user profile in use (read_notified_profile), org.3gpp.mcvideo.user-profile
+//   and org.3gpp.mcdata.user-profile the MCVideo and MCData ones (the subscription does not name them);
+// - org.3gpp.<service>.service-config: that service's service configuration (read_service_configurations);
+// - org.3gpp.mcs.location-user-config: the location user configuration data document (read_location_configuration),
+//   which is also read when a profile read now refers to another one.
+// RFC 5874 section 4: a document whose "new-etag" is the entity tag of the document this client holds has not changed
+// since it was read: not read again (the initial configuration, the UE configurations, the MCPTT user profile, the
+// service configurations and the location document, whose entity tags the client keeps). One without "new-etag" was
+// removed: read, and its 404 handled as each reader does (the MCPTT user profile the user selected: back to the one of
+// the activation). A NOTIFY without an xcap-diff body, one that is not an xcap-diff document, or one that names no
+// document of this subscription, has all of them read again. With identity hiding the selectors arrive decrypted
+// (clause 6.3.13.2.2 p2 1), protect_incoming).
+void Client::configuration_notified(const std::string &xcap_diff) {
+  ++config_notifies_;
+  const auto root = cms_xcap_root() + "/";
+  std::vector<std::pair<client_rules::ConfigurationDocument, std::string>> named;
+  const auto diff = client_rules::parse_xcap_diff(xcap_diff);
+  if (diff)
+    for (const auto &document : *diff)
+      if (auto found = client_rules::configuration_document(document.sel, root); found.kind != "other")
+        named.emplace_back(std::move(found), document.new_etag);
+  Json read = Json::array(), unchanged = Json::array();
+  if (named.empty()) {
+    event("configuration_notify_read_all", {{"reason", xcap_diff.empty() ? "no xcap-diff body"
+                                                       : !diff           ? "not an xcap-diff document"
+                                                                         : "no document of the subscription named"}});
+    read_initial_configuration();
+    for (const auto &service : ue_configuration_services()) read_ue_configuration(service);
+    read_notified_profile();
+    read_service_configurations({"mcptt"});
+    read_location_configuration();
+    read.push_back("all");
+  } else {
+    const auto services = ue_configuration_services();
+    const auto served = [&services](const std::string &service) {
+      return std::find(services.begin(), services.end(), service) != services.end();
+    };
+    // RFC 5874 section 4: the document this client holds, at that path and with that entity tag.
+    const auto held = [](const std::string &path, const std::string &own_path, const std::string &new_etag,
+                         const std::string &own_etag) {
+      return !new_etag.empty() && new_etag == own_etag && path == client_rules::percent_decode(own_path);
+    };
+    const auto etag_of = [this](const char *state) {
+      return status_.value(state, Json::object()).value("etag", std::string{});
+    };
+    bool location = false;
+    for (const auto &[document, new_etag] : named) {
+      const auto &[kind, service, path] = document;
+      bool same = false;
+      if (kind == "initial") {
+        same = held(path, initial_configuration_document_path(), new_etag, etag_of("ue_initial_configuration"));
+        if (!same) read_initial_configuration();
+      } else if (kind == "ue-config" && served(service)) {
+        same = held(path, ue_configuration_document_path(service), new_etag,
+                    etag_of(service == "mcptt" ? "ue_configuration" : (service + "_ue_configuration").c_str()));
+        if (!same) read_ue_configuration(service);
+      } else if (kind == "user-profile" && service == "mcptt") {
+        same = held(path, profile_document_path(), new_etag, etag_of("configuration"));
+        if (!same) read_notified_profile();
+      } else if (kind == "user-profile" && served(service)) {
+        try {
+          service == "mcvideo" ? read_mcvideo_profile() : read_mcdata_profile();
+        } catch (const std::exception &error) {
+          event("user_profile_unavailable", {{"service", service}, {"reason", error.what()}});
+        }
+      } else if (kind == "service-config" && served(service)) {
+        const auto own = service_configuration_etags_.find(service);
+        same = own != service_configuration_etags_.end() &&
+               held(path, service_configuration_path(service), new_etag, own->second);
+        if (!same) read_service_configurations({service});
+      } else if (kind == "location") {
+        same = held(path, location_document_, new_etag, location_etag_) &&
+               location_document_ == location_configuration_document_path();
+        location = !same;
+      } else {
+        continue;
+      }
+      (same ? unchanged : read).push_back(path);
+    }
+    // TS 24.484 clause 7.4.1.1: a profile read now may refer to another location user configuration data document.
+    if (location || location_configuration_document_path() != location_document_) read_location_configuration();
+  }
+  status_["configuration"]["notified"] = {{"read", read}, {"unchanged", unchanged}};
+  event("configuration_notify_handled", {{"read", read}, {"unchanged", unchanged}});
   status_["configuration"]["notifies"] = config_notifies_;
   status_["configuration"]["refreshes"] = config_refreshes_;
   // The sign-in waiting for this document (start_authorization): its keys, then the service authorisation; a document

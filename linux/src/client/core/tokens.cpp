@@ -280,6 +280,8 @@ void Client::access_ended() {
   mcdata_media_key_.reset();
   mbms_musik_.reset();
   mcvideo_mbms_musik_.reset();
+  mkfcs_.clear();
+  status_.erase("mkfc_ids");
   for (auto &[tmgi, bearer] : mbms_bearers_) bearer.mscck.reset();
   for (const char *id : {"mcdata_csk_id", "group_key_id", "mcvideo_group_key_id", "mcvideo_group_keys", "mbms_musik_id",
                          "mcvideo_mbms_musik_id"})

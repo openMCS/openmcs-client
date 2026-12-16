@@ -73,13 +73,13 @@ class McpttCallTypesTest {
     private val group = "sip:operations@mcx.test"
     private val psi = "sip:mcptt@mcx.test"
 
-    private fun config(floorPriority: String = "", security: String = "") = ClientConfig.parse("""{ $security
+    private fun config(floorPriority: String = "", security: String = "", groups: String = "") = ClientConfig.parse("""{ $security
         "name": "client-a", "domain": "mcx.test", "client_id": "urn:uuid:1",
         "sip": {"public_user_id": "sip:alice@mcx.test", "private_user_id": "alice", "password": "s",
                 "proxy": "sip-core", "proxy_port": 5061, "transport": "TLS", "register_expires": 3600},
         "idms": {"issuer": "https://idms", "client_id": "mcx-client", "redirect_uri": "http://127.0.0.1:8903/callback"},
         "cms": "https://cms", "gms": "https://gms",
-        "mcptt": {"user_id": "$alice", "psi": "$psi", "groups": [], "answer_mode": "automatic",
+        "mcptt": {"user_id": "$alice", "psi": "$psi", "groups": [$groups], "answer_mode": "automatic",
                   "session_expires": 1800, "manual_answer_timeout": 20, "subscribe_configuration": false,
                   "subscribe_group_documents": false $floorPriority},
         "media": {"port_range": [21000, 21400], "amr_wb_mode": 2}}""")
@@ -136,14 +136,15 @@ class McpttCallTypesTest {
     private class Lab(val client: McxClient, val service: McpttService, val core: FakeSipCore)
 
     private fun start(floorPriority: String = "", adhoc: Boolean = true, onAnswer: (SipResponse) -> Unit = {}, security: String = "",
+                      groups: String = "", log: EventLog = EventLog(),
                       statusFor: (SipRequest) -> Int? = { null }, headersFor: (SipRequest) -> List<Pair<String, String>> = { emptyList() },
                       answer: (SipRequest) -> Pair<String, ByteArray>? = { null }): Lab {
         val cores = CopyOnWriteArrayList<FakeSipCore>()
-        val client = McxClient(CoroutineScope(SupervisorJob() + Dispatchers.Default), config(floorPriority, security), cms(adhoc),
+        val client = McxClient(CoroutineScope(SupervisorJob() + Dispatchers.Default), config(floorPriority, security, groups), cms(adhoc),
             connector = { _, _ -> FakeSipCore(bodyFor = answer, onAnswer = onAnswer, statusFor = statusFor, headersFor = { r ->
                 // The MCPTT session identity in the 200 (OK)'s Contact (§17.2.5.1.1).
                 (if (r.method == "INVITE" && r.to.tag == null) listOf("Contact" to "<sip:mcptt@127.0.0.1:5061;transport=tls;isfocus>") else emptyList()) +
-                    headersFor(r) }).also { cores += it } })
+                    headersFor(r) }).also { cores += it } }, log = log)
         client.tokens = tokens()
         client.serviceProtection = mapOf("mcptt" to (false to false))
         val service = McpttService(client, codecs, silence)
@@ -179,6 +180,45 @@ class McpttCallTypesTest {
         extra.forEach { (n, v) -> headers.add(n, v) }
         if (body != null) headers.add("Content-Type", body.first)
         core.send(SipRequest(method, core.contact(), headers, body?.second ?: ByteArray(0)))
+    }
+
+    /**
+     * TS 33.180 §5.7 with TS 24.481 §7.2.8, as the Linux client's group_key_unavailable: the key subscription of a group
+     * the user uses failed before its GMK came (a group whose <protect-media> is "false" has none): the client logs the
+     * error and shows it as the status's last error. A group the user does not use, or one whose GMK is held, says
+     * nothing.
+     */
+    @Test
+    fun aGroupKeyUnavailableIsReported() {
+        val log = EventLog()
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+            groups = "\"$group\"", log = log)
+        lab.service.groupKeyUnavailable("sip:other@mcx.test", "key subscription refused 403")
+        assertTrue(log.last(500).none { "group key unavailable" in it })
+        lab.service.groupKeyUnavailable(group, "key subscription ended (terminated;reason=noresource)")
+        val error = lab.client.status.value.lastError.orEmpty()
+        assertTrue(error, error.startsWith("mcptt: group key unavailable for $group: key subscription ended"))
+        assertTrue(log.last(500).any { "mcptt: group key unavailable for $group" in it })
+    }
+
+    /**
+     * The order of a temporary group formed without protected media, then selected: its key subscription fails while
+     * the user does not use it yet (silent), and the failure is reported when the user selects it, as the Linux client
+     * does by subscribing on selection.
+     */
+    @Test
+    fun aGroupKeyFailureBeforeTheSelectionIsReportedOnTheSelection() {
+        val log = EventLog()
+        val temporary = "sip:operations-temp-4@mcx.test"
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+            groups = "\"$group\"", log = log)
+        lab.service.groupKeyUnavailable(temporary, "key subscription ended (terminated;reason=noresource)")
+        assertTrue(log.last(500).none { "group key unavailable for $temporary" in it })
+        lab.service.services.select(temporary)
+        waitFor("the failure reported on the selection") {
+            lab.client.status.value.lastError.orEmpty().startsWith("mcptt: group key unavailable for $temporary: key subscription ended")
+        }
+        assertTrue(log.last(500).any { "mcptt: group key unavailable for $temporary" in it })
     }
 
     /**

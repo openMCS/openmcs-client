@@ -51,6 +51,9 @@ internal class GroupKeySubscriptions(private val clock: () -> Long = System::cur
         return parts.first() == "terminated" && callId !in closing && parts.any { it == "reason=noresource" || it == "reason=rejected" }
     }
 
+    /** Whether [callId] is a subscription of this client that it is not ending itself. */
+    fun live(callId: String): Boolean = groups.containsKey(callId) && callId !in closing
+
     /** The subscription of [callId] with its group, when its dialog is known (a refused GMK: subscribed to again). */
     fun held(callId: String): Pair<Dialog, String>? = dialogs[callId]?.let { d -> groups[callId]?.let { d to it } }
 

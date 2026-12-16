@@ -39,4 +39,18 @@ class DocumentSubscriptionsTest {
         assertEquals("sip:old@mcx.test", DocumentSubscriptions.groupOf("https://gms/" + changed[1].selector))
         assertNull(DocumentSubscriptions.groupOf("org.3gpp.mcptt.user-profile/users/x/mcptt-user-profile-1.xml"))
     }
+
+    /** TS 24.484 §6.3.13.2.2 p2 2) with RFC 5875 §4.1: the configuration management document a selector names (TS 24.484 §7). */
+    @Test fun configurationDocuments() {
+        fun kind(selector: String) = DocumentSubscriptions.configurationDocument(selector, "https://cms/x")?.let { "${it.kind} ${it.service}" }
+        assertEquals("initial mcptt", kind("org.3gpp.mcptt.ue-init-config/users/sip%3Aue/ue"))
+        assertEquals("ue-config mcvideo", kind("org.3gpp.mcvideo.ue-config/users/sip:v@b/ue"))
+        assertEquals("user-profile mcdata", kind("https://cms/x/org.3gpp.mcdata.user-profile/users/sip:d@b/mcdata-user-profile-1.xml"))
+        assertEquals("service-config mcptt", kind("/org.3gpp.mcptt.service-config/global/service-config.xml"))
+        assertEquals("location null", kind("org.3gpp.mcs.location-user-config/users/sip:a@b/location-user-config-1.xml"))
+        for (other in listOf("org.openmobilealliance.groups/global/byGroupID/g", "org.3gpp.mcvideo.ue-init-config/x", "sip:hidden;key-id=1", "a%zz"))
+            assertNull(other, kind(other))
+        assertEquals("org.3gpp.mcptt.ue-init-config/users/sip:ue/ue",
+            DocumentSubscriptions.configurationDocument("https://cms/x/org.3gpp.mcptt.ue-init-config/users/sip%3Aue/ue", "https://cms/x/")?.path)
+    }
 }

@@ -9,11 +9,12 @@
 // implicit floor request word of a call command, the SDP answer parameters kept, the GMK of a call's group, the end of an MCData PCK context and
 // the floor control streams of a call that go on under a new CSK, the reg event timing and contact rules, the
 // MCData-Info and SDP parts of a pre-established session (TS 24.282 clause 18.3), and the SelectionCriteria of a
-// message store search and the query of a folder's content (TS 24.282 clauses 21.2.2.1 and 21.2.18.1).
+// message store search and the query of a folder's content (TS 24.282 clauses 21.2.2.1 and 21.2.18.1), and the documents
+// an xcap-diff NOTIFY of the configuration subscription names (TS 24.484 clause 6.3.13.2.2, RFC 5874, RFC 5875).
 //
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 24.379 V19.7.0 (Rel-19), TS 24.380 V19.2.0 (Rel-19),
 // TS 33.180 V19.4.0 (Rel-19), TS 24.484 V19.6.0 (Rel-19), TS 24.229 V19.7.0 (Rel-19), RFC 3261, RFC 3680, RFC 3903,
-// RFC 3986, RFC 6749, RFC 8445, RFC 8839, RFC 6544, OMA-TS-REST_NetAPI_NMS-V1_0-20190528-C.
+// RFC 3986, RFC 5874, RFC 5875, RFC 6749, RFC 8445, RFC 8839, RFC 6544, OMA-TS-REST_NetAPI_NMS-V1_0-20190528-C.
 
 #pragma once
 
@@ -23,12 +24,13 @@
 #include <cmath>
 #include <cstdint>
 #include <deque>
-#include <stdexcept>
 #include <iterator>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1604,6 +1606,93 @@ void forget_group_keys(Keys &keys, const std::string &group, Member member, Wipe
     } else
       ++held;
   }
+}
+
+//------------------------------------------------------------------------------
+// RFC 5874 section 4: a <document> element of an xcap-diff document: its "sel" (the document's path relative to the
+// XCAP root, RFC 5874 section 4: "the document selector ... relative to the XCAP root URI"), "previous-etag" and
+// "new-etag" (absent: the document was removed), the attribute values unescaped.
+struct XcapDiffDocument {
+  std::string sel, previous_etag, new_etag;
+};
+
+//------------------------------------------------------------------------------
+// RFC 5874 section 4: the <document> elements of an xcap-diff document, in document order (an element may carry a
+// namespace prefix); nothing when the body is not an xcap-diff document. With identity hiding the selectors are
+// decrypted before (TS 24.484 clause 6.3.13.2.2 p2 1), protect_incoming).
+inline std::optional<std::vector<XcapDiffDocument>> parse_xcap_diff(std::string_view body) {
+  // The start tag of an element whose local name is [name] at [from] or later: its position and end, or npos.
+  const auto start_tag = [&body](std::string_view name, std::size_t from) -> std::pair<std::size_t, std::size_t> {
+    for (auto at = body.find('<', from); at != std::string_view::npos; at = body.find('<', at + 1)) {
+      auto local = at + 1;
+      const auto stop = body.find_first_of(" \t\r\n/>", local);
+      if (stop == std::string_view::npos) break;
+      if (const auto colon = body.find(':', local); colon != std::string_view::npos && colon < stop) local = colon + 1;
+      if (body.substr(local, stop - local) != name) continue;
+      const auto end = body.find('>', stop);
+      if (end == std::string_view::npos) break;
+      return {at, end};
+    }
+    return {std::string_view::npos, std::string_view::npos};
+  };
+  const auto attribute = [](std::string_view tag, std::string_view name) {
+    for (auto at = tag.find(name); at != std::string_view::npos; at = tag.find(name, at + 1)) {
+      const auto before = at ? tag[at - 1] : ' ';
+      auto next = at + name.size();
+      if ((before != ' ' && before != '\t' && before != '\r' && before != '\n') || next >= tag.size()) continue;
+      while (next < tag.size() && (tag[next] == ' ' || tag[next] == '\t')) ++next;
+      if (next + 1 >= tag.size() || tag[next] != '=') continue;
+      ++next;
+      while (next < tag.size() && (tag[next] == ' ' || tag[next] == '\t')) ++next;
+      if (next >= tag.size() || (tag[next] != '"' && tag[next] != '\'')) continue;
+      const auto close = tag.find(tag[next], next + 1);
+      if (close == std::string_view::npos) return std::string{};
+      return xml_unescape(std::string(tag.substr(next + 1, close - next - 1)));
+    }
+    return std::string{};
+  };
+  const auto [root, root_end] = start_tag("xcap-diff", 0);
+  if (root == std::string_view::npos) return std::nullopt;
+  std::vector<XcapDiffDocument> documents;
+  for (auto [at, end] = start_tag("document", root_end); at != std::string_view::npos;
+       std::tie(at, end) = start_tag("document", end)) {
+    const auto tag = body.substr(at, end - at);
+    documents.push_back({attribute(tag, "sel"), attribute(tag, "previous-etag"), attribute(tag, "new-etag")});
+  }
+  return documents;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 with RFC 5875 section 4.1: what a configuration management document an xcap-diff
+// selector names, by its application usage (TS 24.484 clause 7: org.3gpp.mcptt.ue-init-config,
+// org.3gpp.<service>.ue-config, .user-profile and .service-config, org.3gpp.mcs.location-user-config), the service
+// of the usage and the path relative to the XCAP root (percent-decoded; an absolute selector under [xcap_root] made
+// relative). Kind "other" for any other selector.
+struct ConfigurationDocument {
+  std::string kind, service, path;
+};
+
+inline ConfigurationDocument configuration_document(std::string_view sel, std::string_view xcap_root = {}) {
+  if (!xcap_root.empty() && sel.starts_with(xcap_root)) sel.remove_prefix(xcap_root.size());
+  while (sel.starts_with('/')) sel.remove_prefix(1);
+  ConfigurationDocument out{"other", {}, percent_decode(sel)};
+  const auto auid = std::string_view(out.path).substr(0, out.path.find('/'));
+  if (auid == "org.3gpp.mcs.location-user-config") {
+    out.kind = "location";
+    return out;
+  }
+  if (!auid.starts_with("org.3gpp.")) return out;
+  const auto rest = auid.substr(9);
+  const auto dot = rest.find('.');
+  if (dot == std::string_view::npos) return out;
+  const auto service = rest.substr(0, dot), usage = rest.substr(dot + 1);
+  if (service != "mcptt" && service != "mcvideo" && service != "mcdata") return out;
+  if ((usage == "ue-init-config" && service == "mcptt") || usage == "ue-config" || usage == "user-profile" ||
+      usage == "service-config") {
+    out.kind = usage == "ue-init-config" ? "initial" : std::string(usage);
+    out.service = service;
+  }
+  return out;
 }
 
 } // namespace mcx::client_rules

@@ -1207,7 +1207,46 @@ static void test_location_user_config() {
   check(refused(""), "empty document refused");
 }
 
+//------------------------------------------------------------------------------
+// RFC 5874 section 4 and TS 24.484 clause 6.3.13.2.2 p2 2) (RFC 5875): the <document> elements of an xcap-diff document
+// (a prefix allowed, the attribute values unescaped, no "new-etag": removed), none for another body; the configuration
+// management document a selector names, by its application usage.
+static void test_xcap_diff() {
+  using mcx::client_rules::configuration_document;
+  using mcx::client_rules::parse_xcap_diff;
+  const auto documents = parse_xcap_diff(
+      "<?xml version=\"1.0\"?><d:xcap-diff xmlns:d=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://cms/x/\">"
+      "<d:document sel=\"org.3gpp.mcptt.user-profile/users/sip:a@b/mcptt-user-profile-1.xml\" "
+      "previous-etag=\"&quot;1&quot;\" new-etag='&quot;2&quot;'/><d:document "
+      "sel=\"org.3gpp.mcptt.service-config/global/"
+      "service-config.xml\" previous-etag=\"3\"></d:document></d:xcap-diff>");
+  check(documents && documents->size() == 2 && (*documents)[0].new_etag == "\"2\"" &&
+            (*documents)[0].previous_etag == "\"1\"" && (*documents)[1].new_etag.empty() &&
+            (*documents)[1].sel == "org.3gpp.mcptt.service-config/global/service-config.xml",
+        "RFC 5874: the documents, their entity tags; a removed one without new-etag");
+  check(!parse_xcap_diff("") && !parse_xcap_diff("<documents/>") && parse_xcap_diff("<xcap-diff/>")->empty(),
+        "RFC 5874: no xcap-diff document, or one naming no document");
+  const auto kind = [](std::string_view sel) {
+    const auto found = configuration_document(sel, "https://cms/x/");
+    return found.kind + " " + found.service;
+  };
+  check(kind("org.3gpp.mcptt.ue-init-config/users/sip%3Aue/ue") == "initial mcptt" &&
+            kind("org.3gpp.mcvideo.ue-config/users/sip:v@b/ue") == "ue-config mcvideo" &&
+            kind("https://cms/x/org.3gpp.mcdata.user-profile/users/sip:d@b/mcdata-user-profile-1.xml") ==
+                "user-profile mcdata" &&
+            kind("/org.3gpp.mcptt.service-config/global/service-config.xml") == "service-config mcptt" &&
+            kind("org.3gpp.mcs.location-user-config/users/sip:a@b/location-user-config-1.xml") == "location " &&
+            kind("org.openmobilealliance.groups/global/byGroupID/g") == "other " &&
+            kind("org.3gpp.mcvideo.ue-init-config/x") == "other " && kind("sip:encrypted;key-id=1") == "other ",
+        "TS 24.484 clause 7: the document by its application usage");
+  check(
+      configuration_document("https://cms/x/org.3gpp.mcptt.ue-init-config/users/sip%3Aue/ue", "https://cms/x/").path ==
+          "org.3gpp.mcptt.ue-init-config/users/sip:ue/ue",
+      "RFC 5875 section 4.1: the path relative to the XCAP root, percent-decoded");
+}
+
 int main() {
+  test_xcap_diff();
   test_store_search();
   Clause_9_2_1_4_CskRenewalDue();
   Clause_9_2_1_2_ReplacedCskAccepted();

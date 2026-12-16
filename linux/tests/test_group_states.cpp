@@ -1987,11 +1987,104 @@ void test_acknowledged_group_call() {
   check(e->status_["acknowledged_call"].is_null(), "6.3.3.3 2): an abandoned call went ahead with nobody");
 }
 
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7 with TS 24.481 clause 7.2.8: a group whose <protect-media> is "false" has no GMK, so the GMS
+// refuses its GKTP (and the MCPTT server refuses the key subscription or ends it with "noresource"). A client with
+// protected media affiliates to its selected group once the GMK has come; without it the group stays unaffiliated,
+// and the client says why (group_key_unavailable, last_error) instead of waiting silently. A subscription that ends
+// after its GMK came (clause 5.7.3) is no such failure.
+void test_group_key_unavailable() {
+  const auto unavailable = [](const Client &c, const std::string &group = operations) {
+    return c.status_.value("last_error", std::string{}).starts_with("group key unavailable for " + group);
+  };
+  const auto final_notify = [](Client &c) {
+    SipMessage m;
+    m.method = "NOTIFY";
+    m.request_uri = "sip:alice@mcx.test";
+    m.from_uri = m.to_uri = "sip:alice@mcx.test";
+    m.call_id = m.dialog_id = c.key_subscription_;
+    m.source_address = "127.0.0.1";
+    m.headers = {{"Event", "xcap-diff"}, {"Subscription-State", "terminated;reason=noresource"}};
+    return c.incoming(m).status_code;
+  };
+  {
+    auto c = ready_client(true);
+    c->cfg_["gms"]["subscription_psi"] = "sip:gms@mcx.test";
+    c->affiliated_ = false;
+    c->desired_affiliation_ = true;
+    c->subscribe_keys();
+    const auto publishes = mcx::fake_sip::count("PUBLISH");
+    check(harness::answer_last("SUBSCRIBE", harness::response(403)), "the key subscription is answered");
+    drain(*c);
+    check(unavailable(*c), "a refused key subscription of the selected group: group key unavailable in last_error");
+    check(!c->affiliated_ && mcx::fake_sip::count("PUBLISH") == publishes, "and no affiliation is sent");
+  }
+  {
+    auto c = ready_client(true);
+    c->cfg_["gms"]["subscription_psi"] = "sip:gms@mcx.test";
+    c->affiliated_ = false;
+    c->desired_affiliation_ = true;
+    c->subscribe_keys();
+    check(harness::answer_last("SUBSCRIBE", harness::response(200)), "the key subscription is accepted");
+    check(!c->key_subscription_.empty() && !unavailable(*c), "nothing is reported while the GMK may still come");
+    check(final_notify(*c) == 200, "the final NOTIFY is accepted");
+    drain(*c);
+    check(unavailable(*c), "ended with noresource before a GMK came: group key unavailable in last_error");
+    check(c->key_subscription_.empty() && !c->affiliated_, "the subscription is gone and the group not affiliated");
+  }
+  {
+    // A temporary group formed of the selected group: its GMK is subscribed to on its notice (TS 24.380 13.3.3 2.A)),
+    // while alice does not use it yet, and refused: nothing is reported. Selected (select_group subscribes to the
+    // selected group's GMK), it is subscribed to again, and the refusal reported.
+    const std::string temporary = "sip:operations-temp-4@mcx.test";
+    const mcx::Json security{
+        {"kms_uri", "https://kms.mcx.test"},
+        {"key_parameter_profile",
+         {{"message_type", 10}, {"algorithm", 1}, {"key_parameters_iei", 121}, {"encrypted_payload_iei", 120}}}};
+    auto c = ready_client(true);
+    c->cfg_["gms"]["subscription_psi"] = "sip:gms@mcx.test";
+    c->keys_ = std::make_unique<mcx::KeyClient>(c->kms_http_, security, alice);
+    c->subscribe_keys();
+    check(harness::answer_last("SUBSCRIBE", harness::response(200)), "the selected group's key subscription");
+    c->regroups_[temporary] = {{"preconfigured", temporary}, {"groups", {operations}}, {"users", mcx::Json::array()}};
+    c->mcptt_temporary_of_[operations] = temporary;
+    c->update_key_subscriptions();
+    check(c->extra_key_subscriptions_.contains(temporary), "the temporary group's GMK subscribed to on its notice");
+    check(harness::answer_last("SUBSCRIBE", harness::response(403)), "and refused");
+    drain(*c);
+    check(!unavailable(*c, temporary), "a group not used yet: nothing reported");
+    const auto before = mcx::fake_sip::count("SUBSCRIBE");
+    c->cfg_["mcptt"]["group_id"] = temporary; // select_group without its document read
+    c->subscribe_keys();
+    check(mcx::fake_sip::count("SUBSCRIBE") > before, "selected: its GMK subscribed to again");
+    check(harness::answer_last("SUBSCRIBE", harness::response(403)), "and refused again");
+    drain(*c);
+    check(unavailable(*c, temporary), "the refusal reported now that the group is selected");
+  }
+  {
+    auto c = ready_client(true);
+    c->cfg_["gms"]["subscription_psi"] = "sip:gms@mcx.test";
+    c->subscribe_keys();
+    check(harness::answer_last("SUBSCRIBE", harness::response(200)), "the key subscription is accepted");
+    mcx::keying::KeyMessage gmk;
+    gmk.csb_id = 0x10000321;
+    mcx::keying::KeyProperties properties;
+    properties.activation_unix_seconds = static_cast<std::uint64_t>(std::time(nullptr)) - 60;
+    properties.groups = {operations};
+    gmk.properties = properties;
+    c->group_keys_[gmk.csb_id] = gmk;
+    check(final_notify(*c) == 200, "the final NOTIFY is accepted");
+    drain(*c);
+    check(!unavailable(*c), "TS 33.180 5.7.3: ended after its GMK came: a removal, not an unavailable key");
+  }
+}
+
 int main() {
   test_prearranged_invite_priority();
   test_floor_taken_preemptive_pending();
   test_media_rendering_per_burst();
   test_temporary_group_media_key();
+  test_group_key_unavailable();
   test_acknowledged_group_call();
   test_chat_invite_priority();
   test_group_media_plane_interaction();

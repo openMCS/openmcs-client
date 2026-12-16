@@ -296,6 +296,9 @@ object ServiceConfig {
 class DocumentClient(private val http: HttpClient, private val cms: String, private val gms: String) {
     private val etags = mutableMapOf<String, Pair<String, String>>() // url -> (etag, body)
 
+    /** The entity tag of the CMS document at [path] (relative to the XCAP root) as last read; null when none is held. */
+    fun etag(path: String): String? = etags["$cms/$path"]?.first
+
     private fun enc(s: String) = KeyClient.xcapSegment(s)
 
     private suspend fun fetch(url: String, token: String): String {
@@ -305,7 +308,10 @@ class DocumentClient(private val http: HttpClient, private val cms: String, priv
         return when (r.status) {
             200 -> r.text.also { body -> r.header("ETag")?.let { etags[url] = it to body } }
             304 -> etags[url]!!.second
-            else -> throw DocumentError("GET $url: HTTP ${r.status}", r.status)
+            else -> {
+                if (r.status == 404) etags.remove(url) // removed: no longer held
+                throw DocumentError("GET $url: HTTP ${r.status}", r.status)
+            }
         }
     }
 

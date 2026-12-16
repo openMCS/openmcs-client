@@ -177,6 +177,61 @@ int main() {
       std::fprintf(stderr, "FAILED: TS 33.180 5.11.2: the GMK is not taken again after the end of the access\n");
       ++failures;
     }
+    {
+      // After the GMK epochs above, which this one advances. TS 24.481 clauses 7.7.2 and 7.7.8 with TS 33.180 clause
+      // 7.3.3.2: the GKTP document of a constituent group carries the temporary group's GMK in an
+      // <on-network-regrouped-GKTPs>; it is opened for the temporary group (its MC Group ID), not for the constituent
+      // group. TS 33.180 annexes H.1 and H.2: an MKFC (<MKFC-GKTPs>) is taken from the GMS of this MC system only, with
+      // its MKFC-ID (no user salt), as an MKFC (Key Type 4).
+      const mcx::keying::KeyParameterWireProfile profile{10, 1, 121, 120};
+      const std::string temporary = "sip:temporary@example.org";
+      auto own = after(132, 10, 6);
+      auto regrouped = gmk(140, 11, bob);
+      regrouped.properties->groups = {temporary};
+      KeyMessage mkfc;
+      mkfc.key.fill(12);
+      mkfc.random.assign(16, 13);
+      mkfc.csb_id = (4U << 28) | 5U; // the MKFC-ID: the GUK-ID with a zero user salt (annex H.2)
+      mkfc.ntp_seconds = now();
+      const auto unix = now() - ntp_epoch;
+      mkfc.properties = mcx::keying::KeyProperties{4, 1, unix - 10, unix + 60, "", {group}};
+      const auto mikey = [&](const mcx::keying::IdentityKeys &signer, const KeyMessage &key) {
+        return mcx::keying::create_mikey(authority.public_parameters, signer, bob, key, &profile);
+      };
+      mcx::keying::GktpDocument written;
+      written.gmk = mcx::keying::GktpSet{{{"1", mikey(renewed, own), now()}},
+                                         {{temporary, {{"2", mikey(renewed, regrouped), now()}}}}};
+      written.mkfc = mcx::keying::GktpSet{{{"3", mikey(renewed, mkfc), now()}}, {}};
+      const auto xml = mcx::keying::gktp_document_xml(group, written);
+      const auto all = mcx::keying::parse_gktp_document_all(xml, group);
+      const auto &regrouped_message = all.gmk->regrouped.at(0).gktps.at(0).mikey;
+      const auto &mkfc_message = all.mkfc->gktps.at(0).mikey;
+      const bool own_taken = open(xml).csb_id == 132;
+      const auto temporary_key =
+          client.open_group_message(gms_uri, all.gmk->regrouped[0].temporary_group, regrouped_message);
+      const bool regrouped_taken = temporary_key.csb_id == 140 && temporary_key.key == regrouped.key &&
+                                   temporary_key.properties->groups == std::vector<std::string>{temporary};
+      const bool regrouped_bound = refused([&] { client.open_group_message(gms_uri, group, regrouped_message); });
+      const auto mkfc_key = client.open_mkfc(gms_uri, group, mkfc_message);
+      const bool mkfc_taken = mkfc_key.csb_id == mkfc.csb_id && mkfc_key.key == mkfc.key;
+      const bool mkfc_other_system =
+          refused([&] { client.open_mkfc("https://other.example.org", group, mkfc_message); });
+      const bool mkfc_other_group = refused([&] { client.open_mkfc(gms_uri, temporary, mkfc_message); });
+      const bool gmk_not_mkfc = refused([&] { client.open_mkfc(gms_uri, temporary, regrouped_message); });
+      const bool mkfc_not_gmk = refused([&] { client.open_group_message(gms_uri, group, mkfc_message); });
+      std::printf("req 24.481:7.7.2/p6/b) %s: the regrouped GMK opened for the temporary group\n",
+                  own_taken && regrouped_taken && regrouped_bound ? "pass" : "fail");
+      std::printf("req 24.481:7.7.2/p5/b) %s: the MKFC opened from the GMS of this MC system only\n",
+                  mkfc_taken && mkfc_other_system && mkfc_other_group && gmk_not_mkfc && mkfc_not_gmk ? "pass"
+                                                                                                      : "fail");
+      if (!own_taken || !regrouped_taken || !regrouped_bound || !mkfc_taken || !mkfc_other_system ||
+          !mkfc_other_group || !gmk_not_mkfc || !mkfc_not_gmk) {
+        std::fprintf(stderr, "FAILED: TS 24.481 7.7.2: regrouped GMK or MKFC receipt (%d %d %d %d %d %d %d %d)\n",
+                     own_taken, regrouped_taken, regrouped_bound, mkfc_taken, mkfc_other_system, mkfc_other_group,
+                     gmk_not_mkfc, mkfc_not_gmk);
+        ++failures;
+      }
+    }
     if (!std::filesystem::is_empty(directory)) {
       std::fprintf(stderr, "FAILED: TS 33.180 5.11.1: key material was written to a file\n");
       ++failures;

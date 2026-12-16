@@ -257,11 +257,12 @@ object Mikey {
     // Key properties in a Protected Payload (TS 33.180 E.6.11, 8.5.4).
 
     private fun encodeProperties(p: KeyProperties, profile: WireProfile): ByteArray {
-        check((p.type == 0 || p.type == 2) && (p.type == 0 || p.groups.isEmpty()), "unsupported key properties")
+        // GMK (0), CSK (2) and MKFC (4, annex H; written by the tests only: no MC system distributes it, annex H.1).
+        check((p.type == 0 || p.type == 2 || p.type == 4) && (p.type != 2 || p.groups.isEmpty()), "unsupported key properties")
         val content = ByteArrayOutputStream()
         content.write(p.type); content.int(p.status, 4); content.int(p.activation, 5); content.int(p.expiry, 5)
         val text = p.text.toByteArray(); content.int(text.size.toLong(), 2); content.bytes(text)
-        if (p.type == 0) {
+        if (p.type == 0 || p.type == 4) {
             val groups = ByteArrayOutputStream()
             groups.write(p.groups.size)
             for (g in p.groups) { val b = g.toByteArray(); groups.write(0x7b); groups.int(b.size.toLong(), 2); groups.bytes(b) }

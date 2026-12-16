@@ -59,6 +59,31 @@ object DocumentSubscriptions {
     private const val XCAP_DIFF_NS = "urn:ietf:params:xml:ns:xcap-diff"
 
     /**
+     * A configuration management document an xcap-diff selector names (TS 24.484 §6.3.13.2.2 with RFC 5875 §4.1), by its
+     * application usage (TS 24.484 §7): [kind] "initial" (org.3gpp.mcptt.ue-init-config), "ue-config", "user-profile" or
+     * "service-config" (org.3gpp.<[service]>.…), "location" (org.3gpp.mcs.location-user-config); [path] relative to the
+     * XCAP root, percent-decoded (RFC 3986 §2.1).
+     */
+    data class ConfigurationDocument(val kind: String, val service: String?, val path: String)
+
+    /** The document [selector] names (relative, or absolute under [xcapRoot]); null for any other. As the Linux client's. */
+    fun configurationDocument(selector: String, xcapRoot: String? = null): ConfigurationDocument? {
+        var relative = selector
+        if (!xcapRoot.isNullOrEmpty()) relative = relative.removePrefix(xcapRoot.trimEnd('/') + "/")
+        val path = relative.trimStart('/').let { runCatching { percentDecode(it) }.getOrDefault(it) }
+        val auid = path.substringBefore('/')
+        if (auid == "org.3gpp.mcs.location-user-config") return ConfigurationDocument("location", null, path)
+        val (service, usage) = auid.removePrefix("org.3gpp.").takeIf { auid.startsWith("org.3gpp.") }
+            ?.split('.', limit = 2)?.takeIf { it.size == 2 } ?: return null
+        if (service !in setOf("mcptt", "mcvideo", "mcdata")) return null
+        return when {
+            usage == "ue-init-config" && service == "mcptt" -> ConfigurationDocument("initial", service, path)
+            usage in setOf("ue-config", "user-profile", "service-config") -> ConfigurationDocument(usage, service, path)
+            else -> null
+        }
+    }
+
+    /**
      * The group of a group document's selector (relative, or absolute under an XCAP root), percent-decoded
      * (RFC 3986 §2.1); null for any other document.
      */

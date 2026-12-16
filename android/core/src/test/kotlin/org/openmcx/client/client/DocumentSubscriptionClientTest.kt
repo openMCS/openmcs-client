@@ -24,7 +24,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  * subscription (TS 24.481 §6.3.13.2.1, step 19) of the client, against a SIP core on one flow.
  */
 class DocumentSubscriptionClientTest {
-    private fun config(onNotify: Boolean) = ClientConfig.parse("""{
+    private fun config(onNotify: Boolean, gmsHiding: Boolean = false) = ClientConfig.parse("""{
         "name": "client-a", "domain": "mcx.test", "client_id": "urn:uuid:1",
         "sip": {"public_user_id": "sip:alice@mcx.test", "private_user_id": "alice", "password": "s",
                 "proxy": "sip-core", "proxy_port": 5061, "transport": "TLS", "register_expires": 3600},
@@ -32,7 +32,8 @@ class DocumentSubscriptionClientTest {
         "cms": "https://cms", "gms": "https://gms",
         "mcptt": {"user_id": "sip:alice.mcptt@mcx.test", "psi": "sip:mcptt@mcx.test", "groups": ["sip:operations@mcx.test"],
                   "answer_mode": "automatic", "session_expires": 1800, "manual_answer_timeout": 20,
-                  "documents_on_notify": $onNotify, "gms_subscription_psi": "sip:gms-proxy@mcx.test"},
+                  "documents_on_notify": $onNotify, "gms_subscription_psi": "sip:gms-proxy@mcx.test",
+                  "gms_identity_hiding": $gmsHiding},
         "media": {"port_range": [20000, 20400], "amr_wb_mode": 2}}""")
 
     /** The HTTP requests of the client, each answered 404 (the documents' content is not under test here). */
@@ -64,9 +65,9 @@ class DocumentSubscriptionClientTest {
         """<integrity-protection>false</integrity-protection></signalling-protection></on-network></service-configuration-params>""" +
         """</service-configuration-info>"""
 
-    private fun start(onNotify: Boolean, cores: MutableList<FakeSipCore>): McxClient {
+    private fun start(onNotify: Boolean, cores: MutableList<FakeSipCore>, gmsHiding: Boolean = false): McxClient {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-        val client = McxClient(scope, config(onNotify), http, connector = { _, _ -> FakeSipCore().also { cores += it } })
+        val client = McxClient(scope, config(onNotify, gmsHiding), http, connector = { _, _ -> FakeSipCore().also { cores += it } })
         client.tokens = tokens()
         // documents_on_notify: the MCPTT service configuration comes only with the configuration NOTIFY.
         client.serviceProtection = if (onNotify) emptyMap() else mapOf("mcptt" to (false to false))
@@ -83,8 +84,8 @@ class DocumentSubscriptionClientTest {
     private fun info(request: SipRequest) =
         Multipart.parse(request.contentType, request.body).first { it.mediaType == "application/vnd.3gpp.mcptt-info+xml" }.text
 
-    private fun diff(sel: String) = """<?xml version="1.0"?><xcap-diff xmlns="urn:ietf:params:xml:ns:xcap-diff" xcap-root="https://gms/">""" +
-        """<document new-etag="e2" sel="$sel"/></xcap-diff>"""
+    private fun diff(vararg sel: String, root: String = "https://gms/") = """<?xml version="1.0"?><xcap-diff xmlns="urn:ietf:params:xml:ns:xcap-diff" xcap-root="$root">""" +
+        sel.joinToString("") { """<document new-etag="e2" sel="$it"/>""" } + "</xcap-diff>"
 
     /**
      * documents_on_notify (test 5.1): step 18 before the service authorisation, the documents after its NOTIFY, then
@@ -110,7 +111,12 @@ class DocumentSubscriptionClientTest {
         Thread.sleep(500)
         assertTrue(core.requests.none { it.method == "PUBLISH" })
         assertTrue(gets.none { it.contains("org.3gpp.mcptt.user-profile") })
-        core.notify(subscribe, "xcap-diff", "active;expires=3600", "application/xcap-diff+xml", diff("org.3gpp.mcptt.user-profile/users/sip:alice.mcptt@mcx.test/mcptt-user-profile-1.xml"))
+        // The first NOTIFY: the full state (RFC 5875 §4.7), the documents of TS 37.579-1 table 5.5.3.12-1, each read (steps
+        // 5, 7 and 9 of table 5.3.2.6.1-1).
+        core.notify(subscribe, "xcap-diff", "active;expires=3600", "application/xcap-diff+xml", diff(
+            "org.3gpp.mcptt.ue-config/users/sip:alice.mcptt@mcx.test/urn:uuid:1",
+            "org.3gpp.mcptt.user-profile/users/sip:alice.mcptt@mcx.test/mcptt-user-profile-1.xml",
+            "org.3gpp.mcptt.service-config/global/service-config.xml", root = "https://cms/"))
         assertEquals(200, core.answer().status)
         waitFor("the documents read and the service authorised") { core.requests.any { it.method == "PUBLISH" && it.headers["Event"] == "poc-settings" } }
         assertTrue(gets.any { it == "GET https://cms/org.3gpp.mcptt.ue-config/users/sip:alice.mcptt@mcx.test/urn:uuid:1" })
@@ -149,6 +155,22 @@ class DocumentSubscriptionClientTest {
         val core = cores[0]
         val firstPublish = core.requests.indexOfFirst { it.method == "PUBLISH" }
         assertTrue(firstPublish >= 0 && core.requests.indexOf(core.xcapSubscribe("sip:mcptt@mcx.test")) > firstPublish)
+        client.stop()
+    }
+
+    /**
+     * TS 24.481 §6.3.13.2.1 p2 d) with identity hiding (gms_identity_hiding) but no key management to make the CSK: the
+     * group document SUBSCRIBE is not sent (never with the access token and the group IDs in the clear); the
+     * configuration subscription, without identity hiding of its own, is.
+     */
+    @Test fun groupSubscriptionWithIdentityHidingNeedsACsk() = runBlocking {
+        assertTrue(config(false, true).mcptt!!.gmsIdentityHiding)
+        assertTrue(!config(false).mcptt!!.gmsIdentityHiding)
+        val cores = CopyOnWriteArrayList<FakeSipCore>()
+        val client = start(false, cores, gmsHiding = true)
+        waitFor("configuration SUBSCRIBE") { cores.isNotEmpty() && cores[0].xcapSubscribe("sip:mcptt@mcx.test") != null }
+        Thread.sleep(1500)
+        assertTrue(cores[0].xcapSubscribe("sip:gms-proxy@mcx.test") == null)
         client.stop()
     }
 }

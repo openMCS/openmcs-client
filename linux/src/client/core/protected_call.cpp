@@ -172,6 +172,14 @@ void Client::subscribe_keys() {
   info.request_uri = key_group;
   auto parts = info_parts(info);
   parts.push_back({"application/resource-lists+xml", keying::gktp_resource_list(key_group)});
+  // TS 24.481 clause 6.3.13.2.1 step d): with identity hiding, the CSK and the protected bodies; without the identity
+  // keys to make one, no subscription.
+  try {
+    hide_group_subscription(parts);
+  } catch (const std::exception &error) {
+    failure(std::string("group key subscription: ") + error.what());
+    return;
+  }
   const auto boundary = "mcx-" + random_id();
   // TS 24.481 clause 6.3.13.2.1 step e: the ICSI in P-Preferred-Service.
   key_subscription_ = sip_.subscribe(
@@ -180,14 +188,17 @@ void Client::subscribe_keys() {
       [this](const SipResponse &response) {
         if (response.status_code < 200) return;
         if (response.status_code >= 300) {
+          const auto refused = key_subscriptions_.find(key_subscription_);
+          const auto key_group = refused == key_subscriptions_.end() ? key_group_of(group()) : refused->second;
           key_subscriptions_.erase(key_subscription_);
           key_subscription_.clear();
-          failure("group key subscription: " + std::to_string(response.status_code));
+          group_key_unavailable(key_group, "key subscription refused " + std::to_string(response.status_code));
           return;
         }
         key_refresh_at_ = key_refresh_time(response);
       },
       "multipart/mixed; boundary=" + boundary, multipart_body(parts, boundary));
+  hold_group_subscription_csk(key_subscription_);
   key_subscriptions_[key_subscription_] = key_group;
   update_key_subscriptions();
 }
@@ -409,6 +420,15 @@ void Client::update_key_subscriptions() {
     info.request_uri = key_group;
     auto parts = info_parts(info);
     parts.push_back({"application/resource-lists+xml", keying::gktp_resource_list(key_group)});
+    try {
+      hide_group_subscription(parts); // TS 24.481 clause 6.3.13.2.1 step d), with identity hiding
+    } catch (const std::exception &error) {
+      // As a refused subscription: a waiting call on the group is refused.
+      event("group_key_subscription_refused", {{"group_id", key_group}, {"reason", error.what()}});
+      broadcast_key_groups_.erase(key_group);
+      schedule([this, key_group] { call_key_wait_done(key_group, false); });
+      continue;
+    }
     const auto boundary = "mcx-" + random_id();
     const auto dialog = sip_.subscribe(
         gms_subscription_psi(), "xcap-diff", key_subscription_expires_s(),
@@ -431,10 +451,33 @@ void Client::update_key_subscriptions() {
           extra_key_refresh_at_[found->second] = key_refresh_time(response);
         },
         "multipart/mixed; boundary=" + boundary, multipart_body(parts, boundary));
+    hold_group_subscription_csk(dialog);
     extra_key_subscriptions_[key_group] = dialog;
     key_subscriptions_[dialog] = key_group;
     event("group_key_subscription", {{"group_id", key_group}});
   }
+}
+
+//------------------------------------------------------------------------------
+// Whether a usable GMK of [key_group] is held (gmk_for).
+bool Client::holds_group_key(const std::string &key_group) const {
+  try {
+    (void)gmk_for(key_group);
+    return true;
+  } catch (const std::exception &) {
+    return false;
+  }
+}
+
+//------------------------------------------------------------------------------
+// TS 33.180 clause 5.7 with TS 24.481 clause 7.2.8: the selected group's key subscription failed before a GMK came
+// (the GMS refused the GKTP, e.g. for a group whose <protect-media> is "false", or ended the subscription). With
+// protected media the affiliation waits for the GMK (group_key_notify), so the group stays unaffiliated: the client
+// logs group_key_unavailable and shows the reason in last_error rather than waiting silently.
+void Client::group_key_unavailable(const std::string &key_group, const std::string &reason) {
+  status_["protected_ready"] = false;
+  event("group_key_unavailable", {{"group_id", key_group}, {"reason", reason}});
+  failure("group key unavailable for " + key_group + ": " + reason + "; the group is not affiliated");
 }
 
 //------------------------------------------------------------------------------
@@ -451,6 +494,75 @@ void Client::forget_group_key(const std::string &key_group) {
       [](keying::KeyMessage &key) { OPENSSL_cleanse(key.key.data(), key.key.size()); });
   if (keys_) keys_->forget_group(key_group);
   event("group_key_deleted", {{"group_id", key_group}});
+}
+
+//------------------------------------------------------------------------------
+// The GMKs received, for media and MCData payloads: with the keys of several groups held, expired keys (TS 33.180 annex
+// E.6.10) go first, so that the bound of 16 keeps the usable ones.
+void Client::hold_group_key(const keying::KeyMessage &key) {
+  group_keys_[key.csb_id] = key;
+  const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+  std::erase_if(group_keys_, [now](const auto &entry) {
+    const auto &properties = entry.second.properties;
+    return properties && properties->expiry_unix_seconds != 0 && properties->expiry_unix_seconds <= now;
+  });
+  while (group_keys_.size() > 16) group_keys_.erase(group_keys_.begin());
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clauses 7.7.2 and 7.7.8: the regrouped GMKs (TS 33.180 clause 7.3.3.2; used for a call on the temporary
+// group or on a constituent group of it, TS 24.380 clause 13.3.3 item 2. A), call_key_group_of) and the MKFCs (TS
+// 33.180 annexes H.2 and H.4) of a key group's GKTP document.
+void Client::install_document_keys(const std::string &key_group, const std::string &document) {
+  keying::GktpDocument all;
+  try {
+    all = keying::parse_gktp_document_all(document, key_group);
+  } catch (const std::exception &error) {
+    event("group_key_refused", {{"group_id", key_group}, {"reason", error.what()}});
+    return;
+  }
+  // The newest GKTP of a parent (a key change transition may list several, TS 24.481 clause 7.7.8).
+  const auto newest = [](const std::vector<keying::Gktp> &gktps) -> const keying::Gktp * {
+    const keying::Gktp *best = nullptr;
+    for (const auto &gktp : gktps)
+      if (!best || gktp.activation > best->activation) best = &gktp;
+    return best;
+  };
+  if (all.gmk)
+    for (const auto &regrouped : all.gmk->regrouped) {
+      const auto *gktp = newest(regrouped.gktps);
+      if (!gktp) continue;
+      try {
+        const auto key = keys_->open_group_message(gms_identity(), regrouped.temporary_group, gktp->mikey);
+        hold_group_key(key);
+        const auto in_use = call_key_group_of(call_group_.empty() ? group() : call_group_);
+        if (in_use == regrouped.temporary_group) protection_.set_group(key);
+        event("group_key_installed", {{"group_id", regrouped.temporary_group},
+                                      {"key_id", key.csb_id},
+                                      {"regrouped_from", key_group},
+                                      {"selected", in_use == regrouped.temporary_group}});
+      } catch (const std::exception &error) {
+        event("group_key_refused",
+              {{"group_id", regrouped.temporary_group}, {"regrouped_from", key_group}, {"reason", error.what()}});
+      }
+    }
+  if (!all.mkfc) return;
+  std::vector<std::pair<std::string, const keying::Gktp *>> mkfcs{{key_group, newest(all.mkfc->gktps)}};
+  for (const auto &regrouped : all.mkfc->regrouped)
+    mkfcs.emplace_back(regrouped.temporary_group, newest(regrouped.gktps));
+  for (const auto &[group_id, gktp] : mkfcs) {
+    if (!gktp) continue;
+    try {
+      const auto key = keys_->open_mkfc(gms_identity(), group_id, gktp->mikey);
+      auto mkfc = std::make_unique<ProtectedCall>(false);
+      mkfc->set_floor(key);
+      mkfcs_[group_id] = std::move(mkfc);
+      status_["mkfc_ids"][group_id] = key.csb_id;
+      event("mkfc_installed", {{"group_id", group_id}, {"mkfc_id", key.csb_id}, {"from", key_group}});
+    } catch (const std::exception &error) {
+      event("mkfc_refused", {{"group_id", group_id}, {"from", key_group}, {"reason", error.what()}});
+    }
+  }
 }
 
 //------------------------------------------------------------------------------

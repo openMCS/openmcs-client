@@ -61,7 +61,19 @@ object XmlGate {
         }
     }
 
+    /**
+     * TS 24.484 §6.3.13.2.2 p2 1) ("Upon receiving a SIP NOTIFY request [...] if identity hiding is required, the CMC
+     * shall perform the confidentiality protection procedures and integrity protection procedures defined in 3GPP TS
+     * 24.379") with §6.3.13.3.2.2 p3 (TS 24.481 likewise for the GMS): the xcap-diff body of the NOTIFY of a
+     * subscription with identity hiding, whose selectors (the "sel" of <document> and <element>, naming the MCPTT ID or
+     * the group ID) the server encrypts as URIs (TS 24.379 clause 6.6.2.3.4) under the CSK of the initial SUBSCRIBE, as
+     * the client encrypts the <entry> URIs of its resource list. Such a body is decrypted (clause 6.6.2.4.3) before
+     * RFC 5875 handles it, as the Linux client's xml_gate::subscription_notify_part.
+     */
+    fun subscriptionNotifyPart(type: String): Boolean = type == XCAP_DIFF
+
     const val RESOURCE_LISTS = "application/resource-lists+xml"
+    const val XCAP_DIFF = "application/xcap-diff+xml"
 }
 
 /**
@@ -474,7 +486,8 @@ class SignallingProtection(
         }
         // Content under the MCData CSK is opened below.
         out = out.map { part ->
-            if ((!mcpttXmlPart(part.mediaType) && !mcvideoXmlPart(part.mediaType)) || !XmlProtection.isProtected(part.text)) part
+            if ((!mcpttXmlPart(part.mediaType) && !mcvideoXmlPart(part.mediaType) && !XmlGate.subscriptionNotifyPart(part.mediaType)) ||
+                !XmlProtection.isProtected(part.text)) part
             else {
                 val key = keyFor(XmlProtection.keyId(part.text))
                 if (key == null) part

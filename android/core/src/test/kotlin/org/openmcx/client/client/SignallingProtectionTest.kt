@@ -20,6 +20,7 @@ import org.junit.Test
 import org.openmcx.client.body.McService
 import org.openmcx.client.body.Multipart
 import org.openmcx.client.body.Part
+import org.openmcx.client.documents.DocumentSubscriptions
 import org.openmcx.client.documents.ServiceConfig
 import org.openmcx.client.mcdata.McdataInfo
 import org.openmcx.client.mcptt.McpttInfo
@@ -180,20 +181,90 @@ class SignallingProtectionTest {
         val other = SipRequest("SUBSCRIBE", "sip:mcptt@mcx.test", Headers().add("From", "<sip:alice@mcx.test>;tag=a")
             .add("To", "<sip:mcptt@mcx.test>").add("Call-ID", "c2@x").add("CSeq", "1 SUBSCRIBE").add("Event", "xcap-diff"))
         assertEquals(listOf(mcpttInfo, list), hiding.outgoing(SipTransmission(other, null), listOf(mcpttInfo, list)))
-        // p2 1): the NOTIFY signed by the CMS under the subscription's CSK.
-        val diff = Part("application/xcap-diff+xml", "<xcap-diff xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://cms/\"/>".toByteArray(),
-            listOf("Content-ID" to "<n1@mcx>"))
+        // p2 1): the NOTIFY signed by the CMS under the subscription's CSK, its xcap-diff selector encrypted
+        // (TS 24.484 §6.3.13.3.2.2 p3, TS 24.379 clause 6.6.2.3.4): verified and decrypted.
+        val clearDiff = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://cms/\">" +
+            "<document sel=\"org.3gpp.mcptt.user-profile/users/sip:alice.mcptt@mcx.test/mcptt-user-profile-1.xml\" new-etag=\"e1\"/></xcap-diff>"
+        val hiddenDiff = XmlProtection.encrypt(clearDiff, key, XmlProtection.Profile(emptySet(), setOf("document" to "sel")))
+        assertFalse(hiddenDiff.contains("alice"))
+        val diff = Part("application/xcap-diff+xml", hiddenDiff.toByteArray(), listOf("Content-ID" to "<n1@mcx>"))
         val signedNotify = listOf(diff, Part(SignallingProtection.SIGNED, XmlProtection.sign(listOf(XmlProtection.SignedBody("n1@mcx", diff.text)), key,
             SignallingProtection.SIGNED_NAMESPACE).toByteArray()))
         val notify = request("NOTIFY", "sip:alice@mcx.test", "Event" to "xcap-diff")
-        assertEquals(listOf(diff), hiding.incoming(SipTransmission(notify, null), signedNotify))
+        val opened = hiding.incoming(SipTransmission(notify, null), signedNotify)
+        assertEquals(1, opened.size)
+        assertEquals(clearDiff.replace("\n", ""), opened[0].text.replace("\n", ""))
+        // p2 2) (RFC 5875): the decrypted selector names the document to read, the MCPTT user profile; left encrypted, it
+        // would name none of the subscription's (all of them read, McxClient.configurationNotified).
+        assertEquals(listOf(Triple("user-profile", "mcptt", "org.3gpp.mcptt.user-profile/users/sip:alice.mcptt@mcx.test/mcptt-user-profile-1.xml")),
+            DocumentSubscriptions.parse(opened[0].text).mapNotNull { DocumentSubscriptions.configurationDocument(it.selector, "https://cms/") }
+                .map { Triple(it.kind, it.service, it.path) })
+        assertTrue(DocumentSubscriptions.parse(hiddenDiff).let { d -> d.isNotEmpty() && d.none { DocumentSubscriptions.configurationDocument(it.selector) != null } })
         val tampered = listOf(diff.copy(content = (diff.text + " ").toByteArray())) + signedNotify[1]
         assertTrue(assertThrows(KeyError::class.java) { hiding.incoming(SipTransmission(notify, null), tampered) }.message!!.startsWith("139"))
         // The replaced subscription's last NOTIFY.
         replaced = subscriptionCsk
         val old = SipRequest("NOTIFY", "sip:alice@mcx.test", Headers().add("From", "<sip:mcptt@mcx.test>;tag=b")
             .add("To", "<sip:alice@mcx.test>;tag=a").add("Call-ID", "old@x").add("CSeq", "2 NOTIFY").add("Event", "xcap-diff"))
-        assertEquals(listOf(diff), hiding.incoming(SipTransmission(old, null), signedNotify))
+        assertEquals(clearDiff.replace("\n", ""), hiding.incoming(SipTransmission(old, null), signedNotify).single().text.replace("\n", ""))
+    }
+
+    /**
+     * TS 24.481 §6.3.13.2.1 with identity hiding (gms_identity_hiding): each group document and GKTP subscription under the
+     * CSK its own initial SUBSCRIBE carries, by Call-ID (as McxClient holds them): p2 d) 1) the mcptt-info (the access
+     * token) and the resource-lists (the group IDs of the <entry> URIs) encrypted and the XML bodies signed, the MIKEY
+     * body left as it is; p5 b) a re-SUBSCRIBE in a dialog under that dialog's CSK; p3 1) the GMS's NOTIFY, its xcap-diff
+     * selector encrypted (TS 24.481 §6.3.13.3.2.2 p3, TS 24.379 §6.6.2.3.4), verified and opened under it; a NOTIFY
+     * signed under the other subscription's CSK refused (139).
+     */
+    @Test fun groupSubscriptionsWithIdentityHiding() {
+        val groupCsk = csk(0x20000091)
+        val gktpCsk = csk(0x20000092)
+        val byCallId = mapOf("g1@x" to groupCsk, "k1@x" to gktpCsk)
+        val hiding = SignallingProtection(config, { documents[it] }, { csks[it] }, { it in held }, { now }, { null },
+            { callId, _ -> byCallId[callId] })
+        val subscribe = { callId: String -> SipRequest("SUBSCRIBE", "sip:gms-proxy@mcx.test", Headers().add("From", "<sip:alice@mcx.test>;tag=a")
+            .add("To", "<sip:gms-proxy@mcx.test>").add("Call-ID", callId).add("CSeq", "1 SUBSCRIBE").add("Event", "xcap-diff")
+            .add("P-Preferred-Service", Icsi.MCPTT)) }
+        val list = { entry: String -> Part("application/resource-lists+xml", ("<?xml version=\"1.0\"?><resource-lists xmlns=\"urn:ietf:params:xml:ns:resource-lists\">" +
+            "<list><entry uri=\"$entry\"/></list></resource-lists>").toByteArray()) }
+        val groupEntry = "org.openmobilealliance.groups/global/byGroupID/sip:hidden@mcx.test"
+        val gktpEntry = "org.3gpp.MCPTT-GKTP/global/byGroupID/sip:hidden@mcx.test/~~/group/list-service/mgktp:GKTPs"
+        // p2 d) 1) and 2): the initial SUBSCRIBEs, before the service configuration is read.
+        for ((callId, entry, key) in listOf(Triple("g1@x", groupEntry, groupCsk), Triple("k1@x", gktpEntry, gktpCsk))) {
+            val parts = hiding.outgoing(SipTransmission(subscribe(callId), null), listOf(mcpttInfo, list(entry), mikey))
+            assertEquals(4, parts.size)
+            assertFalse(parts[0].text.contains("SECRET-TOKEN"))
+            assertEquals(key.csbId, XmlProtection.keyId(parts[0].text))
+            assertFalse(parts[1].text.contains("hidden@mcx.test"))
+            assertEquals(key.csbId, XmlProtection.keyId(parts[1].text))
+            assertEquals("AQID", parts[2].text)
+            val xpk = XmlProtection.Key(key.key, key.csbId, "sip:alice.mcptt@mcx.test")
+            assertEquals(2, XmlProtection.verify(signatures(parts), bodies(parts), xpk).size)
+            assertEquals(list(entry).text.replace("\n", ""), XmlProtection.decrypt(parts[1].text, xpk).replace("\n", ""))
+        }
+        // p5 b): the re-SUBSCRIBE with the modified list in the group document dialog, under its CSK.
+        val again = hiding.outgoing(SipTransmission(subscribe("g1@x"), null), listOf(list(groupEntry)))
+        assertEquals(groupCsk.csbId, XmlProtection.keyId(again[0].text))
+        assertEquals(2, again.size)
+        // p3 1): the GMS's NOTIFY in the group document dialog.
+        val key = XmlProtection.Key(groupCsk.key, groupCsk.csbId, "sip:alice.mcptt@mcx.test")
+        val clearDiff = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://gms/\">" +
+            "<document sel=\"$groupEntry\" new-etag=\"e1\"/></xcap-diff>"
+        val hiddenDiff = XmlProtection.encrypt(clearDiff, key, XmlProtection.Profile(emptySet(), setOf("document" to "sel")))
+        assertFalse(hiddenDiff.contains("hidden@mcx.test"))
+        val diff = Part("application/xcap-diff+xml", hiddenDiff.toByteArray(), listOf("Content-ID" to "<g1@mcx>"))
+        val signedNotify = listOf(diff, Part(SignallingProtection.SIGNED, XmlProtection.sign(listOf(XmlProtection.SignedBody("g1@mcx", diff.text)), key,
+            SignallingProtection.SIGNED_NAMESPACE).toByteArray()))
+        val notify = { callId: String -> SipRequest("NOTIFY", "sip:alice@mcx.test", Headers().add("From", "<sip:gms-proxy@mcx.test>;tag=b")
+            .add("To", "<sip:alice@mcx.test>;tag=a").add("Call-ID", callId).add("CSeq", "2 NOTIFY").add("Event", "xcap-diff")) }
+        val opened = hiding.incoming(SipTransmission(notify("g1@x"), null), signedNotify)
+        assertEquals(clearDiff.replace("\n", ""), opened.single().text.replace("\n", ""))
+        assertEquals(listOf(groupEntry), DocumentSubscriptions.parse(opened.single().text).map { it.selector })
+        // The same NOTIFY in the GKTP dialog: under another CSK, refused.
+        assertTrue(assertThrows(KeyError::class.java) { hiding.incoming(SipTransmission(notify("k1@x"), null), signedNotify) }.message!!.startsWith("1"))
+        // No identity hiding for a dialog without a CSK: the subscription goes as before.
+        assertEquals(listOf(mcpttInfo, list(groupEntry)), hiding.outgoing(SipTransmission(subscribe("other@x"), null), listOf(mcpttInfo, list(groupEntry))))
     }
 
     @Test fun mcvideoIsProtectedUnderItsOwnCsk() {

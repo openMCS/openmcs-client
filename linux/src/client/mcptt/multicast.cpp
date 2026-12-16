@@ -206,9 +206,16 @@ void Client::mbms_floor_packet(const Datagram &datagram) {
   const auto mapping = mbms_mappings_.find(multicast_group_);
   if (mapping == mbms_mappings_.end()) return;
   // TS 24.380 clause 13.3.3: under protected floor control the messages are SRTCP under the MuSiK (its MKI purpose tag
-  // 6); a clear one is then refused, as is a protected one without the MuSiK.
-  if (protected_floor() && (!mbms_musik_ || mbms_mki_purpose(datagram.bytes) != 6)) return;
-  auto packet = decode_floor(protected_floor() ? mbms_musik_->unprotect_floor(datagram.bytes) : datagram.bytes);
+  // 6), or, from a legacy MCPTT server, under the group's MKFC received in its GKTP document (purpose tag 4, TS 33.180
+  // annex H.4); a clear one is then refused, as is a protected one without the key its MKI names.
+  ProtectedCall *kfc = nullptr;
+  if (protected_floor()) {
+    const auto purpose = mbms_mki_purpose(datagram.bytes);
+    if (purpose == 6) kfc = mbms_musik_.get();
+    if (const auto mkfc = mkfcs_.find(multicast_group_); purpose == 4 && mkfc != mkfcs_.end()) kfc = mkfc->second.get();
+    if (!kfc) return;
+  }
+  auto packet = decode_floor(kfc ? kfc->unprotect_floor(datagram.bytes) : datagram.bytes);
   if (packet.ssrc != mapping->second.ssrc || (packet.type != FloorType::Taken && packet.type != FloorType::Idle)) return;
   if (packet.type == FloorType::Taken)
     for (const auto &field : packet.fields)

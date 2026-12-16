@@ -245,18 +245,33 @@ std::vector<BodyPart> Client::protect_outgoing(const SipTransmission &transmissi
 // <entry> URIs) and every XML MIME body signed (clause 6.6.3.3.1 with 6.6.3.3.3) under that CSK, whatever the service
 // configuration document enables (the clause asks for the procedures whenever identity hiding is required, before
 // that document is read as well). Past its Expiry time (TS 33.180 annex E.6.10) a request with XML bodies is not sent.
+// TS 24.481 clause 6.3.13.2.1 p2 d) 1) and p5 b) the same for the GMC's group document and GKTP subscriptions with
+// identity hiding (gms.identity_hiding, gm_hidden_): each under the CSK its own initial SUBSCRIBE carries.
 // Nothing for any other message.
 std::optional<std::vector<BodyPart>> Client::protect_hidden_subscription(const SipTransmission &transmission,
                                                                          std::vector<BodyPart> &parts) {
-  if (!config_subscription_csk_) return std::nullopt;
-  const bool initial = !transmission.response && transmission.method == "SUBSCRIBE" &&
-                       std::any_of(parts.begin(), parts.end(), [this](const BodyPart &part) {
-                         return part.content_type == "application/mikey" && part.body == config_subscription_upload_;
-                       });
-  if (!initial && (transmission.call_id.empty() || transmission.call_id != config_subscription_)) return std::nullopt;
+  if (!config_subscription_csk_ && gm_hidden_.empty() && !gm_pending_) return std::nullopt;
+  // The initial SUBSCRIBE is told by the I_MESSAGE it carries (its dialog is not known yet), the others by their dialog.
+  const auto mikey = std::find_if(parts.begin(), parts.end(),
+                                  [](const BodyPart &part) { return part.content_type == "application/mikey"; });
+  const bool subscribe = !transmission.response && transmission.method == "SUBSCRIBE" && mikey != parts.end();
+  const auto &dialog = transmission.call_id;
+  const keying::KeyMessage *held = nullptr;
+  if (config_subscription_csk_ && ((subscribe && mikey->body == config_subscription_upload_) ||
+                                   (!dialog.empty() && dialog == config_subscription_)))
+    held = &*config_subscription_csk_;
+  else if (subscribe && gm_pending_ && mikey->body == gm_pending_->upload)
+    held = &gm_pending_->csk;
+  else
+    for (const auto &[id, hidden] : gm_hidden_)
+      if ((subscribe && mikey->body == hidden.upload) || (!dialog.empty() && dialog == id)) {
+        held = &hidden.csk;
+        break;
+      }
+  if (!held) return std::nullopt;
   if (std::none_of(parts.begin(), parts.end(), [](const BodyPart &part) { return signable_part(part.content_type); }))
     return std::move(parts);
-  const auto &csk = *config_subscription_csk_;
+  const auto &csk = *held;
   keying::require_in_use(csk, static_cast<std::uint64_t>(std::time(nullptr)));
   const xmlsec::Key key{csk.key, csk.csb_id, user()};
   for (auto &part : parts)
@@ -281,7 +296,7 @@ std::optional<std::vector<BodyPart>> Client::protect_hidden_subscription(const S
 // TS 24.484 clause 6.3.13.2.2 step d and TS 24.481 clause 6.3.13.2.1 step d (which the GKTP subscription of TS 24.481
 // clause 7.7 follows): the CMC and the GMC protect the mcptt-info and resource-lists bodies of their subscription
 // "if identity hiding is required", including the CSK in an application/mikey body. Without identity hiding (the
-// configuration subscription with it is protect_hidden_subscription's; the GMC does not apply it), the requests of
+// subscriptions with it are protect_hidden_subscription's: cms.identity_hiding, gms.identity_hiding), the requests of
 // these subscriptions are sent without XML protection, before and after the
 // service authorisation alike (the service configuration document does not decide them). A message belongs to one of
 // them by its dialog (the configuration, group document and group key subscriptions held), or, for the initial
@@ -317,6 +332,11 @@ std::vector<BodyPart> Client::protect_incoming(const SipTransmission &transmissi
         keying::require_in_use(**held, static_cast<std::uint64_t>(std::time(nullptr)));
         return xmlsec::Key{(*held)->key, (*held)->csb_id, user()};
       }
+    // TS 24.481 clause 6.3.13.2.1 p3 1): those of the group document and GKTP subscriptions with identity hiding.
+    if (const auto *hidden = id ? group_subscription_csk(*id) : nullptr) {
+      keying::require_in_use(*hidden, static_cast<std::uint64_t>(std::time(nullptr)));
+      return xmlsec::Key{hidden->key, hidden->csb_id, user()};
+    }
     if (id && mcvideo_csk_ && *id == mcvideo_csk_->csb_id) return mcvideo_xml_key();
     const auto replaced = [&id](const std::optional<keying::KeyMessage> &csk,
                                 const std::string &owner) -> std::optional<xmlsec::Key> {
@@ -335,10 +355,13 @@ std::vector<BodyPart> Client::protect_incoming(const SipTransmission &transmissi
           const auto names = [id](const std::optional<keying::KeyMessage> &csk) { return csk && csk->csb_id == id; };
           return names(csk_) || names(mcvideo_csk_) || names(mcdata_csk_) || names(csk_replaced_) ||
                  names(mcvideo_csk_replaced_) || mcdata_replaced_csk(id) || names(config_subscription_csk_) ||
-                 names(config_subscription_csk_replaced_);
+                 names(config_subscription_csk_replaced_) || group_subscription_csk(id);
         },
-        [](const std::string &type) { return mcptt_xml_part(type) || mcvideo_xml_part(type) || mcdata_xml_part(type); });
-  if (!csk_ && !mcvideo_csk_ && !mcdata_csk_ && !config_subscription_csk_ && !config_subscription_csk_replaced_)
+        [](const std::string &type) {
+          return mcptt_xml_part(type) || mcvideo_xml_part(type) || mcdata_xml_part(type);
+        });
+  if (!csk_ && !mcvideo_csk_ && !mcdata_csk_ && !config_subscription_csk_ && !config_subscription_csk_replaced_ &&
+      gm_hidden_.empty())
     return parts;
   // TS 24.282 clause 6.5.3.2: signatures of the MCData server are under the MCData CSK (also while it is uploaded:
   // the server's first request can overtake its 200 (OK) to the service authorisation).
@@ -386,7 +409,9 @@ std::vector<BodyPart> Client::protect_incoming(const SipTransmission &transmissi
   // MCData content (under the MCData CSK) is opened by the MCData service.
   const bool mcdata = mcdata_transmission(transmission);
   for (auto &part : parts) {
-    if (!mcptt_xml_part(part.content_type) && !mcvideo_xml_part(part.content_type)) continue;
+    if (!mcptt_xml_part(part.content_type) && !mcvideo_xml_part(part.content_type) &&
+        !xml_gate::subscription_notify_part(part.content_type))
+      continue;
     // TS 24.281 clause 6.6.2.4.2 step 1 (TS 24.379 likewise): an element of type "Encrypted" without its
     // <EncryptedData> cannot be decrypted: 403 with "140 unable to decrypt XML content".
     if (!mcdata && xml_gate::encrypted_without_data(part.body))

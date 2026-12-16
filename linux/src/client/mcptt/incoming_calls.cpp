@@ -523,9 +523,14 @@ SipResponse Client::incoming_clear_notify(const SipMessage &message) {
     // it is accepted by its subscription's dialog (RFC 6665 section 4.1.3) over the SA or TLS session the UE requires
     // (TS 24.229 clause 5.1.2A.2). No P-Asserted-Identity is checked: no text asks the notifier for one (TS 24.229
     // table A.63 item 17B: n/a for an AS acting as terminating UA) and nothing in the network inserts one.
-    schedule([this] { configuration_notified(); });
+    // RFC 5875 section 4.6: the application/xcap-diff+xml body names the documents to read (configuration_notified).
+    std::string diff;
+    for (const auto &part : message.parts)
+      if (part.content_type.starts_with("application/xcap-diff+xml")) diff = part.body;
+    if (message.parts.empty() && message.content_type.starts_with("application/xcap-diff+xml")) diff = message.body;
+    schedule([this, diff] { configuration_notified(diff); });
     // RFC 6665 section 4.1.3: on Subscription-State "terminated" the subscriber "MUST consider the subscription
-    // terminated"; its documents are read as any NOTIFY's.
+    // terminated"; the documents it names are read as any NOTIFY's.
     if (get_header(message.headers, "Subscription-State").starts_with("terminated"))
       configuration_subscription_ended(std::string(get_header(message.headers, "Subscription-State")));
     return response;
@@ -607,6 +612,11 @@ SipResponse Client::group_key_notify(const SipMessage &message) {
                      (extra_of_group != extra_key_subscriptions_.end() && extra_of_group->second == message.dialog_id);
     // TS 33.180 clause 5.7.3: removed from the group. A subscription that this client ended itself says nothing.
     const bool removed = own && client_rules::group_key_revoked(get_header(message.headers, "Subscription-State"));
+    // The selected group's subscription ended before its GMK came (a group of <protect-media> "false" has none, TS
+    // 24.481 clause 7.2.8): the client cannot affiliate to it (affiliation waits for the GMK), and says so.
+    if (message.dialog_id == key_subscription_ && !holds_group_key(found->second))
+      group_key_unavailable(found->second, "key subscription ended (" +
+                                               std::string(get_header(message.headers, "Subscription-State")) + ")");
     if (removed) {
       const bool in_call = !dialog_.empty() && !call_group_.empty() && call_key_group_of(call_group_) == found->second;
       if (in_call && message.dialog_id != key_subscription_) { // the selected group's call ends below
@@ -645,9 +655,10 @@ SipResponse Client::group_key_notify(const SipMessage &message) {
     return response;
   }
   keying::KeyMessage key;
+  std::string document;
   try {
-    key = keys_->open_group(gms_identity(), key_group,
-                            keying::parse_gktp_xcap_diff(message.body, key_group, xcap_root()));
+    document = keying::parse_gktp_xcap_diff(message.body, key_group, xcap_root());
+    key = keys_->open_group(gms_identity(), key_group, document);
   } catch (const std::exception &error) {
     // TS 33.180 clause 5.7.2 step 2: "Should any of these checks fail, an error shall be returned to the GMS."
     event("group_key_refused", {{"group_id", key_group}, {"reason", error.what()}});
@@ -657,15 +668,8 @@ SipResponse Client::group_key_notify(const SipMessage &message) {
   }
 
   // The GMK also protects MCData payloads for its MC group IDs (TS 33.180 clause 8.4).
-  group_keys_[key.csb_id] = key;
-  // With the keys of several groups held, expired keys (annex E.6.10) go first, so that the bound of 16 keeps the
-  // usable ones.
-  const auto now = static_cast<std::uint64_t>(std::time(nullptr));
-  std::erase_if(group_keys_, [now](const auto &entry) {
-    const auto &properties = entry.second.properties;
-    return properties && properties->expiry_unix_seconds != 0 && properties->expiry_unix_seconds <= now;
-  });
-  while (group_keys_.size() > 16) group_keys_.erase(group_keys_.begin());
+  hold_group_key(key);
+  install_document_keys(key_group, document);
   const auto in_use = call_key_group_of(call_group_.empty() ? group() : call_group_);
   if (key_group == in_use) protection_.set_group(key);
   status_["group_key_notifications"] = status_.value("group_key_notifications", 0ULL) + 1;

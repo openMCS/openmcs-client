@@ -32,8 +32,11 @@ import java.util.concurrent.ConcurrentHashMap
  *   ([readLocation]).
  */
 class ConfigurationProcedures(private val client: McxClient) {
-    /** What was read of one document: its path, the status of the GET (0: none) and whether it could be used. */
-    data class Reading(val document: String, val status: Int, val valid: Boolean)
+    /**
+     * What was read of one document: its path, the status of the GET (0: none), whether it could be used and the entity
+     * tag of the last successful GET (RFC 5874 §4: compared with a NOTIFY's "new-etag"), as the Linux client keeps it.
+     */
+    data class Reading(val document: String, val status: Int, val valid: Boolean, val etag: String? = null)
 
     /** An element or attribute fetched with [fetchNode]. */
     data class Node(val status: Int, val kind: String, val value: String)
@@ -131,15 +134,35 @@ class ConfigurationProcedures(private val client: McxClient) {
 
     /** Read the initial configuration and each UE configuration; one that cannot be read changes nothing. */
     internal suspend fun read(token: String) {
+        readInitial(token)
+        for (service in ueServices) readUe(service, token)
+    }
+
+    /**
+     * RFC 5874 §4: whether the document [path] a NOTIFY names with [newEtag] is the one held: "ue-init-config" or the UE
+     * configuration of a service ([name]), read last at that path with that entity tag.
+     */
+    fun holds(name: String, path: String, newEtag: String?): Boolean {
+        val held = readings[name] ?: return false
+        return newEtag != null && newEtag == held.etag && path == org.openmcx.client.documents.DocumentSubscriptions.configurationDocument(held.document)?.path
+    }
+
+    /** Whether this client has the MC [service], with its UE configuration document. */
+    fun servesUe(service: String?): Boolean = service in ueServices
+
+    /** TS 24.484 §7.2.1.1: the MCS UE initial configuration document; one that cannot be read changes nothing. */
+    internal suspend fun readInitial(token: String) {
         val before = otherAddresses()
         read("ue-init-config", initialPath, token) { initial = InitialConfiguration.parse(it) }
         otherAddresses().takeIf { it.isNotEmpty() && it != before }
             ?.let { client.event("UE initial configuration: other addresses, taken at the next activation: $it") }
-        for (service in ueServices) read(service, uePath(service), token) { text ->
-            if (service == "mcptt") ue = UeConfiguration.parse(text)
-            else services = services + (service to ServiceUeConfiguration.parse(text)
-                .also { require(it.service == service) { "the document of another MC service" } })
-        }
+    }
+
+    /** TS 24.484 §8.2.1A, §9.2.1A, §10.2.1A: the UE configuration document of [service]; one that cannot be read changes nothing. */
+    internal suspend fun readUe(service: String, token: String) = read(service, uePath(service), token) { text ->
+        if (service == "mcptt") ue = UeConfiguration.parse(text)
+        else services = services + (service to ServiceUeConfiguration.parse(text)
+            .also { require(it.service == service) { "the document of another MC service" } })
     }
 
     private suspend fun read(name: String, path: String, token: String, take: (String) -> Unit) {
@@ -148,7 +171,9 @@ class ConfigurationProcedures(private val client: McxClient) {
         val valid = response?.status == 200 && runCatching { take(response.text) }.onFailure { client.event("$label: ${it.message}") }.isSuccess
         if (response != null && response.status != 200) client.event("$label: HTTP ${response.status}")
         if (valid) client.event("$label read")
-        readings[name] = Reading(path, response?.status ?: 0, valid)
+        // The entity tag of a 200 (one that could not be used too: the document is the CMS's as it is); a 404 drops it.
+        val etag = if (response?.status == 200) response.header("ETag") else if (response?.status == 404) null else readings[name]?.etag
+        readings[name] = Reading(path, response?.status ?: 0, valid, etag)
     }
 
     /** The addresses of the initial configuration that are not those this client uses, by element name. */

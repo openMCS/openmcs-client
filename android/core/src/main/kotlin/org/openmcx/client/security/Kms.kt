@@ -6,6 +6,7 @@ package org.openmcx.client.security
 
 import org.openmcx.client.body.Xml
 import org.openmcx.client.body.child
+import org.openmcx.client.body.children
 import org.openmcx.client.body.text
 import org.openmcx.client.http.HttpClient
 import org.w3c.dom.Element
@@ -239,32 +240,86 @@ object KmsDocuments {
     fun gktpResourceList(group: String): String = Xml.DECLARATION +
         "<resource-lists xmlns=\"urn:ietf:params:xml:ns:resource-lists\"><list><entry uri=\"" + Xml.escape(gktpSelector(group)) + "\"/></list></resource-lists>"
 
-    /** The I_MESSAGE in an xcap-diff NOTIFY (RFC 5874) of [group]'s GKTPs under [xcapRoot]. */
-    fun parseGktpXcapDiff(xml: String, group: String, xcapRoot: String): ByteArray {
+    /** TS 24.481 clauses 7.7.2 and 7.7.8: one <GKTP>: its "id", the I_MESSAGE and its activation time (NTP; 0: none). */
+    class Gktp(val id: String, val mikey: ByteArray, val activation: Long)
+
+    /**
+     * TS 24.481 clause 7.7.2: a <GMK-GKTPs> or <MKFC-GKTPs>: the group's own <GKTP>s and, by temporary group
+     * ("temporary-MCPTT-group-ID"), those of each <on-network-regrouped-GKTPs> (the keys of the temporary group the
+     * group is a constituent group of).
+     */
+    class GktpSet(val gktps: List<Gktp>, val regrouped: Map<String, List<Gktp>>) {
+        /** The newest of [list] (a key change transition may list several, TS 24.481 clause 7.7.8). */
+        companion object { fun newest(list: List<Gktp>): Gktp? = list.maxByOrNull { it.activation } }
+    }
+
+    /** TS 24.481 clauses 7.7.2 and 7.7.8: the <GKTPs> of a GKTP document: zero or one <GMK-GKTPs> and <MKFC-GKTPs>. */
+    class GktpDocument(val gmk: GktpSet?, val mkfc: GktpSet?) {
+        /** The group's own GMK I_MESSAGE (the newest). */
+        fun ownGmk(): ByteArray = gmk?.let { GktpSet.newest(it.gktps) }?.mikey ?: throw KeyError("missing GKTP")
+    }
+
+    /**
+     * TS 24.481 clauses 7.7.2 and 7.7.8: a <GKTPs> element read, as the shared C++ core (parse_gktp_document_all):
+     * each <GKTP> has an "id", and "id" and activation time differ within one parent; each <on-network-regrouped-GKTPs>
+     * names its temporary group, once per parent.
+     */
+    private fun gktps(element: Element): GktpDocument {
+        fun list(parent: Element): List<Gktp> {
+            val out = parent.children("GKTP").map {
+                val id = it.getAttribute("id")
+                if (id.isEmpty()) throw KeyError("missing GKTP id")
+                val activation = it.getAttribute("activationtime")
+                Gktp(id, unhex(it.text()), if (activation.isEmpty()) 0L else time(activation))
+            }
+            if (out.map { it.id }.toSet().size != out.size || out.map { it.activation }.toSet().size != out.size)
+                throw KeyError("GKTPs of one parent with the same id or activation time")
+            return out
+        }
+        fun set(name: String): GktpSet? {
+            val found = element.children(name)
+            if (found.size > 1) throw KeyError("duplicate $name")
+            val node = found.firstOrNull() ?: return null
+            val regrouped = linkedMapOf<String, List<Gktp>>()
+            for (r in node.children("on-network-regrouped-GKTPs")) {
+                val temporary = r.getAttribute("temporary-MCPTT-group-ID")
+                if (temporary.isEmpty()) throw KeyError("missing temporary-MCPTT-group-ID")
+                if (regrouped.put(temporary, list(r)) != null) throw KeyError("two on-network-regrouped-GKTPs for one temporary group")
+            }
+            return GktpSet(list(node), regrouped)
+        }
+        return GktpDocument(set("GMK-GKTPs"), set("MKFC-GKTPs"))
+    }
+
+    /** The <GKTPs> of an xcap-diff NOTIFY (RFC 5874) of [group]'s GKTPs under [xcapRoot]. */
+    fun parseGktpXcapDiffAll(xml: String, group: String, xcapRoot: String): GktpDocument {
         if (xml.contains("<!DOCTYPE")) throw KeyError("forbidden DTD")
         val root = Xml.parse(xml)
         if (root.localName != "xcap-diff" || root.getAttribute("xcap-root") != xcapRoot) throw KeyError("XCAP diff root binding mismatch")
         val element = root.child("element") ?: throw KeyError("no GKTP element")
         val exists = element.getAttribute("exists")
         if (element.getAttribute("sel") != gktpSelector(group) || (exists.isNotEmpty() && exists != "true" && exists != "1")) throw KeyError("XCAP diff selector mismatch")
-        val gktp = element.child("GKTPs")?.child("GMK-GKTPs")?.child("GKTP") ?: throw KeyError("missing GKTP")
-        if (gktp.getAttribute("id").isEmpty()) throw KeyError("missing GKTP id")
-        return unhex(gktp.text())
+        return gktps(element.child("GKTPs") ?: throw KeyError("missing GKTPs"))
     }
 
-    /**
-     * The GKTP document's I_MESSAGE for [group] (TS 33.180 5.7). A GKTP whose activation time is still to come is
-     * kept too (TS 24.481 7.7.8: the GMS may send the next key ahead of a key change): its GMK's own Activation Time
-     * (TS 33.180 E.6.4) says from when it is used.
-     */
-    fun parseGktp(xml: String, group: String): ByteArray {
+    /** The group's own GMK I_MESSAGE in an xcap-diff NOTIFY (RFC 5874) of [group]'s GKTPs under [xcapRoot]. */
+    fun parseGktpXcapDiff(xml: String, group: String, xcapRoot: String): ByteArray =
+        parseGktpXcapDiffAll(xml, group, xcapRoot).ownGmk()
+
+    /** The <GKTPs> of the GKTP document of [group]. */
+    fun parseGktpAll(xml: String, group: String): GktpDocument {
         val root = Xml.parse(xml)
         val list = root.child("list-service") ?: throw KeyError("invalid GKTP document")
         if (root.localName != "group" || list.getAttribute("uri") != group) throw KeyError("GKTP group mismatch")
-        val gktp = list.child("GKTPs")?.child("GMK-GKTPs")?.child("GKTP") ?: throw KeyError("missing GKTP")
-        if (gktp.getAttribute("id").isEmpty()) throw KeyError("missing GKTP id")
-        return unhex(gktp.text())
+        return gktps(list.child("GKTPs") ?: throw KeyError("missing GKTPs"))
     }
+
+    /**
+     * The GKTP document's I_MESSAGE for [group] (TS 33.180 5.7): the group's own GMK, the newest of several. A GKTP whose
+     * activation time is still to come is kept too (TS 24.481 7.7.8: the GMS may send the next key ahead of a key
+     * change): its GMK's own Activation Time (TS 33.180 E.6.4) says from when it is used.
+     */
+    fun parseGktp(xml: String, group: String): ByteArray = parseGktpAll(xml, group).ownGmk()
 }
 
 /**
@@ -495,6 +550,20 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
         return KeyMessage(key.key, key.random, SrtpKeys.gukId(key.key, key.csbId, identity), key.ntpSeconds, p)
     }
 
+    /**
+     * TS 33.180 annex H.2 (TS 24.481 clause 7.7.8, <MKFC-GKTPs>): an MKFC of [group] from the GMS [gms] of this MC system
+     * (annex H.1: "reject MKFCs received from other MC systems (based upon the GMS identity)"), distributed as a GMK with
+     * the MKFC-ID (purpose tag 4) and a zero user salt; Key Type 4, not revoked, not expired, for the group when it
+     * names MC Group IDs. As the shared C++ core (KeyClient::open_mkfc).
+     */
+    suspend fun openMkfc(gms: String, group: String, message: ByteArray): KeyMessage {
+        val (k, id) = current()
+        val now = Mikey.nowNtp()
+        val key = Mikey.open(k, id, gms, message, now, profile, skew, warn = warn)
+        KeyUse.requireMkfc(key, group, now - Mikey.NTP_EPOCH)
+        return key
+    }
+
     companion object {
         /** Percent-encoding of all but the RFC 3986 unreserved characters, as the KMS expects. */
         fun urlEncode(text: String): String = buildString {
@@ -591,6 +660,17 @@ object KeyUse {
         val ntp = outliveUnix + Mikey.NTP_EPOCH
         if (outliveUnix == 0L || ntp < offsetNtp || periodS <= 0) return identityEndUnix
         return maxOf(identityEndUnix, ((ntp - offsetNtp) / periodS + 1) * periodS + offsetNtp - Mikey.NTP_EPOCH)
+    }
+
+    /**
+     * TS 33.180 annex H.2 (table E.6.11-1, annex G): an MKFC: the purpose tag 4 in its MKFC-ID and Key Type 4, not
+     * revoked, not expired (annexes E.6.9, E.6.10), for [group] when it names MC Group IDs (annex E.6.3). Throws otherwise.
+     */
+    fun requireMkfc(key: KeyMessage, group: String, nowUnix: Long) {
+        val p = key.properties ?: throw KeyError("missing key properties")
+        if (key.purpose != 4 || p.type != 4) throw KeyError("received key is not an MKFC")
+        requireInUse(key, nowUnix)
+        if (p.groups.isNotEmpty() && group !in p.groups) throw KeyError("key not authorised for the group")
     }
 
     /**

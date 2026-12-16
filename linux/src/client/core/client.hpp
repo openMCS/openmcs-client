@@ -151,6 +151,8 @@ inline SipConfig client_sip_config(const Json &cfg, bool disable_tls) {
 //------------------------------------------------------------------------------
 // Lab use only: append a PCK to the file MCX_PCK_KEYLOGFILE names (core/client.cpp).
 void keylog_pck(const keying::KeyMessage &key, const std::string &user);
+// Lab use only: append a CSK to the file MCX_CSK_KEYLOGFILE names, once (core/client.cpp).
+void keylog_csk(const std::optional<keying::KeyMessage> &csk, const std::string &user);
 
 // The MC client: one MCPTT client with, as configured, its MCData and MCVideo clients (see the file header).
 class Client {
@@ -415,6 +417,15 @@ class Client {
   void update_key_subscriptions();
   // TS 33.180 clause 5.7.3: deletes the MCPTT and MCData GMK of a group the user was removed from.
   void forget_group_key(const std::string &key_group);
+  bool holds_group_key(const std::string &key_group) const;
+  void group_key_unavailable(const std::string &key_group, const std::string &reason);
+  // TS 24.481 clauses 7.7.2 and 7.7.8: the keys of a GKTP document of key_group besides the group's own GMK: the GMK of
+  // each temporary group it is a constituent group of (<on-network-regrouped-GKTPs> of <GMK-GKTPs>, TS 33.180 clause
+  // 7.3.3.2), held as the GMKs of the key subscriptions are; and the MKFCs of <MKFC-GKTPs> (TS 33.180 annex H.2) of
+  // the group and of those temporary groups (mkfcs_). A key refused is reported and skipped.
+  void install_document_keys(const std::string &key_group, const std::string &document);
+  // The GMKs received, the bound of 16 kept: expired ones go first (annex E.6.10).
+  void hold_group_key(const keying::KeyMessage &key);
   // The same for a group whose document the GMS no longer gives, when no key subscription to the group says it.
   void group_access_lost(const std::string &group);
   // A changed group document that the GMS gives this user: the key subscriptions that ended when the user was removed
@@ -825,6 +836,10 @@ class Client {
   // <signalling-protection> of each service configuration document read (an absent element is enabled); a service
   // without an entry has not been read, so whether its protection applies is not known.
   std::map<std::string, ServiceProtection> service_protection_;
+  // RFC 5874 section 4: the entity tag of each service configuration document as last read (a 200), by service; a 404
+  // drops it. A configuration NOTIFY naming the document with that entity tag has it not read again.
+  std::map<std::string, std::string> service_configuration_etags_;
+  static std::string service_configuration_path(const std::string &service);
   // TS 24.484 clause 9.4.2.1 item c: the ad hoc group call support of each service configuration read.
   std::map<std::string, ServiceAdhoc> service_adhoc_;
   // TS 24.484 clauses 8.4.2.7 and 9.4.2.7: the call values of each service configuration read (core/ue_configuration.cpp).
@@ -1369,6 +1384,26 @@ class Client {
   std::optional<std::vector<BodyPart>> protect_hidden_subscription(const SipTransmission &transmission,
                                                                    std::vector<BodyPart> &parts);
 
+  // TS 24.481 clause 6.3.13.2.1 p2 d) "if identity hiding is required": gms.identity_hiding (as cms.identity_hiding:
+  // no configuration item of TS 24.483 or TS 24.484 clause 7 says when it is required; a client setting, off by
+  // default), for the GMC's group document and GKTP subscriptions to the GMS subscription proxy PSI.
+  bool gms_identity_hiding() const { return cfg_.value("gms", Json::object()).value("identity_hiding", false); }
+
+  // p2 d) 2): the CSK of each such subscription, generated for its initial SUBSCRIBE and sent there in an
+  // application/mikey body (upload), by dialog: under it the subscription's requests are protected (p2 d) 1), and p5 b)
+  // "using the CSK included in the initial SIP SUBSCRIBE request") and its NOTIFYs opened (p3 1)). gm_pending_: the one
+  // of the initial SUBSCRIBE being sent, until its dialog is known (hold_group_subscription_csk).
+  struct HiddenSubscription {
+    keying::KeyMessage csk;
+    std::string upload;
+  };
+
+  std::map<std::string, HiddenSubscription> gm_hidden_;
+  std::optional<HiddenSubscription> gm_pending_;
+  void hide_group_subscription(std::vector<BodyPart> &parts);
+  void hold_group_subscription_csk(const std::string &dialog);
+  const keying::KeyMessage *group_subscription_csk(std::uint32_t id) const;
+
   // TS 24.484 clause 8.3.1A: the user's MCPTT user profile document, mcptt-user-profile-<index>.xml.
   std::string profile_document_path() const {
     return "org.3gpp.mcptt.user-profile/users/" + xcap_segment(user()) + "/mcptt-user-profile-" +
@@ -1407,7 +1442,11 @@ class Client {
   void resubscribe_configuration();
   void replace_configuration_subscription();
 
-  void configuration_notified();
+  // TS 24.484 clause 6.3.13.2.2 p2 2) (RFC 5875): the NOTIFY of the configuration subscription, its xcap-diff body
+  // (empty: none); the documents it names are read again (configuration_notified), the user profile by
+  // read_notified_profile.
+  void configuration_notified(const std::string &xcap_diff);
+  void read_notified_profile();
 
   // TS 24.484 clause 8.2.1A: the MCPTT UE configuration document of this UE, and its retrieval.
   std::string ue_configuration_document_path(const std::string &service = "mcptt") const;
@@ -3524,6 +3563,11 @@ private:
   // TS 24.379 clause 14.3.4 (TS 24.281 clause 16.2.4): the MuSiK of each service's key download, whose SRTCP protects
   // the floor (transmission) control over the subchannels (TS 33.180 clause 9.2.2).
   std::unique_ptr<ProtectedCall> mbms_musik_, mcvideo_mbms_musik_;
+  // TS 33.180 annexes H.2 and H.4: the MKFCs received in the GKTP documents (<MKFC-GKTPs>, TS 24.481 clause 7.7.8),
+  // by the group they protect the multicast floor control of (a temporary group's from <on-network-regrouped-GKTPs>):
+  // SRTCP under the MKFC (purpose tag 4) from a legacy MCPTT server. Dropped when the access ends (annex H.1: "discard
+  // previously received MKFCs upon attaching to a new MC system").
+  std::map<std::string, std::unique_ptr<ProtectedCall>> mkfcs_;
   [[nodiscard]] std::vector<std::uint8_t> mbms_open_control(std::span<const std::uint8_t> bytes, const MbmsBearer &bearer);
   [[nodiscard]] static std::uint8_t mbms_mki_purpose(std::span<const std::uint8_t> bytes);
   // TS 24.379 clause 14.3.3.1: the bearers reported as about to be suspended.

@@ -53,6 +53,18 @@ class GroupKeySubscriptionsTest {
         assertTrue(!subs.revoked("c1", "terminated;reason=noresource"))
     }
 
+    @Test fun `a subscription is live until it ends or this client ends it`() {
+        val subs = GroupKeySubscriptions()
+        subs.sent("c1", "sip:g1@mcx.test")
+        assertTrue(subs.live("c1")) // before its 2xx too: the notifier may end it first
+        subs.accepted(dialog("c1"), 3600)
+        assertTrue(subs.live("c1"))
+        subs.takeDialogs()
+        assertTrue(!subs.live("c1"))
+        subs.sent("c2", "sip:g2@mcx.test"); subs.ended("c2")
+        assertTrue(!subs.live("c2") && !subs.live("unknown"))
+    }
+
     @Test fun `the groups subscribed are known, so a preconfigured group is subscribed to once`() {
         val subscriptions = GroupKeySubscriptions()
         subscriptions.sent("c1", "sip:operations@mcx.test")

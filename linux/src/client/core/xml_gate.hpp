@@ -67,6 +67,16 @@ inline bool subscription_procedure(const std::vector<BodyPart> &parts) {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 p2 1) ("Upon receiving a SIP NOTIFY request [...] if identity hiding is required, the
+// CMC shall perform the confidentiality protection procedures and integrity protection procedures defined in 3GPP TS
+// 24.379") with clause 6.3.13.3.2.2 p3 (TS 24.481 likewise for the GMS): the xcap-diff body of the NOTIFY of a
+// subscription with identity hiding, whose selectors (the "sel" of <document> and <element>, naming the MCPTT ID or
+// the group ID) the server encrypts as URIs (TS 24.379 clause 6.6.2.3.4) under the CSK of the initial SUBSCRIBE, as
+// the client encrypts the <entry> URIs of its resource list. Such a body is decrypted (clause 6.6.2.4.3) before
+// RFC 5875 handles it.
+inline bool subscription_notify_part(std::string_view type) { return type == "application/xcap-diff+xml"; }
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 6.6.1.4 (TS 24.281 clause 6.6.1.4, TS 24.282 clause 6.5.1.4): a received SIP request whose
 // signatures or encrypted XML elements name an XPK-ID (ds:KeyName) the receiver does not hold is refused. The XPK of
 // clause 6.6.3.4.2 step 4 cannot be obtained, so the signature validation of XMLDSig clause 3.2.2 fails and step 5

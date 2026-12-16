@@ -189,6 +189,8 @@ data class ClientStatus(
     /** TS 24.484 §6.3.13.2.2: the final answer to the configuration management SUBSCRIBE, and its NOTIFYs so far. */
     val configurationSubscription: Int? = null,
     val configurationNotifications: Int = 0,
+    /** The NOTIFYs that brought a changed MCPTT user profile (its entity tag), as the Linux client's "refreshes". */
+    val configurationRefreshes: Int = 0,
     /** TS 24.481 §6.3.13.2.1: the final answer to the group document SUBSCRIBE, and its NOTIFYs so far. */
     val groupDocumentSubscription: Int? = null,
     val groupDocumentNotifications: Int = 0,
@@ -326,7 +328,7 @@ class McxClient(
         // A renewal's upload (a replaced CSK) does not stop XML protection: the new CSK protects what is sent from now on.
         { csks[it] != null && (cskUploads[it] == null || cskReplaced[it] != null) }, clock, { replacedCskOf(it) },
         { callId, receiving -> configCsk?.takeIf { it.first == callId }?.second
-            ?: configCskReplaced?.takeIf { receiving && it.first == callId }?.second })
+            ?: configCskReplaced?.takeIf { receiving && it.first == callId }?.second ?: groupSubscriptionCsks[callId] })
 
     /** The GMKs of the MCPTT groups (the MCPTT service's, TS 33.180 clause 5.7), which also protect MCData payloads. */
     @Volatile var mcpttGroupKeys: org.openmcx.client.security.GroupKeys? = null
@@ -576,6 +578,13 @@ class McxClient(
     @Volatile private var configCsk: Pair<String, KeyMessage>? = null
     @Volatile private var configCskReplaced: Pair<String, KeyMessage>? = null
     private val groupDocSubscriptions = ConcurrentHashMap<String, DocumentSubscription>()
+    /**
+     * TS 24.481 §6.3.13.2.1 p2 d) (identity hiding, [ClientConfig.Mcptt.gmsIdentityHiding]): the CSK of each group
+     * document and GKTP subscription by the Call-ID of its dialog, the one its initial SUBSCRIBE carries in an
+     * application/mikey body, under which its requests are protected (d) 1), p5 b)) and its NOTIFYs opened (p3 1))
+     * ([SignallingProtection]). As the Linux client's gm_hidden_.
+     */
+    private val groupSubscriptionCsks = ConcurrentHashMap<String, KeyMessage>()
     /** With `documents_on_notify`: completed once the documents of the first configuration NOTIFY have been read. */
     @Volatile private var configurationRead: CompletableDeferred<Unit>? = null
     private val subscriptions = ConcurrentHashMap<McService, Subscription>()
@@ -617,6 +626,12 @@ class McxClient(
     }
 
     fun event(text: String) = log.add(text)
+
+    /** An error the user is to see: logged, and the status's last error. */
+    fun reportError(message: String) {
+        event(message)
+        _status.update { it.copy(lastError = message) }
+    }
 
     private fun setPhase(phase: String) { _status.update { it.copy(phase = phase) }; event("phase $phase") }
 
@@ -1923,18 +1938,53 @@ class McxClient(
         return accepted
     }
 
-    /** TS 24.481 §6.3.13.2.1: one SUBSCRIBE for the group documents of the MCPTT groups, to the GMS-URI (b)). */
+    /**
+     * TS 24.481 §6.3.13.2.1: one SUBSCRIBE for the group documents of the MCPTT groups, to the GMS-URI (b)); with
+     * identity hiding (d)) a CSK of its own ([groupSubscriptionCsk]), or none sent.
+     */
     private suspend fun subscribeGroupDocuments(token: String) {
         val mcptt = config.mcptt ?: return
         val uri = mcptt.gmsSubscriptionPsi ?: run { event("group document subscription: no GMS-URI configured"); return }
         val groups = mcptt.groups.ifEmpty { profile?.groups ?: emptyList() }.distinct()
         if (groups.isEmpty()) return
-        val subscription = documentSubscription(uri, DocumentSubscriptions.groupEntries(groups), token)
+        val hiding = runCatching { groupSubscriptionCsk(token) }.getOrElse {
+            event("group document subscription with identity hiding: ${it.message}"); return
+        }
+        val subscription = documentSubscription(uri, DocumentSubscriptions.groupEntries(groups), token, hiding?.second)
+        hiding?.let { holdGroupSubscriptionCsk(subscription.request.callId, it.first) }
         groupDocSubscriptions[subscription.request.callId] = subscription
         val status = send(subscription, "group document subscription for $groups")
         _status.update { it.copy(groupDocumentSubscription = status) }
-        if (status !in 200..299) groupDocSubscriptions.remove(subscription.request.callId)
+        if (status !in 200..299) {
+            groupDocSubscriptions.remove(subscription.request.callId)
+            groupSubscriptionCsks.remove(subscription.request.callId)
+        }
     }
+
+    /**
+     * TS 24.481 §6.3.13.2.1 p2 d) "if identity hiding is required" ([ClientConfig.Mcptt.gmsIdentityHiding]): "2) shall
+     * include an application/mikey MIME body with the CSK as specified in 3GPP TS 24.379" (TS 24.379 §7.2.2 step 3: the
+     * MIKEY-SAKKE I_MESSAGE of TS 33.180 §5.4), a CSK for the initial SUBSCRIBE of a group document or GKTP subscription,
+     * to the MCPTT server whose identity opens it for the GMS subscription proxy function, as the configuration
+     * subscription's: the CSK and the base64 I_MESSAGE; null without identity hiding. "1)": the mcptt-info and
+     * resource-lists are protected under it as they are sent, once it is held for the Call-ID
+     * ([holdGroupSubscriptionCsk], [SignallingProtection]). Throws without the identity keys of the MCPTT ID: the
+     * SUBSCRIBE is then not sent, never with the access token and the group IDs in the clear.
+     */
+    internal suspend fun groupSubscriptionCsk(token: String): Pair<KeyMessage, String>? {
+        val mcptt = config.mcptt ?: return null
+        if (!mcptt.gmsIdentityHiding) return null
+        return identityKeys(McService.MCPTT, token)?.makeCsk(mcptt.psi) ?: throw KeyError("no key management configured")
+    }
+
+    /** The CSK of a group document or GKTP subscription with identity hiding, held for its dialog's Call-ID. */
+    internal fun holdGroupSubscriptionCsk(callId: String, csk: KeyMessage) {
+        groupSubscriptionCsks[callId] = csk
+        event("group subscription with identity hiding: CSK %08x".format(csk.csbId))
+    }
+
+    /** A refused GKTP subscription's CSK (RFC 6665 §4.1.2.1: no subscription). */
+    internal fun dropGroupSubscriptionCsk(callId: String) { groupSubscriptionCsks.remove(callId) }
 
     /**
      * With `documents_on_notify`: the configuration subscription, then its first NOTIFY and the documents it names,
@@ -1964,22 +2014,98 @@ class McxClient(
     }
 
     /**
-     * A NOTIFY of the configuration subscription (RFC 5875: handled by re-reading the subscribed documents): the UE
-     * configuration, the user profile and the MCPTT service configuration, through the home HTTP proxy when one is
-     * configured.
+     * TS 24.484 §6.3.13.2.2 p2 2): the CMC "shall handle the SIP NOTIFY request according to IETF RFC 5875": the xcap-diff
+     * body (RFC 5875 §4.6, RFC 5874 §4) names the documents of the subscription that changed (the first NOTIFY of a
+     * subscription, and the one after a re-SUBSCRIBE, all of them: RFC 5875 §4.7, the full state), and the subscriber
+     * retrieves those (TS 24.484 §6.3.3.2.2; test view TS 37.579-1 table 5.3.2.6.1-1 steps 5, 7 and 9 after step 3), not
+     * the others, through the home HTTP proxy when one is configured. As the Linux client's configuration_notified:
+     * - org.3gpp.mcptt.ue-init-config: the MCS UE initial configuration; org.3gpp.<service>.ue-config: that service's UE
+     *   configuration ([ConfigurationProcedures]);
+     * - org.3gpp.mcptt.user-profile: the MCPTT user profile in use (the one the user selected, gone: the activation's),
+     *   org.3gpp.mcvideo.user-profile and org.3gpp.mcdata.user-profile the MCVideo and MCData ones;
+     * - org.3gpp.<service>.service-config: that service's service configuration;
+     * - org.3gpp.mcs.location-user-config: the location user configuration data document, also read when a profile read
+     *   now refers to another one.
+     * RFC 5874 §4: a document whose "new-etag" is the entity tag of the one held at that path has not changed and is not
+     * read again (the initial configuration, the UE configurations, the MCPTT user profile, the service configurations
+     * and the location document, as the Linux client); a changed MCPTT user profile counts as a refresh ([ClientStatus.configurationRefreshes]).
+     * A document without "new-etag" was removed: read, and its 404 handled as each reader does. A NOTIFY without an
+     * xcap-diff body, one that is not an xcap-diff document, or one that names no document of this subscription, has
+     * them all read. With identity hiding the selectors arrive decrypted (§6.3.13.2.2 p2 1), [SignallingProtection]).
      */
-    private suspend fun configurationNotified() {
+    private suspend fun configurationNotified(request: SipRequest) {
         val mcptt = config.mcptt ?: return
         val token = tokens?.accessToken ?: return
         _status.update { it.copy(configurationNotifications = it.configurationNotifications + 1) }
-        configuration.read(token)
-        val refused = readUserProfile(mcptt, token) as? DocumentError
-        if (refused?.status == 404 && dropSelectedProfile(McService.MCPTT)) {
-            // The profile the user selected was deleted: back to the one of the activation.
-            scope.launch { runCatching { selectProfile(McService.MCPTT, profileIndexOf(McService.MCPTT)) }.onFailure { event("user profile: ${it.message}") } }
+        val diff = runCatching { Multipart.parse(request.contentType, request.body) }.getOrDefault(emptyList())
+            .firstOrNull { it.mediaType.substringBefore(';').trim() == DocumentSubscriptions.ACCEPT }?.text
+        val changed = diff?.let { runCatching { DocumentSubscriptions.parse(it) }.getOrNull() }
+        val named = changed.orEmpty().mapNotNull { document ->
+            DocumentSubscriptions.configurationDocument(document.selector, config.cms)?.let { it to document.newEtag } }
+        val profilePath = { DocumentClient.profilePath("mcptt", mcptt.userId, profileIndexOf(McService.MCPTT)) }
+        suspend fun readProfile() {
+            // The entity tag held before: a changed one is a refresh of the profile (the Linux client's configuration_refreshed).
+            val before = documents.etag(profilePath())
+            val refused = readUserProfile(mcptt, token) as? DocumentError
+            val after = documents.etag(profilePath())
+            if (refused == null && before != null && after != before) {
+                _status.update { it.copy(configurationRefreshes = it.configurationRefreshes + 1) }
+                event("user profile refreshed: $after")
+            }
+            if (refused?.status == 404 && dropSelectedProfile(McService.MCPTT)) {
+                // The profile the user selected was deleted: back to the one of the activation.
+                scope.launch { runCatching { selectProfile(McService.MCPTT, profileIndexOf(McService.MCPTT)) }.onFailure { event("user profile: ${it.message}") } }
+            }
         }
-        readServiceConfiguration("mcptt", token)
-        configuration.readLocation(token)
+        if (named.isEmpty()) {
+            event("configuration NOTIFY: all documents read (" + when {
+                diff == null -> "no xcap-diff body"; changed == null -> "not an xcap-diff document"; else -> "no document of the subscription named" } + ")")
+            configuration.read(token)
+            readProfile()
+            readServiceConfiguration("mcptt", token)
+            configuration.readLocation(token)
+        } else {
+            val read = mutableListOf<String>()
+            var location = false
+            for ((document, newEtag) in named) {
+                val service = document.service
+                // RFC 5874 §4: a document named with the entity tag of the one held has not changed: not read again.
+                val held = when {
+                    document.kind == "initial" -> configuration.holds("ue-init-config", document.path, newEtag)
+                    document.kind == "ue-config" && configuration.servesUe(service) -> configuration.holds(service!!, document.path, newEtag)
+                    document.kind == "user-profile" && service == "mcptt" -> newEtag != null && newEtag == documents.etag(profilePath()) &&
+                        document.path == DocumentSubscriptions.configurationDocument(profilePath())?.path
+                    document.kind == "service-config" && configuration.servesUe(service) ->
+                        DocumentClient.serviceConfigurationPath(service!!).let { path ->
+                            newEtag != null && newEtag == documents.etag(path) && document.path == DocumentSubscriptions.configurationDocument(path)?.path }
+                    else -> false
+                }
+                if (held) { event("configuration NOTIFY: ${document.path} unchanged"); continue }
+                when {
+                    document.kind == "initial" -> configuration.readInitial(token)
+                    document.kind == "ue-config" && configuration.servesUe(service) -> configuration.readUe(service!!, token)
+                    document.kind == "user-profile" && service == "mcptt" -> readProfile()
+                    document.kind == "user-profile" && service == "mcvideo" ->
+                        handlers.filterIsInstance<org.openmcx.client.mcvideo.McvideoService>().firstOrNull()?.readProfile() ?: continue
+                    document.kind == "user-profile" && service == "mcdata" -> readMcdataProfile(config.mcdata?.userId ?: continue, token)
+                    document.kind == "service-config" && configuration.servesUe(service) -> readServiceConfiguration(service!!, token)
+                    document.kind == "location" -> {
+                        val held = configuration.locationReading?.document
+                        location = location || newEtag == null || newEtag != configuration.locationEtag || document.path != held ||
+                            held != configuration.locationPath()
+                        if (!location) { event("configuration NOTIFY: ${document.path} unchanged"); continue }
+                    }
+                    else -> continue
+                }
+                if (document.kind != "location") read += document.path
+            }
+            // TS 24.484 §7.4.1.1: a profile read now may refer to another location user configuration data document.
+            if (location || configuration.locationPath() != configuration.locationReading?.document) {
+                configuration.readLocation(token)
+                configuration.locationReading?.let { read += it.document }
+            }
+            event("configuration NOTIFY: read $read")
+        }
         configurationRead?.complete(Unit)
         // A profile read now refers to a location user configuration data document the subscription does not name (the
         // first profile read on this NOTIFY, or one changed to another document): a subscription naming it follows, once
@@ -2614,7 +2740,7 @@ class McxClient(
                 val terminated = (request.headers["Subscription-State"] ?: "").trim().startsWith("terminated")
                 if (configuration != null) {
                     if (terminated && configSubscription === configuration) { configSubscription = null; event("configuration subscription terminated") }
-                    scope.launch { runCatching { configurationNotified() }.onFailure { event("configuration NOTIFY: ${it.message}") } }
+                    scope.launch { runCatching { configurationNotified(request) }.onFailure { event("configuration NOTIFY: ${it.message}") } }
                 } else {
                     if (terminated) { groupDocSubscriptions.remove(request.callId); event("group document subscription terminated") }
                     scope.launch { runCatching { groupDocumentsNotified(request) }.onFailure { event("group document NOTIFY: ${it.message}") } }

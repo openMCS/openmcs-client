@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.openmcx.client.mcvideo.CallProtection
 import org.openmcx.client.mcvideo.GroupKeySubscriptions
+import org.openmcx.client.security.KeyClient
 import org.openmcx.client.security.GroupKeys
 import org.openmcx.client.security.KeyMessage
 import org.openmcx.client.security.KmsDocuments
@@ -42,6 +43,7 @@ import org.openmcx.client.sip.ServerTransaction
 import org.openmcx.client.sip.SipRequest
 import org.openmcx.client.sip.SipResponse
 import java.net.InetAddress
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -365,6 +367,9 @@ class McpttService(
     }
     private val keySubscriptions = GroupKeySubscriptions()
 
+    /** The reason the key subscription of each group failed before its GMK came; dropped when the GMK comes. */
+    private val keyFailures = ConcurrentHashMap<String, String>()
+
     /** The group whose GMK keys a call on [group] (TS 24.380 §13.3.3, TS 33.180 §7.3.11, §7.3.12). */
     internal fun callKeyGroupOf(group: String): String = regroups.callKeyGroupOf(group) { groupKeys.active(it) != null }
 
@@ -381,6 +386,15 @@ class McpttService(
         }
     }
     private var keyRefresh: Job? = null
+
+    // A group selected without its GMK: as the Linux client, which subscribes to the selected group's GMK on selection.
+    init {
+        scope.launch {
+            services.state.map { it.selectedGroup }.distinctUntilChanged().collect { selected ->
+                if (selected != null) selectionKeyCheck(selected)
+            }
+        }
+    }
 
     /**
      * §17.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one.
@@ -436,23 +450,35 @@ class McpttService(
     /**
      * TS 24.481 §6.3.13.2.1: the initial SIP SUBSCRIBE for [group]'s <GKTPs>: b) the Request-URI the GMS-URI, the
      * MCPTT ICSI in P-Preferred-Service (c)) and in the Contact (f)), an mcptt-info body with the access token, and the
-     * resource list; Event xcap-diff (RFC 5875), as the Linux client.
+     * resource list; Event xcap-diff (RFC 5875), as the Linux client. With identity hiding (d)) a CSK of its own in an
+     * application/mikey body, under which the bodies are protected ([McxClient.groupSubscriptionCsk]); without the
+     * identity keys to make one, no subscription.
      */
     private suspend fun subscribeGroupKey(gms: String, group: String, token: String) {
+        val hiding = runCatching { client.groupSubscriptionCsk(token) }.getOrElse {
+            event("group key subscription for $group with identity hiding: ${it.message}"); return
+        }
         val request = ua.newRequest("SUBSCRIBE", gms, NameAddr(gms))
         request.headers.add("Contact", client.contactFor(McService.MCPTT)).add("P-Preferred-Service", Icsi.MCPTT)
             .add("Event", GroupKeySubscriptions.EVENT).add("Accept", GroupKeySubscriptions.ACCEPT)
             .add("Expires", GroupKeySubscriptions.EXPIRES_SECONDS.toString())
-        val (contentType, body) = Multipart.encode(listOf(
+        val (contentType, body) = Multipart.encode(listOfNotNull(
             Part(McpttInfo.CONTENT_TYPE, McpttInfo(accessToken = token, requestUri = group, clientId = client.config.clientId).encode().toByteArray()),
-            Part(ResourceLists.CONTENT_TYPE, KmsDocuments.gktpResourceList(group).toByteArray())))
+            Part(ResourceLists.CONTENT_TYPE, KmsDocuments.gktpResourceList(group).toByteArray()),
+            hiding?.let { Part("application/mikey", it.second.toByteArray()) }))
         request.headers.add("Content-Type", contentType)
         val subscribe = SipRequest(request.method, request.uri, request.headers, body)
+        hiding?.let { client.holdGroupSubscriptionCsk(subscribe.callId, it.first) }
         keySubscriptions.sent(subscribe.callId, group)
         val response = runCatching { ua.send(subscribe) }.getOrNull()
         val expires = response?.headers?.get("Expires")?.let { ", $it s" } ?: ""
         event("group key subscription for $group: ${response?.status}$expires")
-        if (response == null || !response.isSuccess) { keySubscriptions.ended(subscribe.callId); return }
+        if (response == null || !response.isSuccess) {
+            keySubscriptions.ended(subscribe.callId)
+            client.dropGroupSubscriptionCsk(subscribe.callId)
+            groupKeyUnavailable(group, "key subscription refused ${response?.status ?: "without answer"}")
+            return
+        }
         runCatching { Dialog.fromResponse(ua.lastSent[subscribe.callId] ?: subscribe, response) }.getOrNull()
             ?.let { keySubscriptions.accepted(it, GroupKeySubscriptions.granted(response)) }
     }
@@ -507,6 +533,9 @@ class McpttService(
         if (request.headers["Subscription-State"]?.startsWith("terminated") == true) {
             tx.respond(200)
             val removed = keySubscriptions.revoked(request.callId, request.headers["Subscription-State"])
+            // Ended by the notifier before the GMK came (not by this client): no key for the group.
+            if (keySubscriptions.live(request.callId))
+                groupKeyUnavailable(group, "key subscription ended (${request.headers["Subscription-State"]})")
             keySubscriptions.ended(request.callId)
             if (removed) removedFrom(group)
             return
@@ -515,8 +544,10 @@ class McpttService(
         val keys = client.keysOf(McService.MCPTT)
         val gms = security?.gmsUri; val root = security?.xcapRoot
         if (keys == null || gms == null || root == null || request.contentType?.startsWith(GroupKeySubscriptions.ACCEPT) != true) { tx.respond(400); return }
+        var document: KmsDocuments.GktpDocument? = null
         val key = try {
-            keys.openGroupMessage(gms, group, KmsDocuments.parseGktpXcapDiff(String(request.body), group, root))
+            document = KmsDocuments.parseGktpXcapDiffAll(String(request.body), group, root)
+            keys.openGroupMessage(gms, group, document.ownGmk())
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             // TS 33.180 clause 5.7.2 step 2: "Should any of these checks fail, an error shall be returned to the GMS."
@@ -529,10 +560,54 @@ class McpttService(
             return
         }
         groupKeys.add(group, key)
+        keyFailures.remove(group)
         tx.respond(200)
         event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
         rekeyCalls(group, key)
+        if (document != null) documentKeys(keys, gms, group, document)
     }
+
+    /**
+     * TS 24.481 clauses 7.7.2 and 7.7.8, as the Linux client's install_document_keys: the keys of [group]'s GKTP
+     * document besides its own GMK. The GMK of each temporary group it is a constituent group of
+     * (<on-network-regrouped-GKTPs> of <GMK-GKTPs>, TS 33.180 clause 7.3.3.2), held for the temporary group: a call on
+     * it, or on a constituent group of it (TS 24.380 §13.3.3 2. A), [callKeyGroupOf]), takes it. The MKFCs of
+     * <MKFC-GKTPs> (TS 33.180 annex H.2), of the group and of those temporary groups, verified and held ([mkfcs]); this
+     * client has no multicast floor control to use them in. A key refused is reported and skipped.
+     */
+    private suspend fun documentKeys(keys: KeyClient, gms: String, group: String, document: KmsDocuments.GktpDocument) {
+        for ((temporary, gktps) in document.gmk?.regrouped.orEmpty()) {
+            val gktp = KmsDocuments.GktpSet.newest(gktps) ?: continue
+            try {
+                val key = keys.openGroupMessage(gms, temporary, gktp.mikey)
+                groupKeys.add(temporary, key)
+                event("group key for $temporary (regrouped, from $group): GMK %08x".format(key.csbId))
+                rekeyCalls(temporary, key)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                event("group key for $temporary (regrouped, from $group) refused: ${e.message}")
+            }
+        }
+        val mkfc = document.mkfc ?: return
+        val wanted = listOf(group to KmsDocuments.GktpSet.newest(mkfc.gktps)) + mkfc.regrouped.map { (t, l) -> t to KmsDocuments.GktpSet.newest(l) }
+        for ((target, gktp) in wanted) {
+            if (gktp == null) continue
+            try {
+                val key = keys.openMkfc(gms, target, gktp.mikey)
+                mkfcs[target] = key
+                event("MKFC for $target (from $group): %08x".format(key.csbId))
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                event("MKFC for $target (from $group) refused: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * TS 33.180 annexes H.1 and H.2: the MKFCs received in the GKTP documents, by the group they are for; dropped when
+     * the access ends ("discard previously received MKFCs upon attaching to a new MC system").
+     */
+    internal val mkfcs = java.util.concurrent.ConcurrentHashMap<String, KeyMessage>()
 
     /** The calls under the GMK of [group]. */
     private fun callsKeyedWith(group: String) = _calls.value.filter {
@@ -571,13 +646,53 @@ class McpttService(
         }
     }
 
+    /**
+     * TS 33.180 §5.7 with TS 24.481 §7.2.8, as the Linux client's group_key_unavailable: the key subscription of a group
+     * the user uses (a group affiliated to or selected, or the group whose GMK keys it: a regroup's preconfigured
+     * group, a temporary group) failed before its GMK came: the GMS refused its GKTP (a group whose <protect-media> is
+     * "false" has none) or ended the subscription. Its calls cannot be keyed, so the client says why: an event and
+     * the status's last error, rather than failing silently at the next call.
+     */
+    internal fun groupKeyUnavailable(group: String, reason: String) {
+        if (!protectedMedia || groupKeys.active(group) != null) return
+        // Kept for the group until its GMK comes: a group not used yet (a temporary group subscribed to on its notice)
+        // is reported when it is selected or called on (selectionKeyCheck, awaitGroupKey).
+        keyFailures[group] = reason
+        val used = (client.wantedGroups(McService.MCPTT) + listOfNotNull(services.state.value.selectedGroup))
+            .flatMap { listOf(it, regroups.keyGroupOf(it)) }
+        if (group !in used) return
+        reportKeyUnavailable(group, reason)
+    }
+
+    private fun reportKeyUnavailable(group: String, reason: String) =
+        client.reportError("mcptt: group key unavailable for $group: $reason; the group cannot be used")
+
+    /**
+     * A group selected whose GMK (or that of the group keying it) is not held, as the Linux client's select_group,
+     * which subscribes to it then: a failure already known is reported at once, and the GMK is subscribed to again
+     * (TS 24.481 §6.3.13.2.1); a new failure is reported by [groupKeyUnavailable], the group being used now.
+     */
+    internal fun selectionKeyCheck(selected: String) {
+        if (!protectedMedia) return
+        val keyGroup = regroups.keyGroupOf(selected)
+        if (groupKeys.active(keyGroup) != null) return
+        keyFailures[keyGroup]?.let { reportKeyUnavailable(keyGroup, it) }
+        if (client.status.value.mcptt.authorised) scope.launch { withContext(NonCancellable) { obtainGroupKey(keyGroup) } }
+    }
+
     /** The group's active GMK, waiting a little for it (sent by the GMS after start-up, TS 33.180 5.7). */
-    private suspend fun awaitGroupKey(group: String): KeyMessage =
-        groupKeys.active(group) ?: withTimeoutOrNull(GROUP_KEY_WAIT_MS) {
+    private suspend fun awaitGroupKey(group: String): KeyMessage {
+        // Failed, and not subscribed to again since: no GMK is coming.
+        keyFailures[group]?.takeIf { groupKeys.active(group) == null && group !in keySubscriptions.groupsSubscribed() }?.let { reason ->
+            reportKeyUnavailable(group, reason)
+            throw CallError("no group key for $group: $reason")
+        }
+        return groupKeys.active(group) ?: withTimeoutOrNull(GROUP_KEY_WAIT_MS) {
             event("waiting for the group key for $group")
             while (groupKeys.active(group) == null) delay(100)
             groupKeys.active(group)
         } ?: throw CallError("no group key for $group yet")
+    }
 
     internal fun event(text: String) = client.event("mcptt: $text")
     internal fun changed(call: Call) { _calls.value = _calls.value.toList(); listener?.changed(call); limitDuration(call) }
@@ -2276,8 +2391,12 @@ class McpttService(
         _calls.value.forEach { release(it, "connection lost") }
     }
 
-    /** TS 33.180 clause 5.11.2: the GMKs go; the subscriptions that bring them went with the flow. */
-    override fun accessEnded() = groupKeys.removeAll()
+    /** TS 33.180 clause 5.11.2: the GMKs and MKFCs go; the subscriptions that bring them went with the flow. */
+    override fun accessEnded() {
+        groupKeys.removeAll()
+        mkfcs.values.forEach { it.key.fill(0) }
+        mkfcs.clear()
+    }
 
     /** The user logs off: every call is left (BYE, or CANCEL while calling), as by hang-up. */
     override suspend fun logOff() {

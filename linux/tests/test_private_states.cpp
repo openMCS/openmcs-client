@@ -2716,12 +2716,19 @@ void test_configuration_identity_hiding(KmsStandIn &kms, Peer &server) {
   check(relist && mcx::xmlsec::key_id(relist->body) == c->config_subscription_csk_->csb_id && find(resent, signed_mime),
         "p3 c): the re-SUBSCRIBE's resource list protected with the CSK of the initial SUBSCRIBE");
 
-  // p2 1): the CMS's NOTIFY, signed under the CSK, verified and opened; a tampered one refused.
+  // p2 1): the CMS's NOTIFY, its xcap-diff selectors encrypted (TS 24.484 6.3.13.3.2.2 p3, TS 24.379 clause 6.6.2.3.4)
+  // and signed under the CSK, verified and opened; a tampered one refused.
   const mcx::xmlsec::Key key{c->config_subscription_csk_->key, c->config_subscription_csk_->csb_id, alice};
-  const std::string diff = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff "
-                           "xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://cms/\"/>";
-  std::vector<BodyPart> notify{{"application/xcap-diff+xml", diff, "n1@mcx"}};
-  notify.push_back({signed_mime, mcx::xmlsec::sign({{"n1@mcx", diff}}, key, "urn:3gpp:ns:mcpttSignedDoc:1.0")});
+  const std::string diff =
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff "
+      "xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://cms/\"><document "
+      "sel=\"org.3gpp.mcptt.user-profile/users/sip:alice.mcptt@mcx.test/mcptt-user-profile-1.xml\" "
+      "new-etag=\"e1\"/></xcap-diff>";
+  const auto hidden = mcx::xmlsec::encrypt(diff, key, mcx::xmlsec::Profile{{}, {{"document", "sel"}}});
+  check(hidden.find("alice") == std::string::npos && mcx::xmlsec::is_protected(hidden),
+        "p2 1): the NOTIFY's selector encrypted on the wire (the CMS's side)");
+  std::vector<BodyPart> notify{{"application/xcap-diff+xml", hidden, "n1@mcx"}};
+  notify.push_back({signed_mime, mcx::xmlsec::sign({{"n1@mcx", hidden}}, key, "urn:3gpp:ns:mcpttSignedDoc:1.0")});
   mcx::SipTransmission incoming;
   incoming.method = "NOTIFY";
   incoming.call_id = c->config_subscription_;
@@ -2729,8 +2736,23 @@ void test_configuration_identity_hiding(KmsStandIn &kms, Peer &server) {
   try {
     received_notify = c->protect_incoming(incoming, notify);
   } catch (const std::exception &) {}
-  check(received_notify.size() == 1 && received_notify.front().body == diff,
-        "p2 1): the NOTIFY under the CSK verified, its signatures removed");
+  const auto flat = [](std::string text) {
+    std::erase(text, '\n');
+    return text;
+  };
+  check(received_notify.size() == 1 && flat(received_notify.front().body) == flat(diff),
+        "p2 1): the NOTIFY under the CSK verified, its signatures removed, its selector decrypted");
+  // p2 2) (RFC 5875) on the decrypted body: the document its selector names is read (the user profile, at the KMS
+  // stand-in standing for the CMS), no other; the body left encrypted would name none of the subscription's (all read).
+  c->cfg_["endpoints"] = {{"gms", "https://kms.test:8443/gms"}, {"cms", "https://kms.test:8443/cms"}};
+  const auto cms_gets = [&kms](std::string_view document) { return kms.count(alice, "/cms/" + std::string(document)); };
+  const auto before = cms_gets("");
+  c->configuration_notified(received_notify.empty() ? std::string{} : received_notify.front().body);
+  check(cms_gets("org.3gpp.mcptt.user-profile/") == 1 && cms_gets("") == before + 1,
+        "p2 2): the decrypted selector's document (the MCPTT user profile) read, no other");
+  c->configuration_notified(hidden);
+  check(cms_gets("org.3gpp.mcptt.ue-config/") == 1 && cms_gets("org.3gpp.mcptt.service-config/") == 1,
+        "p2 2): selectors left encrypted name no document of the subscription: all of them read");
   auto tampered = notify;
   tampered.front().body.insert(tampered.front().body.size() - 2, " ");
   std::string refusal;
@@ -2740,6 +2762,165 @@ void test_configuration_identity_hiding(KmsStandIn &kms, Peer &server) {
     refusal = error.what();
   }
   check(refusal.starts_with("139"), "p2 1): a NOTIFY whose signature fails is refused (139)");
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clause 6.3.13.2.1, the GMC's group document and GKTP subscriptions with identity hiding
+// (gms.identity_hiding): p2 d) 2) the initial SUBSCRIBE carries a CSK of its own in an application/mikey body (an
+// I_MESSAGE the MCPTT server opens for the GMS subscription proxy function), p2 d) 1) its mcptt-info and resource-lists
+// encrypted and signed under it, p5 b) a re-SUBSCRIBE's resource list under the same CSK, p3 1) the GMS's NOTIFY (its
+// xcap-diff selector encrypted as a URI, TS 24.379 clause 6.6.2.3.4) verified and opened under it.
+void test_group_subscription_identity_hiding(KmsStandIn &kms, Peer &server) {
+  using mcx::BodyPart;
+  const auto list_mime = std::string("application/resource-lists+xml");
+  const auto signed_mime = std::string("application/vnd.3gpp.mcptt-signed+xml");
+  const auto find = [](const std::vector<BodyPart> &parts, const std::string &type) -> const BodyPart * {
+    for (const auto &part : parts)
+      if (part.content_type == type) return &part;
+    return nullptr;
+  };
+  const auto flat = [](std::string text) {
+    std::erase(text, '\n');
+    return text;
+  };
+  const std::string group_id = "sip:hidden-group@mcx.test";
+  // Off (the default): no CSK, no application/mikey body.
+  auto plain = protected_client(kms);
+  plain->cfg_["gms"]["subscription_psi"] = "sip:gms-psi@mcx.test";
+  (void)plain->group_documents_subscribe({group_id});
+  const auto *clear_sub = mcx::fake_sip::last("SUBSCRIBE");
+  const auto clear_parts =
+      clear_sub ? mcx::parse_body_parts(clear_sub->content_type, clear_sub->body) : std::vector<BodyPart>{};
+  check(plain->gm_hidden_.empty() && clear_sub && !find(clear_parts, "application/mikey") &&
+            find(clear_parts, list_mime) &&
+            find(clear_parts, list_mime)->body.find("hidden-group") != std::string::npos,
+        "TS 24.481 6.3.13.2.1 p2 d): without identity hiding, no CSK, the resource list in the clear");
+
+  auto c = protected_client(kms);
+  c->token_ = alice;
+  c->cfg_["gms"]["subscription_psi"] = "sip:gms-psi@mcx.test";
+  c->cfg_["gms"]["identity_hiding"] = true;
+  const auto dialog = c->group_documents_subscribe({group_id});
+  const auto *sub = mcx::fake_sip::last("SUBSCRIBE");
+  const auto held = c->gm_hidden_.find(dialog);
+  check(sub && held != c->gm_hidden_.end() && !c->gm_pending_,
+        "6.3.13.2.1 p2 d): the group document SUBSCRIBE with a CSK of its own, held for its dialog");
+  if (!sub || held == c->gm_hidden_.end()) return;
+  const auto csk = held->second.csk;
+  const auto parts = mcx::parse_body_parts(sub->content_type, sub->body);
+  const auto *mikey = find(parts, "application/mikey");
+  std::optional<mcx::keying::KeyMessage> received;
+  try {
+    if (mikey) received = server.keys.accept_csk(alice, mikey->body);
+  } catch (const std::exception &) {}
+  check(received && received->csb_id == csk.csb_id && received->key == csk.key && received->properties &&
+            received->properties->type == 2,
+        "6.3.13.2.1 p2 d) 2): an application/mikey body with the CSK, an I_MESSAGE from alice the MCPTT server opens");
+  // The engine's outgoing filter on the initial SUBSCRIBE (its dialog not known yet: told by its I_MESSAGE).
+  mcx::SipTransmission initial;
+  initial.method = "SUBSCRIBE";
+  initial.headers = {{"Event", "xcap-diff"}};
+  const auto sent = c->protect_outgoing(initial, parts);
+  const auto *info = find(sent, mcptt_mime);
+  const auto *list = find(sent, list_mime);
+  check(info && list && find(sent, signed_mime) && find(sent, "application/mikey") &&
+            info->body.find("EncryptedData") != std::string::npos && info->body.find(alice) == std::string::npos &&
+            mcx::xmlsec::key_id(list->body) == csk.csb_id && list->body.find("hidden-group") == std::string::npos,
+        "6.3.13.2.1 p2 d) 1): the access token and the group ID encrypted under the CSK, the XML bodies signed");
+  // The GMS's side (TS 24.481 6.3.13.3.2.2 p2 a) and b)): verified and decrypted with the CSK it received.
+  bool opened = false;
+  if (received && info && list) {
+    const mcx::xmlsec::Key key{received->key, received->csb_id, alice};
+    std::vector<mcx::xmlsec::SignedBody> bodies;
+    for (const auto &part : sent)
+      if (!part.content_id.empty() && part.content_type != signed_mime) bodies.push_back({part.content_id, part.body});
+    try {
+      (void)mcx::xmlsec::verify(find(sent, signed_mime)->body, bodies, key);
+      opened = flat(mcx::xmlsec::decrypt(info->body, key)) == flat(find(parts, mcptt_mime)->body) &&
+               flat(mcx::xmlsec::decrypt(list->body, key)) == flat(find(parts, list_mime)->body);
+    } catch (const std::exception &error) {
+      std::cerr << "GMS side: " << error.what() << "\n";
+    }
+  }
+  check(opened, "6.3.13.2.1 p2 d) 1): the GMS verifies and decrypts them with the CSK of the application/mikey body");
+
+  // A second subscription has a CSK of its own (one per initial SUBSCRIBE), the first one's kept.
+  const auto second = c->group_documents_subscribe({"sip:other-group@mcx.test"});
+  check(c->gm_hidden_.contains(second) && c->gm_hidden_.contains(dialog) &&
+            c->gm_hidden_.at(second).csk.csb_id != csk.csb_id,
+        "6.3.13.2.1 p2 d) 2): each initial SUBSCRIBE with its own CSK");
+
+  // p5 b): a re-SUBSCRIBE in the dialog with a resource list, under the CSK of the initial SUBSCRIBE.
+  mcx::SipTransmission again;
+  again.method = "SUBSCRIBE";
+  again.call_id = dialog;
+  const auto resent = c->protect_outgoing(again, {{list_mime, find(parts, list_mime)->body}});
+  const auto *relist = find(resent, list_mime);
+  check(relist && mcx::xmlsec::key_id(relist->body) == csk.csb_id && find(resent, signed_mime) &&
+            relist->body.find("hidden-group") == std::string::npos,
+        "6.3.13.2.1 p5 b): the re-SUBSCRIBE's resource list protected with the CSK of the initial SUBSCRIBE");
+
+  // p3 1): the GMS's NOTIFY, its xcap-diff selector encrypted (TS 24.481 6.3.13.3.2.2 p3, TS 24.379 6.6.2.3.4) and
+  // signed under the CSK, verified and opened; one signed under an unknown key refused.
+  const mcx::xmlsec::Key key{csk.key, csk.csb_id, alice};
+  const std::string diff = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff "
+                           "xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" xcap-root=\"https://gms/\"><document "
+                           "sel=\"org.openmobilealliance.groups/global/byGroupID/" +
+                           group_id + "\" new-etag=\"e1\"/></xcap-diff>";
+  const auto hidden = mcx::xmlsec::encrypt(diff, key, mcx::xmlsec::Profile{{}, {{"document", "sel"}}});
+  check(hidden.find("hidden-group") == std::string::npos && mcx::xmlsec::is_protected(hidden),
+        "6.3.13.2.1 p3 1): the NOTIFY's selector encrypted on the wire (the GMS's side)");
+  std::vector<BodyPart> notify{{"application/xcap-diff+xml", hidden, "g1@mcx"}};
+  notify.push_back({signed_mime, mcx::xmlsec::sign({{"g1@mcx", hidden}}, key, "urn:3gpp:ns:mcpttSignedDoc:1.0")});
+  mcx::SipTransmission incoming;
+  incoming.method = "NOTIFY";
+  incoming.call_id = dialog;
+  std::vector<BodyPart> opened_notify;
+  try {
+    opened_notify = c->protect_incoming(incoming, notify);
+  } catch (const std::exception &error) {
+    std::cerr << "NOTIFY: " << error.what() << "\n";
+  }
+  check(opened_notify.size() == 1 && flat(opened_notify.front().body) == flat(diff),
+        "6.3.13.2.1 p3 1): the NOTIFY under the CSK verified, its signatures removed, its selector decrypted");
+  auto tampered_notify = notify;
+  tampered_notify.front().body.insert(tampered_notify.front().body.size() - 2, " ");
+  std::string refusal;
+  try {
+    (void)c->protect_incoming(incoming, tampered_notify);
+  } catch (const std::exception &error) {
+    refusal = error.what();
+  }
+  check(refusal.starts_with("139"), "6.3.13.2.1 p3 1): a NOTIFY whose signature fails is refused (139)");
+
+  // The GKTP subscription (clause 7.7 with 6.3.13.2.1): the same, a CSK of its own and its <GKTPs> entry encrypted.
+  c->cfg_["mcptt"]["group_id"] = group_id;
+  c->subscribe_keys();
+  const auto *keys_sub = mcx::fake_sip::last("SUBSCRIBE");
+  const auto key_parts =
+      keys_sub ? mcx::parse_body_parts(keys_sub->content_type, keys_sub->body) : std::vector<BodyPart>{};
+  const auto key_held = c->gm_hidden_.find(c->key_subscription_);
+  const auto key_sent = c->protect_outgoing(initial, key_parts);
+  const auto *key_list = find(key_sent, list_mime);
+  check(!c->key_subscription_.empty() && key_held != c->gm_hidden_.end() && find(key_parts, "application/mikey") &&
+            key_list && key_list->body.find("GKTP") == std::string::npos &&
+            mcx::xmlsec::key_id(key_list->body) == key_held->second.csk.csb_id,
+        "6.3.13.2.1 p2 d): the GKTP subscription with a CSK of its own, its resource list encrypted under it");
+
+  // Without the identity keys no CSK can be made: the SUBSCRIBE is not sent (never in the clear).
+  auto keyless = harness::client([](mcx::Json &cfg) {
+    cfg["gms"]["subscription_psi"] = "sip:gms-psi@mcx.test";
+    cfg["gms"]["identity_hiding"] = true;
+  });
+  const auto before = mcx::fake_sip::count("SUBSCRIBE");
+  std::string reason;
+  try {
+    (void)keyless->group_documents_subscribe({group_id});
+  } catch (const std::exception &error) {
+    reason = error.what();
+  }
+  check(!reason.empty() && mcx::fake_sip::count("SUBSCRIBE") == before,
+        "6.3.13.2.1 p2 d): no identity keys, no CSK: the group document SUBSCRIBE is not sent");
 }
 
 int main() {
@@ -2806,6 +2987,11 @@ int main() {
       test_configuration_identity_hiding(kms, mcptt_server);
     } catch (const std::exception &error) {
       harness::check(false, (std::string("configuration_identity_hiding threw: ") + error.what()).c_str());
+    }
+    try {
+      test_group_subscription_identity_hiding(kms, mcptt_server);
+    } catch (const std::exception &error) {
+      harness::check(false, (std::string("group_subscription_identity_hiding threw: ") + error.what()).c_str());
     }
   } catch (const std::exception &error) {
     harness::check(false, (std::string("mikey threw: ") + error.what()).c_str());

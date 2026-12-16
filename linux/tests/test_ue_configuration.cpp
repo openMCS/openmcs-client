@@ -5,9 +5,21 @@
 // Unit tests of the settings the client applies from its MCPTT UE configuration document and from the service
 // configuration documents (src/client/core/ue_configuration.cpp).
 //
-// Specifications: TS 24.484 V19.6.0 (Rel-19), TS 24.379 V19.7.0 (Rel-19).
+// Specifications: TS 24.484 V19.6.0 (Rel-19), TS 24.379 V19.7.0 (Rel-19), RFC 5874, RFC 5875.
 
 #include "client_harness.hpp"
+#include "test_crl.hpp"
+
+#include <openssl/pem.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
+#include <poll.h>
+#include <unistd.h>
+
+#include <arpa/inet.h>
+#include <map>
+#include <netinet/in.h>
+#include <sys/socket.h>
 
 namespace {
 
@@ -33,6 +45,141 @@ std::string ue_document(const std::string &transmissions) {
          "</MCPTT-Group-ID><group-priority-hierarchy>6</group-priority-hierarchy></MCPTT-Group-Priority>"
          "</Prioritized-MCPTT-Group></MCPTT-Group-Call></common><on-network><IPv6Preferred>true</IPv6Preferred>"
          "<Relay-Service>false</Relay-Service></on-network></mcptt-UE-configuration>";
+}
+
+//------------------------------------------------------------------------------
+// A CMS stand-in (HTTPS on the loopback, cms.test:8443): the documents it serves by path, with their entity tags (none
+// found: 404), and the paths of the GETs it received.
+struct CmsStandIn {
+  struct Document {
+    std::string etag, body;
+  };
+
+  std::string ca_file, crl_file;
+  int port = 0;
+
+  CmsStandIn() {
+    const auto dir = std::filesystem::temp_directory_path() / ("mcx-cms-" + std::to_string(getpid()));
+    std::filesystem::create_directories(dir);
+    ca_file = (dir / "cms.crt").string();
+    crl_file = (dir / "cms.crl").string();
+    key_ = EVP_EC_gen("P-256");
+    cert_ = X509_new();
+    X509_set_version(cert_, 2);
+    ASN1_INTEGER_set(X509_get_serialNumber(cert_), 1);
+    X509_gmtime_adj(X509_getm_notBefore(cert_), -3600);
+    X509_gmtime_adj(X509_getm_notAfter(cert_), 86400);
+    X509_set_pubkey(cert_, key_);
+    auto *name = X509_get_subject_name(cert_);
+    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, reinterpret_cast<const unsigned char *>("cms.test"), -1, -1,
+                               0);
+    X509_set_issuer_name(cert_, name);
+    X509V3_CTX v3;
+    X509V3_set_ctx_nodb(&v3);
+    X509V3_set_ctx(&v3, cert_, cert_, nullptr, nullptr, 0);
+    for (const auto &[nid, value] :
+         {std::pair{NID_basic_constraints, "critical,CA:TRUE"}, std::pair{NID_subject_alt_name, "DNS:cms.test"},
+          std::pair{NID_key_usage, test_crl::key_usage},
+          std::pair{NID_crl_distribution_points, test_crl::distribution_point}}) {
+      auto *extension = X509V3_EXT_conf_nid(nullptr, &v3, nid, value);
+      X509_add_ext(cert_, extension, -1);
+      X509_EXTENSION_free(extension);
+    }
+    X509_sign(cert_, key_, EVP_sha256());
+    auto *file = std::fopen(ca_file.c_str(), "w");
+    PEM_write_X509(file, cert_);
+    std::fclose(file);
+    test_crl::write(crl_file, cert_, key_);
+    ctx_ = SSL_CTX_new(TLS_server_method());
+    SSL_CTX_use_certificate(ctx_, cert_);
+    SSL_CTX_use_PrivateKey(ctx_, key_);
+    fd_ = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    bind(fd_, reinterpret_cast<sockaddr *>(&address), sizeof(address));
+    socklen_t length = sizeof(address);
+    getsockname(fd_, reinterpret_cast<sockaddr *>(&address), &length);
+    port = ntohs(address.sin_port);
+    listen(fd_, 8);
+    thread_ = std::thread([this] { serve(); });
+  }
+
+  ~CmsStandIn() {
+    stop_ = true;
+    thread_.join();
+    close(fd_);
+    SSL_CTX_free(ctx_);
+    X509_free(cert_);
+    EVP_PKEY_free(key_);
+  }
+
+  void put(const std::string &path, std::string etag, std::string body) {
+    std::lock_guard lock(mutex_);
+    documents_[path] = {std::move(etag), std::move(body)};
+  }
+
+  void remove(const std::string &path) {
+    std::lock_guard lock(mutex_);
+    documents_.erase(path);
+  }
+
+  // The paths of the GETs received since the last call.
+  std::vector<std::string> gets() {
+    std::lock_guard lock(mutex_);
+    return std::exchange(gets_, {});
+  }
+
+private:
+  EVP_PKEY *key_ = nullptr;
+  X509 *cert_ = nullptr;
+  SSL_CTX *ctx_ = nullptr;
+  int fd_ = -1;
+  std::atomic<bool> stop_{false};
+  std::thread thread_;
+  std::mutex mutex_;
+  std::map<std::string, Document> documents_;
+  std::vector<std::string> gets_;
+
+  void serve() {
+    while (!stop_) {
+      pollfd ready{fd_, POLLIN, 0};
+      if (poll(&ready, 1, 50) <= 0) continue;
+      const int connection = accept(fd_, nullptr, nullptr);
+      if (connection < 0) continue;
+      auto *ssl = SSL_new(ctx_);
+      SSL_set_fd(ssl, connection);
+      if (SSL_accept(ssl) == 1) {
+        char buffer[4096];
+        std::string text;
+        while (text.find("\r\n\r\n") == std::string::npos) {
+          const int n = SSL_read(ssl, buffer, sizeof(buffer));
+          if (n <= 0) break;
+          text.append(buffer, static_cast<std::size_t>(n));
+        }
+        const auto start = text.find(' ') + 1;
+        const auto path = mcx::client_rules::percent_decode(text.substr(start, text.find(' ', start) - start));
+        std::string reply = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+        {
+          std::lock_guard lock(mutex_);
+          gets_.push_back(path);
+          if (const auto found = documents_.find(path); found != documents_.end())
+            reply = "HTTP/1.1 200 OK\r\nContent-Type: application/xml\r\nETag: " + found->second.etag +
+                    "\r\nConnection: close\r\nContent-Length: " + std::to_string(found->second.body.size()) +
+                    "\r\n\r\n" + found->second.body;
+        }
+        SSL_write(ssl, reply.data(), static_cast<int>(reply.size()));
+      }
+      SSL_shutdown(ssl);
+      SSL_free(ssl);
+      close(connection);
+    }
+  }
+};
+
+CmsStandIn &cms() {
+  static CmsStandIn instance;
+  return instance;
 }
 
 //------------------------------------------------------------------------------
@@ -281,6 +428,99 @@ void transmission_timers() {
         "T100 of the document, T101 of the configuration, T102 the default");
 }
 
+//------------------------------------------------------------------------------
+// TS 24.484 clause 6.3.13.2.2 p2 2): the NOTIFY of the configuration subscription handled "according to IETF RFC 5875":
+// the documents its xcap-diff body names (RFC 5874 section 4) are read again, not the others; one whose "new-etag" is
+// the entity tag the client holds is not; one removed (no "new-etag"): read, and the user profile the user selected
+// gone (404) gives way to the activation's. A body that is not an xcap-diff document, or one that names no document of
+// the subscription, has all of them read (TS 37.579-1 table 5.3.2.6.1-1 steps 5, 7 and 9).
+void notified_documents() {
+  auto &server = cms();
+  auto c = harness::client([&server](mcx::Json &cfg) {
+    cfg["endpoints"] = {{"gms", "https://cms.test:8443/xcap-root"}, {"cms", "https://cms.test:8443/xcap-root"}};
+    cfg["tls"]["ca_file"] = server.ca_file;
+    cfg["tls"]["crl_file"] = server.crl_file;
+    cfg["address_map"] = mcx::HttpAddressMap{{"cms.test:8443", "127.0.0.1:" + std::to_string(server.port)}};
+  });
+  c->token_ = "token";
+  c->expires_ = std::time(nullptr) + 3600;
+  const std::string root = "/xcap-root/";
+  const auto profile = [](unsigned index) {
+    return "org.3gpp.mcptt.user-profile/users/" + alice + "/mcptt-user-profile-" + std::to_string(index) + ".xml";
+  };
+  const std::string service = "org.3gpp.mcptt.service-config/global/service-config.xml";
+  const auto ue = mcx::client_rules::percent_decode(c->ue_configuration_document_path());
+  const auto initial = mcx::client_rules::percent_decode(c->initial_configuration_document_path());
+  for (unsigned index : {1u, 2u})
+    server.put(root + profile(index), "\"p" + std::to_string(index) + "\"",
+               "<mcptt-user-profile xmlns=\"urn:3gpp:mcptt:user-profile:1.0\" XUI-URI=\"" + alice +
+                   "\" user-profile-index=\"" + std::to_string(index) + "\"/>");
+  // A service configuration without <on-network>; the same text with another entity tag stands for a changed one.
+  const std::string service_document = "<service-configuration-info xmlns=\"urn:3gpp:ns:mcpttServiceConfig:1.0\">"
+                                       "<service-configuration-params/></service-configuration-info>";
+  server.put(root + service, "\"s1\"", service_document);
+  server.put(root + ue, "\"u1\"", ue_document("2"));
+  server.put(root + initial, "\"i1\"", "<mcptt-UE-initial-configuration/>");
+  const auto diff = [](const std::vector<std::string> &documents) {
+    std::string body =
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><xcap-diff xmlns=\"urn:ietf:params:xml:ns:xcap-diff\" "
+        "xcap-root=\"https://cms.test:8443/xcap-root/\">";
+    for (const auto &document : documents) body += document;
+    return body + "</xcap-diff>";
+  };
+  const auto read = [&](const std::string &body) {
+    server.gets();
+    c->configuration_notified(body);
+    auto gets = server.gets();
+    for (auto &path : gets) path = path.substr(root.size());
+    std::sort(gets.begin(), gets.end());
+    return gets;
+  };
+  using Paths = std::vector<std::string>;
+
+  // The first NOTIFY: the full state. Every document named is read; none is held yet.
+  const auto all = Paths{initial, ue, profile(1), service};
+  auto sorted = all;
+  std::sort(sorted.begin(), sorted.end());
+  std::vector<std::string> full;
+  for (const auto &path : all) full.push_back("<document sel=\"" + path + "\" new-etag=\"&quot;x&quot;\"/>");
+  check(read(diff(full)) == sorted && c->config_notifies_ == 1 && c->status_["configuration"]["etag"] == "\"p1\"",
+        "RFC 5875: the documents of the full state read");
+  check(c->service_configuration_etags_["mcptt"] == "\"s1\"", "the service configuration's entity tag held");
+  // Only the service configuration changed: it alone is read, not the user profile nor the UE configurations.
+  server.put(root + service, "\"s2\"", service_document);
+  check(read(diff({"<document sel=\"" + service +
+                   "\" previous-etag=\"&quot;s1&quot;\" new-etag=\"&quot;s2&quot;\"/>"})) == Paths{service} &&
+            c->service_configuration_etags_["mcptt"] == "\"s2\"" && c->protection_of("mcptt"),
+        "6.3.13.2.2 p2 2): a NOTIFY naming the changed service configuration: only it is read");
+  // RFC 5874: the entity tags the client holds: not read again; another one: read.
+  check(read(diff({"<document sel=\"" + profile(1) + "\" new-etag=\"&quot;p1&quot;\"/>",
+                   "<document sel=\"" + ue + "\" new-etag=\"&quot;u1&quot;\"/>",
+                   "<document sel=\"" + service + "\" new-etag=\"&quot;s2&quot;\"/>"})) == Paths{} &&
+            c->status_["configuration"]["notified"]["unchanged"].size() == 3,
+        "RFC 5874: the documents named with the entity tags the client holds are not read again");
+  check(read(diff({"<x:document xmlns:x=\"urn:ietf:params:xml:ns:xcap-diff\" sel=\"" + profile(1) +
+                   "\" previous-etag=\"&quot;p1&quot;\" new-etag=\"&quot;p9&quot;\"/>"})) == Paths{profile(1)},
+        "RFC 5874: a changed entity tag: read");
+  // The selected profile removed (a "previous-etag" and no "new-etag"): read, 404, back to the activation's.
+  c->profile_index_ = 2;
+  c->selected_profile_index_ = 2;
+  c->status_["configuration"]["etag"] = "\"p2\"";
+  server.remove(root + profile(2));
+  c->pending_.clear();
+  check(read(diff({"<document sel=\"" + profile(2) + "\" previous-etag=\"&quot;p2&quot;\"/>"})) == Paths{profile(2)} &&
+            !c->selected_profile_index_ && !c->pending_.empty(),
+        "a removed user profile: read, and the selected one gone gives way to the activation's");
+  c->pending_.clear();
+  c->profile_index_ = 1;
+  // No xcap-diff body, one that is not an xcap-diff document, or one that names no document of the subscription: all read.
+  for (const auto &body :
+       {std::string{}, std::string("<other/>"), diff({}),
+        diff({"<document sel=\"org.openmobilealliance.groups/global/byGroupID/x\" new-etag=\"1\"/>"})})
+    check(read(body) == sorted, "a NOTIFY naming no document of the subscription: all of them read");
+  check(c->config_notifies_ == 9, "each NOTIFY counted");
+}
+
 } // namespace
 
 int main() {
@@ -292,5 +532,6 @@ int main() {
   private_duration();
   transmission_timers();
   resubscription();
+  notified_documents();
   return harness::finish("ue_configuration");
 }

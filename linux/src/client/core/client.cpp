@@ -202,8 +202,8 @@ void Client::send_speech_frame(const std::array<std::int16_t, 320> &frame, bool 
 // Lab use only, like SSLKEYLOGFILE: with the environment variable MCX_CSK_KEYLOGFILE set, each CSK the client holds
 // (MCPTT, MCVideo, MCData) is appended once to that file as "CSK <MC service user ID> <CSK-ID> <hex key> <hex RAND>",
 // so that a capture of its protected signalling (TS 33.180 clause 9.3) and transmission/floor control (clause 9.4)
-// can be decrypted by a test system. Nothing is written without the variable.
-namespace {
+// can be decrypted by a test system; also the CSK of each group document or GKTP subscription with identity hiding
+// (hide_group_subscription). Nothing is written without the variable.
 void keylog_csk(const std::optional<keying::KeyMessage> &csk, const std::string &user) {
   static std::set<std::pair<std::string, std::uint32_t>> logged;
   const char *file = std::getenv("MCX_CSK_KEYLOGFILE");
@@ -222,7 +222,6 @@ void keylog_csk(const std::optional<keying::KeyMessage> &csk, const std::string 
   log << "CSK " << user << ' ' << csk->csb_id << ' ' << hex(csk->key.begin(), csk->key.end()) << ' '
       << hex(csk->random.begin(), csk->random.end()) << '\n';
 }
-} // namespace
 
 //------------------------------------------------------------------------------
 // Lab use only, like MCX_CSK_KEYLOGFILE and SSLKEYLOGFILE: with the environment variable MCX_PCK_KEYLOGFILE set, each
@@ -824,12 +823,15 @@ void Client::read_service_configurations(std::vector<std::string> services) {
     if (mcdata_enabled()) services.push_back("mcdata");
   }
   for (const auto &service : services) {
-    const auto path = "/org.3gpp." + service + ".service-config/global/" +
-                      (service == "mcptt" ? "" : service + "-") + "service-config.xml";
+    const auto path = "/" + service_configuration_path(service);
     try {
       auto response = http_.request("GET", cms_xcap_root() + path, {},
                                     {{"Authorization", bearer()}});
+      // RFC 5874 section 4: a removed document is no longer held.
+      if (response.status == 404) service_configuration_etags_.erase(service);
       if (response.status != 200) throw std::runtime_error("HTTP " + std::to_string(response.status));
+      // Held even when it cannot be used: the document is the CMS's as it is, and reading it again changes nothing.
+      service_configuration_etags_[service] = response.headers.contains("etag") ? response.headers.at("etag") : "";
       service_priorities_[service] = parse_service_resource_priorities(response.body);
       service_protection_[service] = parse_service_protection(response.body);
       service_adhoc_[service] = parse_service_adhoc(response.body);
@@ -850,6 +852,14 @@ void Client::read_service_configurations(std::vector<std::string> services) {
                                                 : Json(nullptr)}};
   for (const auto &[service, adhoc] : service_adhoc_)
     status_["service_adhoc"][service] = {{"supported", adhoc.supported}, {"max_participants", adhoc.max_participants}};
+}
+
+//------------------------------------------------------------------------------
+// TS 24.484 clauses 8.4.2.8, 9.4.2.8 and 10.4.2.8: the service configuration document of a service, relative to the
+// CMS XCAP root (service-config.xml for MCPTT, mcvideo-service-config.xml and mcdata-service-config.xml).
+std::string Client::service_configuration_path(const std::string &service) {
+  return "org.3gpp." + service + ".service-config/global/" + (service == "mcptt" ? "" : service + "-") +
+         "service-config.xml";
 }
 
 //------------------------------------------------------------------------------
