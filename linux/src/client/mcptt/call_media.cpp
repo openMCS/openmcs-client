@@ -970,10 +970,13 @@ void Client::revoke_request_command(const std::string &target) {
 // TS 24.380 clause 6.2.4.3.4: receive RTP media from the floor owner (or, without floor control, TS 24.379
 // clause 11.1.2, from the first sender) and keep the decoded audio, or with media.live pass it on. Speech received
 // on a joined host group (mcptt/multicast.cpp) comes from the server's media address, from a port of the server's
-// own choosing; the talker drops its own speech sent back to it there.
+// own choosing; the talker drops its own speech sent back to it there: while it talks, and after, by its Audio SSRC,
+// which the server keeps (the last packets of a burst arrive in 'U: pending Release', whose 6.2.4.6.6 rule below
+// would otherwise follow them as another talker's).
 void Client::audio_packet(const Datagram &datagram, bool multicast) {
   if (!remote_ || status_.value("call_state", "") != "active") return;
-  if (multicast ? talking_ || !from_server_address(datagram.source, remote_->address)
+  if (multicast ? talking_ || !from_server_address(datagram.source, remote_->address) ||
+                      (audio_ssrc_ && wire_ssrc(datagram.bytes, false) == audio_ssrc_)
                 : !sent_by_server(datagram.source, remote_->address, remote_->audio_port))
     return;
   // Without floor control no Floor Taken names the sender's SSRC: the first one

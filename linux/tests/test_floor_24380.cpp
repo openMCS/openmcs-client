@@ -149,7 +149,7 @@ FloorPacket queue_position(const Client &c) {
 
 //------------------------------------------------------------------------------
 // Helper: one RTP media packet of AMR-WB silence from the server's media address, of the SSRC given.
-void rtp(Client &c, std::uint32_t ssrc) {
+void rtp(Client &c, std::uint32_t ssrc, bool multicast = false) {
   static std::uint16_t sequence = 100;
   mcx::AmrWbCodec codec;
   const auto frame = codec.encode(std::vector<std::int16_t>(320, 0));
@@ -164,7 +164,8 @@ void rtp(Client &c, std::uint32_t ssrc) {
   datagram.source.sin_family = AF_INET;
   datagram.source.sin_port = htons(c.remote_->audio_port);
   inet_pton(AF_INET, c.remote_->address.c_str(), &datagram.source.sin_addr);
-  c.audio_packet(datagram, false);
+  if (multicast) datagram.source.sin_port = htons(40002); // a host group's copy, from a port of the server's choosing
+  c.audio_packet(datagram, multicast);
 }
 
 unsigned received(const Client &c) { return c.status_.value("received_packets", 0u); }
@@ -623,6 +624,26 @@ void test_pending_release() {
     check(c->floor_timers_.state() == FloorParticipantState::NoPermission &&
               count(ticks(*c, mcx::monotonic_ms(), 5000), FloorType::Release) == 0,
           "TS 24.380 6.2.4.6.5 9.: \"shall enter the 'U: has no permission' state\" (8.: T100 stopped)");
+  }
+  {
+    // Over an MBMS subchannel (TS 24.380 clause 10.2.3.5) the talker is sent its own speech too, with its own Audio
+    // SSRC: the last packets of its burst arrive in 'U: pending Release'. They are not another participant's RTP
+    // media (6.2.4.6.6) and are dropped; another participant's are still followed.
+    auto c = ready_client();
+    in_group_call(*c);
+    granted_floor(*c);
+    const auto own = c->audio_ssrc_;
+    c->release();
+    check(own != 0 && c->floor_timers_.state() == FloorParticipantState::PendingRelease,
+          "6.2.4.5.3 5.: 'U: pending Release', with an Audio SSRC of its own");
+    const auto before = received(*c);
+    rtp(*c, own, true);
+    check(received(*c) == before && c->receive_ssrc_ != own,
+          "TS 24.380 10.2.3.5: the talker's own speech sent back over the subchannel is not followed in 'U: pending "
+          "Release'");
+    rtp(*c, carol_ssrc, true);
+    check(received(*c) == before + 1 && c->receive_ssrc_ == carol_ssrc,
+          "TS 24.380 6.2.4.6.6 1.: another participant's RTP media over the subchannel is still rendered");
   }
 }
 

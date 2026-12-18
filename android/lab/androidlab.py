@@ -242,7 +242,8 @@ def location_rules(site: dict, generated: Path) -> None:
 def private_services(site: dict, generated: Path) -> None:
     """The fixture's private call service rights (openmcs-server tools/prepare-prearranged-test.py --private-call
     --private-services) for a lab of three Android clients, where client-c is a call target of its own:
-      client-a  requests call-backs (and cancels them), remotely initiated private and group calls and transfers,
+      client-a  requests call-backs (and cancels them), remotely initiated private and group calls and transfers
+                (to client-b and client-c, §11.1.8.3.1 step 5),
                 forwards by hand, listens remotely and locally (ambient listening, TS 24.379 §11.1.6), may also call
                 "offline"; client-b forwards by hand, forces automatic commencement (a transferred user's call repeats
                 the answer mode in Priv-Answer-Mode, §11.1.1.2.1.1 14A a)) and may be listened to by its own request
@@ -263,6 +264,10 @@ def private_services(site: dict, generated: Path) -> None:
             policy.update(callback=True, callback_cancel=True, remote_init=True, transfer=True, forward_manual=True,
                           ambient_remote=True, ambient_local=True)
             policy["targets"] = sorted(set(policy.get("targets", [])) | {ids["client-b"], ids["client-c"]} | ({offline} if offline else set()))
+            # TS 24.379 §11.1.8.3.1 step 5, TS 24.484 §8.3.2.7 <AllowedMCPTTIdsForCallTransfer>: without
+            # <allow-call-transfer-to-any-user> the server refuses a transfer to a target not listed (403, warning 170).
+            # The fixture lists client-b and client-d; here alice transfers to client-c (S37) and to bob (S90, S91).
+            policy["transfer_targets"] = sorted(set(policy.get("transfer_targets", [])) | {ids["client-b"], ids["client-c"]})
             user.setdefault("group_call", {})["remote_init"] = True
         elif user["mcptt_id"] == ids["client-b"]:
             policy.update(forward_manual=True, force_auto_answer=True, ambient_local=True)
