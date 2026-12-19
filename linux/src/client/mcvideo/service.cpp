@@ -82,9 +82,27 @@ void Client::mcvideo_bind_pck(const keying::KeyMessage &key, bool initiator) {
 
 //------------------------------------------------------------------------------
 // TS 24.281 clause 4.7.1 with TS 24.481 clause 6.3.13.2.1: the group's GMK through the subscription to the <GKTPs>
-// element of the MCS GKTP document, sent to the MCVideo server.
+// element of the MCS GKTP document, sent to the MCVideo server. One subscription per document: while one for the
+// selected group is held, pending or active, none is made (the service authorisation and group_access_given both ask
+// for it, scheduled, and two initial SUBSCRIBEs would be two subscriptions to one resource, either of which the
+// notifier may end, RFC 6665 section 4.2.2; client suite 5.1). One for another group is ended in its dialog first
+// (RFC 6665 section 4.1.2.3) and its final NOTIFY still answered (mcvideo_closing_key_subscriptions_).
 void Client::mcvideo_subscribe_keys() {
   if (!protected_media() || !mcvideo_keys_) return;
+  if (!mcvideo_key_subscription_.empty()) {
+    if (mcvideo_key_group_ == mcvideo_group()) return;
+    const auto previous = std::exchange(mcvideo_key_subscription_, std::string{});
+    try {
+      sip_.request_in_dialog(previous, "SUBSCRIBE", "", "",
+                             {{"Event", "xcap-diff"},
+                              {"Accept", "application/xcap-diff+xml"},
+                              {"Expires", "0"},
+                              {"P-Preferred-Service", mcvideo_service.icsi}});
+    } catch (const std::exception &error) {
+      event("mcvideo_group_key_subscription_end_failed", {{"group_id", mcvideo_key_group_}, {"reason", error.what()}});
+    }
+    mcvideo_closing_key_subscriptions_.insert(previous);
+  }
   McpttInfo info;
   info.access_token = token_;
   info.client_id = client_id();
@@ -93,11 +111,13 @@ void Client::mcvideo_subscribe_keys() {
                               {"application/resource-lists+xml", keying::gktp_resource_list(mcvideo_group())}};
   const auto boundary = "mcx-" + random_id();
   mcvideo_key_refresh_at_ = 0;
+  // The answer counts for this subscription only while it is the one held (not after a replacement).
+  auto sent = std::make_shared<std::string>();
   mcvideo_key_subscription_ = sip_.subscribe(
       mcvideo_service_uri(), "xcap-diff", key_subscription_expires_s(),
       {{"P-Preferred-Service", mcvideo_service.icsi}, {"Accept", "application/xcap-diff+xml"}},
-      [this](const SipResponse &response) {
-        if (response.status_code < 200) return;
+      [this, sent](const SipResponse &response) {
+        if (response.status_code < 200 || *sent != mcvideo_key_subscription_) return;
         if (response.status_code >= 300) {
           mcvideo_key_subscription_.clear();
           failure("MCVideo group key subscription: " + std::to_string(response.status_code));
@@ -107,6 +127,7 @@ void Client::mcvideo_subscribe_keys() {
         schedule([this] { mcvideo_update_key_subscriptions(); });
       },
       "multipart/mixed; boundary=" + boundary, multipart_body(parts, boundary));
+  *sent = mcvideo_key_subscription_;
   mcvideo_key_group_ = mcvideo_group();
 }
 

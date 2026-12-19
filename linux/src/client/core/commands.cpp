@@ -458,7 +458,7 @@ void Client::select_group(const std::string &cmd) {
   status_["session_uri"] = "";
   protection_.clear_group();
   status_["protected_ready"] = false;
-  subscribe_keys();
+  subscribe_keys(true); // the user's selection: the key subscription is made anew for the selected group
 }
 
 //------------------------------------------------------------------------------

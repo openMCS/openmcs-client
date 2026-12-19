@@ -1160,6 +1160,112 @@ std::optional<mcx::keying::KeyMessage> peer_accepts(Peer &peer, const std::strin
 }
 
 //------------------------------------------------------------------------------
+// Helper: the initial xcap-diff SUBSCRIBEs sent to [target] (GKTP subscriptions, TS 24.481 clause 6.3.13.2.1).
+std::vector<const mcx::fake_sip::Sent *> key_subscribes(const std::string &target) {
+  std::vector<const mcx::fake_sip::Sent *> found;
+  for (const auto &sent : mcx::fake_sip::sent())
+    if (sent.method == "SUBSCRIBE" && sent.event == "xcap-diff" && sent.target == target) found.push_back(&sent);
+  return found;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.481 clause 6.3.13.2.1 with RFC 6665 sections 4.1.2.3, 4.1.3 and 4.2.2 (client suite 5.1, TBF-4): one GKTP
+// subscription per group and service. After log-on both the service authorisation (scheduled) and the group document
+// (group_access_given) ask for the selected group's key; the second ask, coming while the first SUBSCRIBE is still
+// unanswered, makes no second subscription. Before the fix it did, the notifier ended the first ("terminated;
+// reason=timeout") and the client, which had overwritten its dialog, answered that NOTIFY 481. The MCPTT key
+// subscription is held once in the same way; the user's group selection still replaces it, ending the earlier one in
+// its dialog (Expires 0) and answering its final NOTIFY 200. A NOTIFY of a dialog this client never held is 481.
+void test_key_subscription_held_once(KmsStandIn &kms, Peer &) {
+  auto c = protected_video_client(kms);
+  c->cfg_["gms"]["subscription_psi"] = "sip:mcptt@mcx.test";
+  mcx::fake_sip::sent().clear();
+  // MCVideo: the authorisation's scheduled ask, then group_access_given for the selected group, then the scheduled one
+  // again (the order of the failing runs).
+  c->group_access_given(vgroup);
+  c->mcvideo_subscribe_keys();
+  drain(*c);
+  const auto video = key_subscribes(psi);
+  check(video.size() == 1, "TS 24.481 6.3.13.2.1 / TBF-4: one MCVideo GKTP SUBSCRIBE for the selected group");
+  const auto video_dialog = video.empty() ? std::string{} : video.front()->dialog;
+  check(c->mcvideo_key_subscription_ == video_dialog, "TBF-4: the subscription held is the one sent");
+  if (!video.empty()) {
+    auto handler = video.front()->handler;
+    handler(harness::response(200, {{"Expires", "3600"}}));
+  }
+  drain(*c);
+  c->mcvideo_subscribe_keys();
+  check(key_subscribes(psi).size() == 1, "TBF-4: an active MCVideo GKTP subscription is not made again");
+  // RFC 6665 section 4.1.3: a NOTIFY matching no subscription is answered 481; that of the subscription held, 200.
+  auto stale = server_request("NOTIFY", "application/xcap-diff+xml", "", "stale-dialog",
+                              {{"Event", "xcap-diff"}, {"Subscription-State", "terminated;reason=timeout"}});
+  check(c->incoming(stale).status_code == 481, "RFC 6665 4.1.3: a NOTIFY of an unknown dialog is answered 481");
+  auto ended = server_request("NOTIFY", "application/xcap-diff+xml", "", video_dialog,
+                              {{"Event", "xcap-diff"}, {"Subscription-State", "terminated;reason=timeout"}});
+  check(c->incoming(ended).status_code == 200,
+        "RFC 6665 4.1.3: the terminating NOTIFY of the subscription held is answered 200 (not 481)");
+  check(c->mcvideo_key_subscription_.empty(), "RFC 6665 4.1.3: the subscription is considered terminated");
+  // Subscribed again; then another group selected: the earlier subscription is ended in its dialog (Expires 0) and
+  // its final NOTIFY answered 200 (RFC 6665 section 4.1.2.3), not 481.
+  c->mcvideo_subscribe_keys();
+  const auto before_change = c->mcvideo_key_subscription_;
+  c->mcvideo_selected_group_ = north;
+  c->mcvideo_subscribe_keys();
+  bool video_ended = false;
+  for (const auto &sent : mcx::fake_sip::sent())
+    if (sent.method == "SUBSCRIBE" && sent.dialog == before_change && sent.target.empty())
+      for (const auto &header : sent.headers)
+        if (header.name == "Expires" && header.value == "0") video_ended = true;
+  check(video_ended && !c->mcvideo_key_subscription_.empty() && c->mcvideo_key_subscription_ != before_change &&
+            c->mcvideo_key_group_ == north,
+        "RFC 6665 4.1.2.3: another selected group's subscription replaces the earlier one, ended with Expires 0");
+  // a late refusal of the earlier one does not touch the one held now
+  for (std::size_t i = 0; i < mcx::fake_sip::sent().size(); ++i) {
+    const auto &sent = mcx::fake_sip::sent()[i];
+    if (sent.method == "SUBSCRIBE" && sent.dialog == before_change && !sent.target.empty() && sent.handler) {
+      auto handler = sent.handler;
+      handler(harness::response(500));
+      break;
+    }
+  }
+  check(c->mcvideo_key_subscription_ != before_change && !c->mcvideo_key_subscription_.empty(),
+        "a late answer to the replaced SUBSCRIBE leaves the current subscription alone");
+  auto replaced = server_request("NOTIFY", "application/xcap-diff+xml", "", before_change,
+                                 {{"Event", "xcap-diff"}, {"Subscription-State", "terminated;reason=timeout"}});
+  check(c->incoming(replaced).status_code == 200,
+        "RFC 6665 4.1.2.3: the final NOTIFY of the subscription this client ended is answered 200");
+
+  // MCPTT: the first affiliation status subscription's ask and group_access_given.
+  mcx::fake_sip::sent().clear();
+  c->subscribe_keys();
+  c->group_access_given(c->group());
+  c->subscribe_keys();
+  drain(*c);
+  const auto ptt = key_subscribes("sip:mcptt@mcx.test");
+  std::size_t selected = 0;
+  for (const auto *sent : ptt) // the further groups' (mcptt.adhoc_security_groups and the like) are not counted
+    if (std::none_of(c->extra_key_subscriptions_.begin(), c->extra_key_subscriptions_.end(),
+                     [&](const auto &extra) { return extra.second == sent->dialog; }))
+      ++selected;
+  check(selected == 1, "TS 24.481 6.3.13.2.1 / TBF-4: one MCPTT GKTP SUBSCRIBE for the selected group");
+  const auto first = c->key_subscription_;
+  // The user's group selection (renew): the earlier subscription is ended in its dialog and a new one made.
+  c->subscribe_keys(true);
+  bool ended_in_dialog = false;
+  for (const auto &sent : mcx::fake_sip::sent())
+    if (sent.method == "SUBSCRIBE" && sent.dialog == first && sent.target.empty())
+      for (const auto &header : sent.headers)
+        if (header.name == "Expires" && header.value == "0") ended_in_dialog = true;
+  check(ended_in_dialog, "RFC 6665 4.1.2.3: the replaced MCPTT key subscription is ended with Expires 0");
+  check(!c->key_subscription_.empty() && c->key_subscription_ != first, "the group selection subscribes anew");
+  auto final_notify = server_request("NOTIFY", "application/xcap-diff+xml", "", first,
+                                     {{"Event", "xcap-diff"}, {"Subscription-State", "terminated;reason=timeout"}});
+  final_notify.from_uri = "sip:mcptt@mcx.test";
+  check(c->incoming(final_notify).status_code == 200,
+        "RFC 6665 4.1.2.3: the final NOTIFY of the subscription this client ended is answered 200");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.281 clause 15.2.1.1 step 10 (the originated ambient viewing call, end-to-end protected): "a) if necessary,
 // shall instruct the key management client to request keying material from the key management server as described in
 // 3GPP TS 33.180; b) shall use the keying material to generate a PCK as described in 3GPP TS 33.180; [...] g) shall
@@ -1552,6 +1658,8 @@ int main() {
     const std::pair<const char *, MikeyTest> mikey_tests[] = {{"mikey_ambient_originating", test_mikey_ambient_originating},
                                                               {"mikey_terminating", test_mikey_terminating},
                                                               {"pck_keylog", test_pck_keylog},
+                                                              {"key_subscription_held_once",
+                                                               test_key_subscription_held_once},
                                                               {"mikey_ambient_pre_established",
                                                                test_mikey_ambient_pre_established}};
     for (const auto &[name, test] : mikey_tests) {

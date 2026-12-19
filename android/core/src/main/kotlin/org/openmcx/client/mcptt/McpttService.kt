@@ -468,8 +468,8 @@ class McpttService(
             hiding?.let { Part("application/mikey", it.second.toByteArray()) }))
         request.headers.add("Content-Type", contentType)
         val subscribe = SipRequest(request.method, request.uri, request.headers, body)
+        if (!keySubscriptions.sent(subscribe.callId, group)) return // held already (TBF-4)
         hiding?.let { client.holdGroupSubscriptionCsk(subscribe.callId, it.first) }
-        keySubscriptions.sent(subscribe.callId, group)
         val response = runCatching { ua.send(subscribe) }.getOrNull()
         val expires = response?.headers?.get("Expires")?.let { ", $it s" } ?: ""
         event("group key subscription for $group: ${response?.status}$expires")

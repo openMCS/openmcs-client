@@ -74,6 +74,21 @@ class GroupKeySubscriptionsTest {
         assertEquals(setOf("sip:operations@mcx.test"), subscriptions.groupsSubscribed())
     }
 
+    @Test fun `a group held is not subscribed to again until its subscription ends (TBF-4)`() {
+        val subs = GroupKeySubscriptions()
+        assertTrue(subs.sent("c1", "sip:operations@mcx.test"))
+        assertTrue(!subs.sent("c2", "sip:operations@mcx.test")) // pending: the second ask makes no second SUBSCRIBE
+        assertNull(subs.group("c2"))
+        subs.accepted(dialog("c1"), 3600)
+        assertTrue(!subs.sent("c3", "sip:operations@mcx.test")) // active
+        assertTrue(subs.sent("c4", "sip:adhoc-security@mcx.test")) // another group
+        subs.takeDialogs() // log-off: ended by this client, the group stays known for the final NOTIFY
+        assertEquals("sip:operations@mcx.test", subs.group("c1"))
+        assertTrue(subs.sent("c5", "sip:operations@mcx.test")) // the next log-on subscribes again
+        subs.ended("c5")
+        assertTrue(subs.sent("c6", "sip:operations@mcx.test")) // ended by a NOTIFY or refused: subscribed again
+    }
+
     @Test fun `a refused or terminated subscription leaves nothing to end`() {
         val subs = GroupKeySubscriptions()
         subs.sent("c1", "sip:g1@mcx.test"); subs.ended("c1")

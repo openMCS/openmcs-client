@@ -367,7 +367,7 @@ class Client {
 
   std::string xcap_root() const;
 
-  void subscribe_keys();
+  void subscribe_keys(bool renew = false);
 
   // TS 24.481 clause 6.3.13.2.1 and RFC 6665 section 4.1.2.2: the GKTP subscription refreshed by a re-SUBSCRIBE in its
   // dialog (the MCVideo one when mcvideo).

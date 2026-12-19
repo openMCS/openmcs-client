@@ -146,9 +146,18 @@ std::string Client::xcap_root() const {
 // at once. A key subscription of the group selected before is ended in its dialog first (RFC 6665 section 4.1.2.3);
 // its final NOTIFY is still answered (key_subscriptions_). The subscription is refreshed in its dialog
 // (refresh_key_subscription).
-void Client::subscribe_keys() {
+// One subscription per document: the procedures that only need the key (the first affiliation status subscription,
+// group_access_given; renew false) make none while one for the selected group's key group is held, pending or
+// active; the user's group selection (renew) replaces it. Two initial SUBSCRIBEs for the same <GKTPs> element would
+// be two subscriptions to one resource, and the notifier may end either (RFC 6665 section 4.2.2; client suite 5.1).
+void Client::subscribe_keys(bool renew) {
   if (!protected_media()) {
     affiliate();
+    return;
+  }
+  if (const auto held = key_subscriptions_.find(key_subscription_);
+      !renew && held != key_subscriptions_.end() && held->second == key_group_of(group())) {
+    update_key_subscriptions();
     return;
   }
   if (!key_subscription_.empty()) {

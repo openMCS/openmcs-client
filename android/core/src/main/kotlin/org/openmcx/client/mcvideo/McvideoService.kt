@@ -393,7 +393,7 @@ class McvideoService(
             Part(ResourceLists.CONTENT_TYPE, KmsDocuments.gktpResourceList(group).toByteArray())))
         request.headers.add("Content-Type", contentType)
         val subscribe = SipRequest(request.method, request.uri, request.headers, body)
-        keySubscriptions.sent(subscribe.callId, group)
+        if (!keySubscriptions.sent(subscribe.callId, group)) return // held already (TBF-4)
         val response = runCatching { ua.send(subscribe) }.getOrNull()
         val expires = response?.headers?.get("Expires")?.let { ", $it s" } ?: ""
         event("group key subscription for $group: ${response?.status}$expires")

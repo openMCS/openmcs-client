@@ -23,8 +23,19 @@ internal class GroupKeySubscriptions(private val clock: () -> Long = System::cur
     private val refreshAt = ConcurrentHashMap<String, Long>()
     private val closing: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** A SUBSCRIBE for [group] is sent with [callId]. */
-    fun sent(callId: String, group: String) { groups[callId] = group }
+    /**
+     * A SUBSCRIBE for [group] is to be sent with [callId]: false, and nothing kept, when a subscription for [group] is
+     * held already, sent or accepted and not being ended by this client. One subscription per <GKTPs> document: the
+     * service authorisation and the group document (groupAccessGiven) both ask for the group's key, and two initial
+     * SUBSCRIBEs would be two subscriptions to one resource, either of which the notifier may end (RFC 6665 §4.2.2;
+     * client suite 5.1, TBF-4, as the Linux client).
+     */
+    @Synchronized
+    fun sent(callId: String, group: String): Boolean {
+        if (groups.any { (held, heldGroup) -> heldGroup == group && held != callId && held !in closing }) return false
+        groups[callId] = group
+        return true
+    }
 
     /**
      * Its 2xx came (the initial SUBSCRIBE's or a refresh's): [dialog] is the subscription's dialog, active for
