@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 #
 # OpenMCS Licence Information : AGPL-3.0-or-later
 #
@@ -13,10 +14,18 @@ ARG RUNTIME_BASE=ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1
 #------------------------------------------------------------------------------
 # Build: the client and its test; a stripped copy for the runtime image.
 FROM ${DEV_IMAGE} AS build
+# The C++ compile goes through ccache, its cache in a BuildKit cache mount kept between builds (the same cache as
+# openmcs-server's docker/Dockerfile): a change recompiles only the sources it touches. ccache keys on the
+# preprocessed content, so the files tools/build-image stages afresh each time still hit it.
+RUN apt-get update && apt-get install -y --no-install-recommends ccache && rm -rf /var/lib/apt/lists/*
+ENV CCACHE_DIR=/ccache CCACHE_MAXSIZE=5G CCACHE_COMPILERCHECK=content
 COPY openmcx-server /openmcx-server
 COPY client /client
-RUN cmake -S /client -B /build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENMCX_SERVER_DIR=/openmcx-server \
+RUN --mount=type=cache,id=openmcx-ccache,target=/ccache \
+    cmake -S /client -B /build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENMCX_SERVER_DIR=/openmcx-server \
+      -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
     && cmake --build /build --target mcx-client -j4 \
+    && (ccache --show-stats --verbose | grep -E 'Hits|Misses' || true) \
     && python3 /client/tests/test_binary.py /build/mcx-client \
     && strip --strip-debug -o /build/mcx-client.stripped /build/mcx-client
 

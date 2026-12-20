@@ -9,7 +9,7 @@
 #
 # --build-arg goes to docker build, for example --build-arg DEV_IMAGE=openmcx-dev:0.6-ubuntu26.04.
 #
-# The legacy Docker builder takes one context, so the client sources and the
+# The build takes one context (BuildKit: docker/Dockerfile's compile uses a ccache cache mount), so the client sources and the
 # openmcs-server files the build needs (CMakeLists.txt, include, src, the lab
 # healthcheck) are staged together in a temporary directory.
 set -euo pipefail
