@@ -249,7 +249,7 @@ the MCP transports, and runs the daemon against a fake engine ([`service/testdat
 writes the MCData status keys and events the daemon reads; the image build runs them.
 
 ```bash
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/agent/service:/src" -w /src openmcx-dev:0.3 go test -race ./...
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/agent/service:/src" -w /src openmcx-dev:0.7 go test -race ./...
 ```
 
 ## Limits

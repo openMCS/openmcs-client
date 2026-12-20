@@ -8,8 +8,10 @@
 # plus curl and Python for the lab's health checks. Build with tools/build-image, which stages this repository under
 # /client and the needed openmcx-server files under /openmcx-server.
 
-ARG DEV_IMAGE=openmcx-dev:0.6
-ARG RUNTIME_BASE=ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3
+ARG DEV_IMAGE=openmcx-dev:0.7
+ARG RUNTIME_BASE=ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+# The Ubuntu release of RUNTIME_BASE and of the development image (24.04 or 26.04): the library package names differ.
+ARG UBUNTU=26.04
 
 #------------------------------------------------------------------------------
 # Build: the client and its test; a stripped copy for the runtime image.
@@ -32,9 +34,15 @@ RUN --mount=type=cache,id=openmcx-ccache,target=/ccache \
 #------------------------------------------------------------------------------
 # Runtime: SIP and media (SRTP, AMR-WB, OpenH264 for MCVideo, TS 26.281), HTTP to the common services.
 FROM ${RUNTIME_BASE} AS openmcx-client
+ARG UBUNTU
 ENV DEBIAN_FRONTEND=noninteractive
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 \
-       libcurl4t64 libxml2 libssl3t64 libuuid1 libopencore-amrwb0 libvo-amrwbenc0 libopenh264-7 \
+RUN case "$UBUNTU" in \
+      24.04) libs="libxml2 libopenh264-7" ;; \
+      26.04) libs="libxml2-16 libopenh264-8" ;; \
+      *) echo "no package list for Ubuntu $UBUNTU (24.04 or 26.04)" >&2; exit 1 ;; \
+    esac \
+    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+       libcurl4t64 libssl3t64 libuuid1 libopencore-amrwb0 libvo-amrwbenc0 $libs \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /build/mcx-client.stripped /usr/local/bin/mcx-client
 COPY openmcx-server/tools/healthcheck.py /healthcheck.py
