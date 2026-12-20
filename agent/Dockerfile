@@ -6,7 +6,7 @@
 # agent daemon, its CLI and its MCP server.
 #   docker build -t openmcx-agent:<tag> --build-arg CLIENT_IMAGE=openmcx-client:<tag> agent
 ARG CLIENT_IMAGE=openmcx-client:0.1
-FROM openmcx-dev:0.3 AS build
+FROM openmcx-dev:0.7 AS build
 WORKDIR /src
 COPY service/go.mod ./
 COPY service/ .

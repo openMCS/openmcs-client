@@ -7,7 +7,9 @@
 #
 #   tools/build-image [-t openmcx-client:0.1] [--server ../../openmcs-server] [--build-arg NAME=VALUE...]
 #
-# --build-arg goes to docker build, for example --build-arg DEV_IMAGE=openmcx-dev:0.6-ubuntu26.04.
+# --build-arg goes to docker build, for example, for Ubuntu 24.04,
+# --build-arg DEV_IMAGE=openmcx-dev:0.7-ubuntu24.04 --build-arg RUNTIME_BASE=<server lock.json base_images 24.04>
+# --build-arg UBUNTU=24.04.
 #
 # The build takes one context (BuildKit: docker/Dockerfile's compile uses a ccache cache mount), so the client sources and the
 # openmcs-server files the build needs (CMakeLists.txt, include, src, the lab
