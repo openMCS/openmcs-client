@@ -75,6 +75,9 @@ inline const xmlsec::Profile &mcptt_xml_profile() {
                                         "originated-by",
                                         "associated-group-id",
                                         "location-of-functional-alias-URI",
+                                        // TS 24.379 clause 4.8: the functional alias is sensitive application data.
+                                        "functional-alias-URI",
+                                        "called-functional-alias-URI",
                                         "emergency-ind",
                                         "alert-ind",
                                         "imminentperil-ind",

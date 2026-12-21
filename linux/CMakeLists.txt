@@ -141,6 +141,13 @@ target_compile_options(test_transport_key_config PRIVATE -Wall -Wextra -Wpedanti
 target_link_libraries(test_transport_key_config PRIVATE mcx_core)
 add_test(NAME transport_key_config COMMAND test_transport_key_config)
 
+# The MCPTT XML protection profile (src/client/core/bodies.hpp): the functional alias elements encrypted.
+add_executable(test_mcptt_xml_profile tests/test_mcptt_xml_profile.cpp)
+target_include_directories(test_mcptt_xml_profile PRIVATE src/client/core)
+target_compile_options(test_mcptt_xml_profile PRIVATE -Wall -Wextra -Wpedantic)
+target_link_libraries(test_mcptt_xml_profile PRIVATE mcx_core)
+add_test(NAME mcptt_xml_profile COMMAND test_mcptt_xml_profile)
+
 # Every XML body the MCPTT client builds (src/client/core/bodies.hpp and the protocol library), validated against its
 # schema: TS 24.379 annex F and the schemas it builds on, vendored in tests/schemas from the conformance suite.
 add_executable(test_xml_schemas tests/test_xml_schemas.cpp)
