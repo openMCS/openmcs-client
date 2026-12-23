@@ -432,6 +432,9 @@ std::optional<SipResponse> Client::mcvideo_pre_request(const SipMessage &message
     answer.implicit_request = answer.granted = false;
     answer.granted_audio_ssrc = answer.granted_video_ssrc = 0;
     if (answer.video && offer.video) answer.video->payload_type = offer.video->payload_type;
+    answer.payload_type = offer.payload_type;
+    answer.octet_aligned = offer.octet_aligned;
+    answer.mode_set = offer.mode_set; // RFC 4867 section 8.3.1
     return answer;
   };
   std::optional<McpttInfo> info;

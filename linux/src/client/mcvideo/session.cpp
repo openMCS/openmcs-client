@@ -609,6 +609,10 @@ SipResponse Client::mcvideo_answer_invite(const SipMessage &message, const Mcptt
   answer.implicit_request = callee_requests && message.remote_media->implicit_request;
   mcvideo_call_->request_on_active = callee_requests && !message.remote_media->implicit_request;
   answer.video->payload_type = message.remote_media->video->payload_type;
+  // RFC 3264 section 6.1, RFC 4867 section 8.3.1: the audio format offered, its mode-set unmodified.
+  answer.payload_type = message.remote_media->payload_type;
+  answer.octet_aligned = message.remote_media->octet_aligned;
+  answer.mode_set = message.remote_media->mode_set;
   mcvideo_call_->local = answer;
   // TS 24.581 clause 14.5: this client's later offers follow clause 14.2 again (the configured priorities), not the
   // values it returned in this answer.

@@ -4,7 +4,7 @@
 
 package org.openmcx.client.mcvideo
 
-import org.openmcx.client.media.AmrWb
+import org.openmcx.client.media.SpeechFormat
 import org.openmcx.client.mcptt.McpttSdp
 import org.openmcx.client.mcptt.SdpNegotiationError
 import org.openmcx.client.sdp.MediaDescription
@@ -68,6 +68,8 @@ data class RemoteVideoMedia(
     val keyMgmt: String? = null,
     /** The peer's AMR-WB `mode-set` (RFC 4867 §8.1); empty: every mode. */
     val modeSet: List<Int> = emptyList(),
+    /** The milliseconds of speech in a packet the peer asks for (`a=ptime`, RFC 4566 §6), whole frames of 20 ms. */
+    val ptime: Int = 20,
     /** "mc_reception_priority" (TS 24.581 §12.1.2.2). */
     val receptionPriority: Int? = null,
     /** "mc_implicit_request": in an answer, the implicit request accepted (§12.1.2.2 NOTE 5). */
@@ -110,12 +112,14 @@ object McvideoSdp {
         }
     }
 
-    private fun audio(local: LocalVideoMedia, pt: Int, octetAligned: Boolean) = MediaDescription(
+    private fun audio(local: LocalVideoMedia, pt: Int, octetAligned: Boolean, modeSet: List<Int> = emptyList()) = MediaDescription(
         "audio", local.audioPort, if (local.protected) "RTP/SAVP" else "RTP/AVP", listOf(pt.toString()), info = "audio component of MCVideo",
         attributes = listOf(
             "rtpmap" to "$pt AMR-WB/16000/1",
-            // TS 26.179 §4.1.3: mode-change-capability 2, max-red 0, ptime 20 and maxptime 240 offered, no mode-set.
-            "fmtp" to "$pt octet-align=${if (octetAligned) 1 else 0};mode-change-capability=2;max-red=0",
+            // TS 26.179 §4.1.3: mode-change-capability 2, max-red 0, ptime 20 and maxptime 240 offered, no mode-set;
+            // RFC 4867 §8.3.1: an answer returns the offered one unmodified.
+            "fmtp" to "$pt octet-align=${if (octetAligned) 1 else 0}" + (if (modeSet.isEmpty()) "" else ";mode-set=${modeSet.joinToString(",")}") +
+                ";mode-change-capability=2;max-red=0",
             "ptime" to "20",
             "maxptime" to "240",
             local.direction to null,
@@ -171,7 +175,7 @@ object McvideoSdp {
      * Transmission Request follows at T100 unless the server grants first).
      */
     fun answer(offer: RemoteVideoMedia, local: LocalVideoMedia, origin: McpttSdp.Origin = McpttSdp.Origin()): String = session(local, listOfNotNull(
-        audio(local, offer.audioPayloadType, offer.octetAligned), video(local, offer.videoPayloadType),
+        audio(local, offer.audioPayloadType, offer.octetAligned, offer.modeSet), video(local, offer.videoPayloadType),
         if (offer.transmissionControl) control(local.controlPort ?: throw SdpNegotiationError("no local control port"),
             local.controlSsrc, offer.priority, local.implicitRequest && offer.implicitRequest, offer.receptionPriority,
             queueing = offer.queueing && local.queueing) else null,
@@ -183,23 +187,22 @@ object McvideoSdp {
         val audio = session.media.firstOrNull { it.media == "audio" && it.port != 0 } ?: throw SdpNegotiationError("no audio stream")
         val video = session.media.firstOrNull { it.media == "video" && it.port != 0 } ?: throw SdpNegotiationError("no video stream")
         val control = session.media.firstOrNull { it.media == "application" && "MCVideo" in it.formats && it.port != 0 }
-        val audioPt = audio.formats.firstOrNull { audio.rtpmap[it.toIntOrNull()]?.startsWith("AMR-WB/16000", true) == true }?.toInt()
-            ?: throw SdpNegotiationError("no AMR-WB payload type")
-        val videoPt = video.formats.firstOrNull { video.rtpmap[it.toIntOrNull()]?.startsWith("H264/90000", true) == true }?.toInt()
-            ?: throw SdpNegotiationError("no H.264 payload type")
-        val videoFmtp = params(video.fmtp(videoPt.toString()) ?: "")
-        if ((videoFmtp["packetization-mode"] ?: "0") != "1") throw SdpNegotiationError("H.264 packetization mode ${videoFmtp["packetization-mode"]} is not 1")
-        val audioFmtp = params(audio.fmtp(audioPt.toString()) ?: "")
+        val speech = try { SpeechFormat.choose(audio) } catch (e: IllegalArgumentException) { throw SdpNegotiationError(e.message ?: "mode-set") }
+            ?: throw SdpNegotiationError("no AMR-WB format this client can use")
+        // RFC 3264 §6.1: the first H.264 format in packetization mode 1 (RFC 6184), the one this client sends and takes.
+        val videoPt = video.formats.firstOrNull { pt ->
+            video.rtpmap[pt.toIntOrNull()].equals("H264/90000", true) && params(video.fmtp(pt) ?: "")["packetization-mode"] == "1"
+        }?.toInt() ?: throw SdpNegotiationError("no H.264 format in packetization mode 1")
         val controlParams = control?.let { params(it.fmtp("MCVideo") ?: "") }
         val controlSsrc = controlParams?.let { it["mc_transmission_ssrc"]?.toLongOrNull() ?: throw SdpNegotiationError("no mc_transmission_ssrc") }
         val address = session.address(audio) ?: throw SdpNegotiationError("no connection address")
-        return RemoteVideoMedia(address, audio.port, audioPt, audioFmtp["octet-align"] == "1", video.port, videoPt,
+        return RemoteVideoMedia(address, audio.port, speech.payloadType, speech.octetAligned, video.port, videoPt,
             control?.port, controlSsrc, controlParams?.get("mc_priority")?.toIntOrNull(),
             DIRECTIONS.firstOrNull { video.has(it) } ?: DIRECTIONS.firstOrNull { d -> session.attributes.any { it.first == d } } ?: "sendrecv",
             protected = audio.proto == "RTP/SAVP" || video.proto == "RTP/SAVP",
             keyMgmt = (session.attributes.firstOrNull { it.first == "key-mgmt" }?.second ?: audio.attribute("key-mgmt"))
                 ?.takeIf { it.startsWith("mikey ") }?.removePrefix("mikey ")?.trim(),
-            modeSet = try { AmrWb.modeSet(audioFmtp["mode-set"]) } catch (e: IllegalArgumentException) { throw SdpNegotiationError(e.message ?: "mode-set") },
+            modeSet = speech.modeSet, ptime = speech.ptime,
             receptionPriority = controlParams?.get("mc_reception_priority")?.toIntOrNull(),
             implicitRequest = controlParams?.containsKey("mc_implicit_request") == true,
             granted = controlParams?.containsKey("mc_granted") == true,

@@ -342,10 +342,10 @@ void test_rtp_sequence() {
 }
 
 //------------------------------------------------------------------------------
-// media.reorder_ms: the speech received by unicast is decoded in order (RFC 3550 section 5.1), the frames lost are
-// replaced by silence, and a client behind a NAT keeps its bindings open (RFC 6263 sections 4.3 and 4.6).
+// media.reorder_ms: the speech received by unicast is decoded in order (RFC 3550 section 5.1), the frames
+// missing are counted, and a client behind a NAT keeps its bindings open (RFC 6263 sections 4.3 and 4.6).
 void test_rtp_reordering() {
-  using mcx::client_rules::rtp_frames_to_conceal;
+  using mcx::client_rules::rtp_frames_missing;
   mcx::client_rules::RtpReceiveWindow window;
   // A network that swaps packets: 12 comes before 11, which is ahead of a gap and waits; 11 then is the next one.
   window.keep(7, 10);
@@ -365,25 +365,33 @@ void test_rtp_reordering() {
   window.keep(9, 1);
   check(window.late(9, 0) && window.copy(9, 65535), "late and copy wrap with the sequence number");
 
-  // Loss concealment: one 20 ms frame of silence for each packet lost.
-  // Each 20 ms frame is 320 units of the RTP timestamp (16 kHz).
-  check(rtp_frames_to_conceal(10, 11, 3200, 3520) == 0, "consecutive packets conceal nothing");
-  check(rtp_frames_to_conceal(10, 12, 3200, 3840) == 1, "one packet lost is one frame concealed");
-  check(rtp_frames_to_conceal(10, 15, 3200, 4800) == 4, "four packets lost are four frames concealed");
-  check(rtp_frames_to_conceal(65534, 1, 3200, 4160) == 2, "the gap wraps with the sequence number");
-  check(rtp_frames_to_conceal(10, 12, 0xffffff00, 0x00000180) == 1, "the gap wraps with the timestamp");
-  check(rtp_frames_to_conceal(12, 10, 3840, 3200) == 0 && rtp_frames_to_conceal(10, 10, 3200, 3200) == 0,
-        "an older packet or a copy conceals nothing");
-  check(rtp_frames_to_conceal(10, 61, 0, 51 * 320) == 50 && rtp_frames_to_conceal(10, 62, 0, 52 * 320) == 0,
-        "a gap longer than the limit is not concealed");
-  check(rtp_frames_to_conceal(10, 15, 3200, 3200 + 5 * 320 + 16000) == 0 &&
-            rtp_frames_to_conceal(10, 15, 3200, 3520) == 0,
-        "a gap whose timestamps are not one frame for each packet is not concealed");
-  // Packets 188 to 195 of a talk burst are lost and the sender's packets from 196 on arrive in one burst 1.09 s
-  // after 187, then wait for the missing ones (media.reorder_ms): 1.25 s between the two decoded packets, and still
-  // eight frames lost, whatever the time of arrival.
-  check(rtp_frames_to_conceal(337 + 187, 337 + 196, 187 * 320, 196 * 320) == 8,
-        "packets lost before a stall of the network are concealed when the next ones arrive late");
+  // The frames missing before a packet, by the timestamp right after the last frame decoded: each 20 ms frame is 320
+  // units of the RTP timestamp (16 kHz).
+  check(rtp_frames_missing(10, 11, 3520, 3520) == 0, "consecutive packets miss nothing");
+  check(rtp_frames_missing(10, 12, 3520, 3840) == 1, "one packet lost is one frame missing");
+  check(rtp_frames_missing(10, 15, 3520, 4800) == 4, "four packets lost are four frames missing");
+  check(rtp_frames_missing(10, 12, 3840, 4480) == 2, "one packet of 40 ms lost is two frames missing");
+  check(rtp_frames_missing(10, 11, 3520, 3520 + 7 * 320) == 7, "a pause between two packets in sequence");
+  check(rtp_frames_missing(65534, 1, 3520, 4160) == 2, "the gap wraps with the sequence number");
+  check(rtp_frames_missing(10, 12, 0x40, 0x00000180) == 1 && rtp_frames_missing(10, 12, 0xffffff40, 0x00000080) == 1,
+        "the gap wraps with the timestamp");
+  check(rtp_frames_missing(12, 10, 4160, 3200) == 0 && rtp_frames_missing(10, 10, 3520, 3200) == 0,
+        "an older packet or a copy misses nothing");
+  check(rtp_frames_missing(10, 61, 320, 51 * 320) == 50 && rtp_frames_missing(10, 62, 320, 52 * 320) == 0,
+        "a gap longer than the limit is not filled");
+  check(rtp_frames_missing(10, 15, 3520, 3600) == 0 && rtp_frames_missing(10, 15, 3520, 3200) == 0,
+        "a gap that is not of whole frames, or goes back, is not filled");
+
+  // The wait on a subchannel grows with each late packet and goes back after a calm time.
+  mcx::client_rules::SubchannelHold hold;
+  check(hold.at(1000) == 160, "the wait starts at 160 ms");
+  hold.late(1000);
+  hold.late(1100);
+  check(hold.at(1200) == 320 && hold.at(11100) == 240 && hold.at(11200) == 240 && hold.at(21100) == 160 &&
+            hold.at(99999) == 160,
+        "the wait follows the delay");
+  for (int packet = 0; packet < 20; ++packet) hold.late(100000);
+  check(hold.at(100001) == 640, "the wait has a limit");
 
   // RFC 6263 section 4.6: the RTP fixed header, version 2, a payload type the session did not negotiate.
   const auto rtp = mcx::client_rules::rtp_keepalive(96, 0x01020304);

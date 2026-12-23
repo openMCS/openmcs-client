@@ -454,6 +454,9 @@ void Client::release(std::optional<std::uint16_t> revoke_indicator) {
   release_dual_ = talking_ && client_rules::release_dual_floor(revoke_indicator, granted_dual_);
   granted_dual_ = false;
   next_floor_priority_.reset();
+  // The end of the speech that did not fill a packet of the peer's "a=ptime"; not after a Floor Revoke.
+  if (talking_ && !revoke_indicator) send_pending_speech();
+  pending_speech_.clear();
   talking_ = requesting_ = false;
   floor_overridden_ = floor_overriding_ = false; // clause 6.2.4.5.3 steps 2 and 3
   live_talk_ = false;
@@ -1016,18 +1019,27 @@ void Client::audio_packet(const Datagram &datagram, bool multicast) {
   }
   if (talker) {
     if (!talker->codec) talker->codec = std::make_unique<AmrWbCodec>();
-    auto pcm = talker->codec->decode(unpack_amr_wb(rtp.payload, local_.octet_aligned));
-    capture_speech(pcm, ssrc, sender, monotonic_ms());
+    if (talker->last && !client_rules::rtp_sequence_newer(rtp.sequence, talker->last->sequence)) {
+      status_["rtp_late_dropped"] = status_.value("rtp_late_dropped", 0ULL) + 1; // its place is filled already
+      return;
+    }
+    for (auto &pcm : decode_speech(*talker->codec, talker->last, rtp, true)) {
+      capture_speech(pcm, ssrc, sender, monotonic_ms());
+      talker->frames.push_back(std::move(pcm));
+    }
     ++talker->packets;
-    talker->frames.push_back(std::move(pcm));
     mix_talkers(false);
     status_["received_packets"] = status_["received_packets"].get<unsigned>() + 1;
     return;
   }
-  conceal_lost_speech(datagram.bytes, sender, monotonic_ms()); // media.reorder_ms: silence for the frames lost
-  auto pcm = codec_.decode(unpack_amr_wb(rtp.payload, local_.octet_aligned));
-  capture_speech(pcm, receive_ssrc_, sender, monotonic_ms()); // media.speech_dir: for an agent
-  deliver_received_audio(pcm);
+  // Decoded after a newer one of its talker (status "rtp_out_of_order"): what reordering leaves when it is off.
+  if (last_decoded_rtp_ && last_decoded_rtp_->ssrc == rtp.ssrc &&
+      !client_rules::rtp_sequence_newer(rtp.sequence, last_decoded_rtp_->sequence))
+    status_["rtp_out_of_order"] = status_.value("rtp_out_of_order", 0ULL) + 1;
+  for (const auto &pcm : decode_speech(codec_, last_decoded_rtp_, rtp, multicast_socket_ || unicast_reorder_ms())) {
+    capture_speech(pcm, receive_ssrc_, sender, monotonic_ms()); // media.speech_dir: for an agent
+    deliver_received_audio(pcm);
+  }
   status_["received_packets"] = status_["received_packets"].get<unsigned>() + 1;
   if (multicast) status_["multicast_received_packets"] = status_.value("multicast_received_packets", 0ULL) + 1;
   if (!held_rtp_.empty()) release_held_rtp(monotonic_ms());

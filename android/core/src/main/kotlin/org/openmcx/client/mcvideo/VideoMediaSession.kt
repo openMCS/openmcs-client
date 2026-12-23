@@ -17,6 +17,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.openmcx.client.media.AmrWb
 import org.openmcx.client.media.AudioDevices
 import org.openmcx.client.media.JitterBuffer
+import org.openmcx.client.media.SpeechPacketizer
 import org.openmcx.client.media.RtpPacket
 import org.openmcx.client.media.SpeechCodecFactory
 import org.openmcx.client.media.VideoCapture
@@ -287,7 +288,7 @@ class VideoMediaSession(
                 while (isActive && idle < 50) {
                     val frame = when (val p = jitter.pull()) {
                         is JitterBuffer.Pull.Frame -> { idle = 0; dec.decode(p.frame) }
-                        JitterBuffer.Pull.Lost -> { idle = 0; dec.decode(null) }
+                        JitterBuffer.Pull.Lost, JitterBuffer.Pull.Comfort -> { idle = 0; dec.decode(null) }
                         JitterBuffer.Pull.Silence -> { idle++; null }
                     }
                     if (frame != null) out.write(frame)
@@ -354,22 +355,20 @@ class VideoMediaSession(
         val audioTarget = InetSocketAddress(r.address, r.audioPort)
         val pcm = ShortArray(AmrWb.FRAME_SAMPLES)
         val limit = durationSeconds?.let { System.currentTimeMillis() + it * 1000L }
-        var first = true
+        val packets = SpeechPacketizer(r.ptime, r.octetAligned)
         try {
             while (currentCoroutineContext().isActive) {
                 if (r.transmissionControl && control.state.value != TxState.HAS_PERMISSION) break
                 if (limit != null && System.currentTimeMillis() >= limit) break
                 if (!source.read(pcm)) { delay(20); continue }
-                val frame = encoder.encode(pcm)
-                if (frame.ft == AmrWb.FT_NO_DATA) continue
-                val payload = AmrWb.pack(listOf(frame), r.octetAligned)
-                val clear = RtpPacket(r.audioPayloadType, audioSeq, audioTs, audioSsrc, payload, marker = first).encode()
+                val at = audioTs
+                audioTs = (audioTs + AmrWb.FRAME_SAMPLES) and 0xffffffffL
+                val speech = packets.add(encoder.encode(pcm), at) ?: continue
+                val clear = RtpPacket(r.audioPayloadType, audioSeq, speech.timestamp, audioSsrc, speech.payload, marker = speech.marker).encode()
                 val bytes = protection.let { if (it == null) clear else it.protectRtp(clear) }
                 if (bytes != null) runCatching { ports.audio.send(DatagramPacket(bytes, bytes.size, audioTarget)) }
                 stats.audioSent.incrementAndGet()
                 audioSeq = (audioSeq + 1) and 0xffff
-                audioTs = (audioTs + AmrWb.FRAME_SAMPLES) and 0xffffffffL
-                first = false
             }
         } finally {
             source.close(); encoder.close()

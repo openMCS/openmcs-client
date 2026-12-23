@@ -263,6 +263,7 @@ class Client {
     answer.floor_priority = parameters.floor_priority;
     answer.granted = answer.implicit_request = false;
     answer.granted_audio_ssrc = 0;
+    answer.mode_set = offer.mode_set; // RFC 4867 section 8.3.1: an offered mode-set is returned unmodified
     return answer;
   }
 
@@ -514,6 +515,13 @@ class Client {
   // group call (Floor Taken with the I-bit: List of Granted Users, List of SSRCs, List of Functional Aliases, List of
   // Locations) or a dual floor (Floor Taken with the G-bit: the overriding talker next to the overridden one). Each
   // talker's audio is decoded with its own decoder and mixed (mcptt/live_audio.cpp); status "talkers".
+  // The last packet decoded of a received speech stream (decode_speech).
+  struct DecodedRtp {
+    std::uint32_t ssrc;
+    std::uint16_t sequence;
+    std::uint32_t expected;     // the timestamp right after its last frame
+    bool comfort_noise = false; // its last frame is of a pause (SID or NO_DATA)
+  };
   struct Talker {
     std::string user, functional_alias;
     std::uint32_t ssrc = 0;
@@ -522,6 +530,7 @@ class Client {
     std::uint64_t packets = 0;
     std::unique_ptr<AmrWbCodec> codec;
     std::deque<std::vector<std::int16_t>> frames;
+    std::optional<DecodedRtp> last; // the last packet decoded
   };
   std::vector<Talker> talkers_;
   // TS 24.380 clauses 6.2.4.3.8 and 6.2.4.3.9: the user asked the server to stop the unicast media (status
@@ -3631,17 +3640,14 @@ private:
 
   [[nodiscard]] bool duplicate_rtp(std::span<const std::uint8_t> packet, bool multicast);
 
-  // Reordering and loss concealment of the speech received by unicast (media.reorder_ms, default 160; 0: off): how
-  // long a packet that comes ahead of a gap waits for the missing ones, the last packet decoded, and the silence in
-  // place of the lost ones.
+  // Reordering and loss concealment of the received speech (media.reorder_ms for unicast, default 160; 0: off; adapted
+  // to the delay on a subchannel): how long a packet that comes ahead of a gap waits for the missing ones, and the last
+  // packet decoded, after which the decoder fills what is missing (decode_speech).
   [[nodiscard]] std::uint64_t unicast_reorder_ms() const;
-  struct DecodedRtp {
-    std::uint32_t ssrc;
-    std::uint16_t sequence;
-    std::uint32_t timestamp;
-  };
   std::optional<DecodedRtp> last_decoded_rtp_;
-  void conceal_lost_speech(std::span<const std::uint8_t> packet, const std::string &sender, std::uint64_t now);
+  client_rules::SubchannelHold subchannel_hold_;
+  [[nodiscard]] std::vector<std::vector<std::int16_t>> decode_speech(AmrWbCodec &codec, std::optional<DecodedRtp> &last,
+                                                                     const RtpPacket &rtp, bool fill_losses);
 
   // RFC 6263 keepalives of a client behind a NAT (media.nat_keepalive_s, off unless configured), which open and keep
   // the NAT's bindings of its speech and floor control ports, for a server that latches to them (RFC 4961).
@@ -3813,6 +3819,13 @@ private:
   void speech_tick(std::uint64_t now);
   // One 20 ms speech frame as AMR-WB in RTP to the call's media address.
   void send_speech_frame(const std::array<std::int16_t, 320> &frame, bool marker, std::uint64_t now);
+
+  // The encoded frames waiting for a packet of the peer's "a=ptime", the RTP timestamp of the first, and whether the
+  // next packet starts a talkspurt.
+  std::vector<std::vector<std::uint8_t>> pending_speech_;
+  std::uint32_t pending_timestamp_ = 0;
+  bool talkspurt_ = true;
+  void send_pending_speech();
   // The status file and the received audio, every 200 ms.
   void save_status(std::uint64_t now);
   // Floor participant and priority state of the status file.

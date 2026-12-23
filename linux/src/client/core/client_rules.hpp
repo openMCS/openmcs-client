@@ -469,23 +469,41 @@ struct RtpReceiveWindow {
 };
 
 //------------------------------------------------------------------------------
-// Loss concealment of received speech (OpenMCS, media.reorder_ms; RFC 3550 section 6.4.1 counts a packet lost by the
-// gap in the sequence numbers): how many 20 ms frames were lost between the last packet decoded of an SSRC and the
-// next one, to be replaced by silence so that the speech keeps its timing. Nothing when the packets follow each
-// other, when the gap is longer than [limit] frames, or when the RTP timestamps (RFC 3550 section 5.1: the sampling
-// instant, 320 units of the 16 kHz clock for each 20 ms frame, RFC 4867 section 4.1) do not advance by one frame for
-// each sequence number: then the missing packets were not each one frame of this speech. The time of arrival does
-// not count: a network or a sender that stalls delivers the packets after a gap late and at once, and the frames
-// lost before them are lost all the same.
-inline unsigned rtp_frames_to_conceal(std::uint16_t previous, std::uint16_t sequence, std::uint32_t previous_timestamp,
-                                      std::uint32_t timestamp, unsigned limit = 50) {
+// The 20 ms frames of speech missing between the last packet decoded of an SSRC and the next one, by the RTP
+// timestamps (RFC 3550 section 5.1: the sampling instant, 320 units of the 16 kHz clock for each frame, RFC 4867
+// section 4.1), whatever the number of frames in a packet: `expected` is the timestamp right after the last frame
+// decoded. They were lost when sequence numbers are missing too, else not sent (a pause of discontinuous transmission,
+// TS 26.193). Nothing for an older packet or a copy, for a gap longer than [limit] frames, and for one that is not
+// of whole frames. The time of arrival does not count: a network or a sender that stalls delivers the packets after a
+// gap late and at once, and the frames missing before them are missing all the same.
+inline unsigned rtp_frames_missing(std::uint16_t previous, std::uint16_t sequence, std::uint32_t expected,
+                                   std::uint32_t timestamp, unsigned limit = 50) {
   constexpr std::uint32_t frame_units = 320;
   if (!rtp_sequence_newer(sequence, previous)) return 0;
-  const auto step = static_cast<std::uint16_t>(sequence - previous);
-  if (step < 2 || step - 1U > limit) return 0;
-  if (static_cast<std::uint32_t>(timestamp - previous_timestamp) != step * frame_units) return 0;
-  return step - 1U;
+  const auto gap = static_cast<std::uint32_t>(timestamp - expected);
+  return gap % frame_units == 0 && gap / frame_units <= limit ? gap / frame_units : 0;
 }
+
+//------------------------------------------------------------------------------
+// How long a packet that comes ahead of a gap waits on an MBMS subchannel (TS 26.179 clause 4.1.4: a de-jitter buffer
+// for the jitter of MBMS), adapted to the delay seen: longer after each packet that came too late, up to a limit, and
+// step by step back after a time without one.
+struct SubchannelHold {
+  static constexpr std::uint64_t shortest_ms = 160, longest_ms = 640, step_ms = 80, calm_ms = 10000;
+  std::uint64_t hold_ms = shortest_ms, changed = 0;
+
+  void late(std::uint64_t now) {
+    hold_ms = std::min(longest_ms, hold_ms + step_ms);
+    changed = now;
+  }
+  std::uint64_t at(std::uint64_t now) {
+    if (hold_ms > shortest_ms && now >= changed + calm_ms) {
+      hold_ms -= step_ms;
+      changed = now;
+    }
+    return hold_ms;
+  }
+};
 
 //------------------------------------------------------------------------------
 // RFC 6263 section 4.6: an RTP keepalive, the fixed header (RFC 3550 section 5.1) with a payload type that the

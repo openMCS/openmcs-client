@@ -59,6 +59,29 @@ class McpttSdpTest {
     }
 
     /** TS 24.380 §14.2.2: `mc_queueing` offered when we queue, answered only when both sides support it. */
+    /** RFC 3264 §6.1, RFC 4867 §8.1: of a list the first AMR-WB format this client can decode; none: refused (488). */
+    @Test fun speechFormatChosenFromSeveral() {
+        fun sdp(formats: String, attributes: String, proto: String = "RTP/AVP", time: String = "") =
+            "v=0\r\no=- 5 1 IN IP4 172.20.0.5\r\ns=MCPTT\r\nc=IN IP4 172.20.0.5\r\nt=0 0\r\nm=audio 3000 $proto $formats\r\n" +
+                attributes.split('|').joinToString("") { "a=$it\r\n" } + time
+        fun chosen(formats: String, attributes: String, proto: String = "RTP/AVP") = McpttSdp.remote(sdp(formats, attributes, proto)).let { it.payloadType to it.octetAligned }
+        fun refused(formats: String, attributes: String) = org.junit.Assert.assertThrows(SdpNegotiationError::class.java) { McpttSdp.remote(sdp(formats, attributes)) }
+        assertEquals(97 to false, chosen("98 97 101", "rtpmap:98 EVS/16000|rtpmap:97 amr-wb/16000|rtpmap:101 telephone-event/16000"))
+        assertEquals(97 to true, chosen("97 96", "rtpmap:96 AMR-WB/16000/1|rtpmap:97 AMR-WB/16000/1|fmtp:97 octet-align=1"))
+        assertEquals(96 to false, chosen("97 96", "rtpmap:96 AMR-WB/16000/1|rtpmap:97 AMR-WB/16000/1|fmtp:97 octet-align=1", "RTP/SAVP"))
+        assertEquals(96 to false, chosen("97 96", "rtpmap:96 AMR-WB/16000/1|rtpmap:97 AMR-WB/16000/2"))
+        for (option in listOf("crc=1", "robust-sorting=1", "interleaving=30")) {
+            refused("96", "rtpmap:96 AMR-WB/16000/1|fmtp:96 octet-align=1;$option")
+            assertEquals(97 to true, chosen("96 97", "rtpmap:96 AMR-WB/16000/1|fmtp:96 octet-align=1;$option|rtpmap:97 AMR-WB/16000/1|fmtp:97 octet-align=1;crc=0"))
+        }
+        refused("0", "rtpmap:0 PCMU/8000")
+        // RFC 4867 §8.3.1: the offered mode-set comes back unmodified; the peer's ptime within its maxptime.
+        val offer = McpttSdp.remote(sdp("96", "rtpmap:96 AMR-WB/16000/1|fmtp:96 mode-set=0,1,2", time = "a=ptime:70\r\na=maxptime:40\r\n"))
+        assertEquals(40, offer.ptime)
+        assertTrue(McpttSdp.answer(offer, local).contains("a=fmtp:96 octet-align=0;mode-set=0,1,2;mode-change-capability=2;max-red=0\r\n"))
+        assertEquals(20, McpttSdp.remote(McpttSdp.offer(local)).ptime)
+    }
+
     @Test fun queueing() {
         val offer = McpttSdp.offer(local.copy(queueing = true))
         assertTrue(offer.contains("a=fmtp:MCPTT mc_floor_ssrc=111;mc_queueing\r\n"))

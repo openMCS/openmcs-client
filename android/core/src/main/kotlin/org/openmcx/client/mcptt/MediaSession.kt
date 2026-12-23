@@ -19,6 +19,7 @@ import org.openmcx.client.media.AudioDevices
 import org.openmcx.client.media.AudioSink
 import org.openmcx.client.media.AudioSource
 import org.openmcx.client.media.JitterBuffer
+import org.openmcx.client.media.SpeechPacketizer
 import org.openmcx.client.media.RtpPacket
 import org.openmcx.client.media.SpeechCodecFactory
 import java.net.DatagramPacket
@@ -291,7 +292,7 @@ class MediaSession(
                 while (isActive && idle < 50) { // stop after 1 s without frames
                     val frame = when (val p = jitter.pull()) {
                         is JitterBuffer.Pull.Frame -> { idle = 0; dec.decode(p.frame) }
-                        JitterBuffer.Pull.Lost -> { idle = 0; dec.decode(null) }
+                        JitterBuffer.Pull.Lost, JitterBuffer.Pull.Comfort -> { idle = 0; dec.decode(null) }
                         JitterBuffer.Pull.Silence -> { idle++; null }
                     }
                     if (frame != null) {
@@ -352,25 +353,26 @@ class MediaSession(
         val target = InetSocketAddress(r.address, r.audioPort)
         val pcm = ShortArray(AmrWb.FRAME_SAMPLES)
         val limit = durationSeconds?.let { System.currentTimeMillis() + it * 1000L }
-        var first = true
+        val packets = SpeechPacketizer(r.ptime, r.octetAligned)
+        fun send(speech: SpeechPacketizer.Packet?) {
+            speech ?: return
+            val clear = RtpPacket(r.payloadType, sequence, speech.timestamp, ssrc, speech.payload, marker = speech.marker).encode()
+            val packet = protection.let { if (it == null) clear else it.protectRtp(clear) }
+            if (packet != null) ports.audio.send(DatagramPacket(packet, packet.size, target))
+            if (burst.startedAt == 0L) burst.startedAt = System.currentTimeMillis()
+            burst.payloadHashes += hash(speech.payload)
+            sequence = (sequence + 1) and 0xffff
+        }
         try {
             while (currentCoroutineContext().isActive && (duplex || floor.state.value == FloorState.HAS_PERMISSION)) {
                 if (!source.read(pcm)) break
                 if (!currentCoroutineContext().isActive) break
                 if (limit != null && System.currentTimeMillis() >= limit) break
-                if (muted) { timestamp = (timestamp + AmrWb.FRAME_SAMPLES) and 0xffffffffL; first = true; continue }
-                val frame = encoder.encode(pcm)
-                if (frame.ft == AmrWb.FT_NO_DATA) continue
-                val payload = AmrWb.pack(listOf(frame), r.octetAligned)
-                val clear = RtpPacket(r.payloadType, sequence, timestamp, ssrc, payload, marker = first).encode()
-                val packet = protection.let { if (it == null) clear else it.protectRtp(clear) }
-                if (packet != null) ports.audio.send(DatagramPacket(packet, packet.size, target))
-                if (first) burst.startedAt = System.currentTimeMillis()
-                burst.payloadHashes += hash(payload)
-                sequence = (sequence + 1) and 0xffff
+                val at = timestamp
                 timestamp = (timestamp + AmrWb.FRAME_SAMPLES) and 0xffffffffL
-                first = false
+                send(if (muted) packets.pause() else packets.add(encoder.encode(pcm), at))
             }
+            if (duplex || floor.state.value == FloorState.HAS_PERMISSION) send(packets.flush())
         } finally {
             source.close()
         }

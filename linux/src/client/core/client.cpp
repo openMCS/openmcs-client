@@ -167,35 +167,55 @@ void Client::speech_tick(std::uint64_t now) {
 }
 
 //------------------------------------------------------------------------------
-// Helper: one 20 ms frame of this user's speech as AMR-WB (RFC 4867) in RTP to the call's media address,
-// SRTP-protected in a protected call (TS 33.180 clause 7.5); the next frame is due 20 ms later.
+// Helper: one 20 ms frame of this user's speech as AMR-WB, sent once the packet has the milliseconds the peer's
+// "a=ptime" asks for (send_pending_speech); the next frame is due 20 ms later. With media.dtx (default off) silence is
+// not sent but as comfort noise parameters (TS 26.193, TS 26.194: source controlled rate operation).
 void Client::send_speech_frame(const std::array<std::int16_t, 320> &frame, bool marker, std::uint64_t now) {
+  if (marker) {
+    pending_speech_.clear();
+    talkspurt_ = true;
+  }
+  if (pending_speech_.empty()) pending_timestamp_ = timestamp_;
+  timestamp_ += 320;
+  // TS 26.179 clause 4.1.3: the configured mode, within the peer's mode-set (RFC 4867 section 8.1).
+  const auto &media = cfg_.at("media");
+  const auto mode = amr_wb_send_mode(media.value("mode", 0), remote_->mode_set);
+  pending_speech_.push_back(codec_.encode(frame, mode, media.value("dtx", false)));
+  if (pending_speech_.size() * 20 >= remote_->ptime) send_pending_speech();
+  next_audio_ += 20;
+  if (next_audio_ + 200 < now) next_audio_ = now + 20;
+}
+
+//------------------------------------------------------------------------------
+// Helper: the encoded frames waiting, as one RTP packet (RFC 4867) to the call's media address, SRTP-protected in a
+// protected call (TS 33.180 clause 7.5); nothing when all of them are of a pause (NO_DATA).
+void Client::send_pending_speech() {
+  constexpr std::uint8_t no_data = 15;
+  auto frames = std::exchange(pending_speech_, {});
+  const auto type = [](const std::vector<std::uint8_t> &frame) { return (frame.front() >> 3U) & 0x0fU; };
+  while (!frames.empty() && type(frames.back()) == no_data) frames.pop_back();
+  if (frames.empty() || !remote_) return;
+  const bool speech = std::ranges::any_of(frames, [](const auto &frame) { return !amr_wb_comfort_noise(frame); });
   RtpPacket rtp;
   rtp.payload_type = remote_->payload_type;
   rtp.sequence = sequence_++;
-  rtp.timestamp = timestamp_;
-  timestamp_ += 320;
+  rtp.timestamp = pending_timestamp_;
   rtp.ssrc = audio_ssrc_;
-  rtp.marker = marker;
-  // TS 26.179 clause 4.1.3: the configured mode, within the peer's mode-set (RFC 4867 section 8.1).
-  const auto mode = amr_wb_send_mode(cfg_.at("media").value("mode", 0), remote_->mode_set);
-  rtp.payload = pack_amr_wb(codec_.encode(frame, mode), remote_->octet_aligned);
+  // RFC 3551 section 4.1: the marker bit on the first packet of a talkspurt, after a pause too.
+  rtp.marker = speech && std::exchange(talkspurt_, false);
+  if (!speech) talkspurt_ = true;
+  rtp.payload = pack_amr_wb_frames(frames, remote_->octet_aligned);
   auto bytes = encode_rtp(rtp);
-  bool send = true;
   if (protected_media()) try {
       bytes = protection_.protect_media(bytes, user());
     } catch (const PacketKeyExpired &) {
       // TS 33.180 annex E.6.10: past the PCK's Expiry time the frame is not sent (never in the clear); the call
       // itself is left as it is.
-      send = false;
       status_["media_key_expired_packets"] = status_.value("media_key_expired_packets", 0ULL) + 1;
+      return;
     }
-  if (send) {
-    audio_.send(bytes, server_target(remote_->address, remote_->audio_port), remote_->audio_port);
-    status_["sent_packets"] = status_["sent_packets"].get<unsigned>() + 1;
-  }
-  next_audio_ += 20;
-  if (next_audio_ + 200 < now) next_audio_ = now + 20;
+  audio_.send(bytes, server_target(remote_->address, remote_->audio_port), remote_->audio_port);
+  status_["sent_packets"] = status_["sent_packets"].get<unsigned>() + 1;
 }
 
 //------------------------------------------------------------------------------

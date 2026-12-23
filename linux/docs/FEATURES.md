@@ -60,12 +60,17 @@ headless MC UE in a container, driven by commands. This page is a map, not a con
   reception control (TS 24.581). Another participant's transmission is announced by the Media Transmission
   Notification (clause 6.2.5.3.2): with automatic reception the client receives at once, with manual reception it
   sends Receive Media Request (unless `mcvideo.auto_receive` is false).
+- **Speech formats** (TS 26.179 clause 4.1.3, RFC 4867): the first usable AMR-WB format of an offer, bandwidth-efficient
+  or octet-aligned, with 1 to 12 frames in a packet; speech is sent in the configured mode (`media.mode`, default 0)
+  within the peer's `mode-set`, with the milliseconds in a packet its `a=ptime` asks for. `media.dtx` (off by default):
+  silence is not sent but as SID frames (TS 26.193, TS 26.194).
 - **Received speech** (RFC 3550 section 5.1): by unicast a speech packet that comes ahead of a gap waits for the
-  missing ones for `media.reorder_ms` (default 160; 0: off), so the speech is decoded in the order sent; a copy, or a
-  packet that comes after that wait, is dropped; each packet lost (a gap in the sequence numbers whose RTP timestamps
-  advance by one frame for each, whenever the next packet arrives) becomes 20 ms of silence in the received audio
-  (`received_wav`, `media.speech_dir`), which keeps its timing. Status: `rtp_reordered`, `rtp_concealed_frames`,
-  `rtp_late_dropped`, `rtp_duplicates_dropped`, `rtp_out_of_order`.
+  missing ones for `media.reorder_ms` (default 160; 0: off), over an MBMS subchannel for 160 to 640 ms, longer after
+  each packet that came too late; so the speech is decoded in the order sent. A copy, or a packet that comes after that
+  wait, is dropped. The decoder conceals the frames lost (TS 26.191), and fills a talker's pauses with comfort noise
+  (TS 26.192), by the RTP timestamps, whenever the next packet arrives; so the received audio (`received_wav`,
+  `media.speech_dir`, live audio, multi-talker mixing) keeps its timing. Status: `rtp_reordered`,
+  `rtp_concealed_frames`, `rtp_pause_frames`, `rtp_late_dropped`, `rtp_duplicates_dropped`, `rtp_out_of_order`.
 - **Behind a NAT** (RFC 6263 sections 4.3 and 4.6; off unless `media.nat_keepalive_s` is set): in an MCPTT call the
   client sends keepalives on its floor control and speech ports (an RTCP receiver report without report blocks,
   under the floor key when floor control is protected; an RTP header with a payload type the session does not use),

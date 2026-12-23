@@ -14,7 +14,9 @@ import java.util.TreeMap
  * returns the next frame, or null for a missing one (the decoder conceals it). The
  * target depth follows the observed interarrival jitter (RFC 3550 §6.4.1), between
  * [minDepth] and [maxDepth] frames. Frames that arrive after their playout time are
- * dropped and counted. Safe for one pushing and one pulling thread.
+ * dropped and counted. After a SID frame the talker pauses (discontinuous transmission, TS 26.193): the 20 ms without a
+ * frame are then [Pull.Comfort], comfort noise of the decoder, and playout goes on, up to [MAX_PAUSE] frames without
+ * another SID (one comes every 8). Safe for one pushing and one pulling thread.
  */
 class JitterBuffer(
     private val minDepth: Int = 2,
@@ -25,6 +27,8 @@ class JitterBuffer(
     private val frames = TreeMap<Long, AmrWb.Frame>()
     private var next: Long? = null // RTP timestamp of the next frame to play (unwrapped)
     private var playing = false
+    private var pause = 0 // while the talker pauses: the frames since the last SID, plus one
+    private var lastPlayed = Long.MIN_VALUE // RTP timestamp of the last frame played
     private var jitter = 0.0 // in timestamp units
     private var lastTransit: Long? = null
     private var highest: Long? = null
@@ -44,6 +48,8 @@ class JitterBuffer(
         val arrival = arrivalMs * clockRate / 1000
         lastTransit?.let { jitter += (Math.abs(arrival - ts - it) - jitter) / 16.0 }
         lastTransit = arrival - ts
+        // Speech after a pause whose comfort noise ran ahead of it (the network's delay grew) is not late: play it now.
+        if (pause > 1 && frames.isEmpty() && next != null && ts < next!! && ts > lastPlayed) next = ts
         packetFrames.forEachIndexed { i, frame ->
             val key = ts + i.toLong() * samplesPerFrame
             if (next != null && key < next!!) { late++; return@forEachIndexed }
@@ -63,18 +69,26 @@ class JitterBuffer(
             next = frames.firstKey()
         }
         val key = next ?: return Pull.Silence
-        if (frames.isEmpty()) { playing = false; next = null; return Pull.Silence }
+        if (frames.isEmpty() && (pause == 0 || pause > MAX_PAUSE)) { playing = false; next = null; pause = 0; return Pull.Silence }
         next = key + samplesPerFrame
         val frame = frames.remove(key)
+        if (frame != null) {
+            pause = if (frame.ft == AmrWb.FT_SID) 1 else 0
+            lastPlayed = key
+        }
         // Drop stale entries below the playout point, and shed depth when far above target.
         while (frames.isNotEmpty() && frames.firstKey() < next!!) { frames.pollFirstEntry(); late++ }
         if (frames.size > target + 2) { next = frames.firstKey() }
-        return if (frame != null) Pull.Frame(frame) else { concealed++; Pull.Lost }
+        return when {
+            frame != null -> Pull.Frame(frame)
+            pause > 0 -> { pause++; Pull.Comfort }
+            else -> { concealed++; Pull.Lost }
+        }
     }
 
     @Synchronized
     fun reset() {
-        frames.clear(); next = null; playing = false; lastTransit = null; highest = null; jitter = 0.0
+        frames.clear(); next = null; playing = false; pause = 0; lastPlayed = Long.MIN_VALUE; lastTransit = null; highest = null; jitter = 0.0
     }
 
     /** Extend 32-bit RTP timestamps to a monotonic 64-bit value. */
@@ -88,9 +102,12 @@ class JitterBuffer(
         return candidate
     }
 
+    private companion object { const val MAX_PAUSE = 25 }
+
     sealed interface Pull {
         data class Frame(val frame: AmrWb.Frame) : Pull
         data object Lost : Pull
+        data object Comfort : Pull
         data object Silence : Pull
     }
 }

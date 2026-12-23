@@ -43,6 +43,8 @@ void Client::start_live_transmission() {
   if (!live_) throw std::runtime_error("ptt live needs media.live");
   live_talk_ = true;
   live_in_.clear();
+  pending_speech_.clear();
+  talkspurt_ = true;
   transmit_.clear();
 }
 

@@ -166,8 +166,9 @@ Driven by the phone's position: the fused fix, or the debug override `location-p
 | PTT pressed while the call is set up: the Floor Request goes once the floor participant has started, if PTT is still held. A Floor Ack that cannot be sent does not stop the message's handling | TS 24.380 §6.2.4.3.5, §8.2.13 | `McpttService.pttPress`, `FloorParticipant` | `SessionRecoveryTest` |
 | Speech received in 'U: pending Release' is rendered; the rendering of received speech is reported to the debug control | TS 24.380 §6.2.4.6.6 | `FloorParticipant`, `MediaSession` | `FloorParticipantTest.mediaInPendingReleaseIsRendered`; not in a lab |
 | SDP without `mc_floor_ssrc` accepted; `mc_no_floor_ctrl` alone in a call over the pre-established session (its `m=application` kept) and on demand; an `m=` line the offer refuses or the client does not take answered with port 0 | TS 24.380 §14.2.6, §14.3.7, §14.3.8; RFC 3264 §6 | `McpttSdp`, `McpttPreSession` | `McpttSdpTest.anOfferWithoutFloorSsrc`, `theAnswerHasTheOffersMediaLines`, `McpttPreSessionTest.aCallWithoutFloorControlKeepsTheSessionsControlSection`, `aReInviteWithNoFloorControlAlone`, `aReInviteWithTheControlSectionRemoved`, `anOnDemandInviteWithNoFloorControl`; not in a lab |
-| RTP with the SSRC from Floor Granted; AMR-WB in bandwidth-efficient or octet-aligned form, CMR 15 | RFC 3550, RFC 4867 §4.3–4.4 | `media/Rtp.kt`, `media/AmrWb.kt`, `MediaSession.talk` | `MediaTest`; S2–S11 (payloads identical end to end) |
+| RTP with the SSRC from Floor Granted; AMR-WB in bandwidth-efficient or octet-aligned form, 1 to 12 frames in a packet as the peer's `a=ptime` asks, CMR 15; of several formats offered the first usable one, else 488; an offered `mode-set` returned unmodified | RFC 3550, RFC 4867 §4.3–4.4, §8.3.1; RFC 3264 §6.1; TS 26.179 §4.1.3 | `media/Rtp.kt`, `media/AmrWb.kt`, `media/SpeechFormat.kt`, `media/SpeechPacketizer.kt` | `MediaTest`, `McpttSdpTest`, `JitterBufferTest`; S2–S11 (payloads identical end to end) |
 | AMR-WB encoding and decoding | TS 26.171, 26.201 | `app/…/media/MediaCodecAmrWb.kt` | `MediaCodecAmrWbTest` (redroid and AVD) |
+| Pauses of discontinuous transmission received as comfort noise without a break in playout; the app cannot ask the phone's encoder for it, but sends what an encoder makes (SID, gaps) | TS 26.192, TS 26.193, TS 26.179 §4.1.1 | `media/JitterBuffer.kt`, `media/SpeechPacketizer.kt` | `JitterBufferTest` |
 | Playout with a jitter buffer and loss concealment | — | `media/JitterBuffer.kt`, `MediaSession` | `JitterBufferTest`; S9 |
 
 ## MCPTT priority state machines (annex G)
@@ -445,7 +446,6 @@ Code in `core/…/mcdata/IpConnectivity.kt`, `EnhancedStatus.kt`, `MessageStore.
     which grants the floor by Floor Granted and does not use `mc_granted`.
   - `mc_queueing` only when the MCPTT service configuration has a floor request queue (`<floor-control-queue>`); the
     lab enables it with `androidlab.py create --floor-queue`.
-  - One AMR-WB frame per RTP packet.
   - UPDATE rather than re-INVITE for session refresh.
   - `mcptt-client-id` in every INVITE.
   - SIP-If-Match on every re-publication.

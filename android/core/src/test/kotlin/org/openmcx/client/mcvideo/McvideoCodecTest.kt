@@ -227,6 +227,17 @@ class McvideoSdpTest {
         assertTrue(runCatching { McvideoSdp.remote(answer.replace("packetization-mode=1", "packetization-mode=0")) }.exceptionOrNull() is SdpNegotiationError)
     }
 
+    /** RFC 3264 §6.1: of several video formats the first H.264 one in packetization mode 1; none: refused (488). */
+    @Test fun videoFormatChosenFromSeveral() {
+        fun sdp(formats: String, vararg attributes: String) = "v=0\r\no=- 1 1 IN IP4 10.0.0.1\r\ns=-\r\nc=IN IP4 10.0.0.1\r\nt=0 0\r\n" +
+            "m=audio 3000 RTP/AVP 98 99\r\na=rtpmap:98 EVS/16000\r\na=rtpmap:99 AMR-WB/16000\r\na=fmtp:99 mode-set=0,2\r\n" +
+            "m=video 3002 RTP/AVP $formats\r\n" + attributes.joinToString("") { "a=$it\r\n" }
+        val r = McvideoSdp.remote(sdp("100 101 102", "rtpmap:100 H265/90000", "rtpmap:101 H264/90000", "fmtp:101 packetization-mode=0",
+            "rtpmap:102 h264/90000", "fmtp:102 profile-level-id=42e01f;packetization-mode=1"))
+        assertEquals(102, r.videoPayloadType); assertEquals(99, r.audioPayloadType); assertEquals(listOf(0, 2), r.modeSet)
+        org.junit.Assert.assertThrows(org.openmcx.client.mcptt.SdpNegotiationError::class.java) { McvideoSdp.remote(sdp("100", "rtpmap:100 H265/90000")) }
+    }
+
     @Test fun implicitRequestIsOffered() {
         assertTrue(McvideoSdp.offer(local.copy(implicitRequest = true)).contains("a=fmtp:MCVideo mc_transmission_ssrc=111;mc_implicit_request\r\n"))
         assertFalse(McvideoSdp.offer(local).contains("mc_implicit_request"))

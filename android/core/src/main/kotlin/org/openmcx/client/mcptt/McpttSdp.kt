@@ -4,7 +4,7 @@
 
 package org.openmcx.client.mcptt
 
-import org.openmcx.client.media.AmrWb
+import org.openmcx.client.media.SpeechFormat
 import org.openmcx.client.sdp.MediaDescription
 import org.openmcx.client.sdp.SessionDescription
 import java.security.SecureRandom
@@ -62,6 +62,8 @@ data class RemoteMedia(
     val floorControl: Boolean = true,
     /** The peer's AMR-WB `mode-set` (RFC 4867 §8.1); empty: every mode. */
     val modeSet: List<Int> = emptyList(),
+    /** The milliseconds of speech in a packet the peer asks for (`a=ptime`, RFC 4566 §6), whole frames of 20 ms. */
+    val ptime: Int = 20,
     /** The peer's `mc_queueing` (TS 24.380 §14.2.2): queued floor requests. */
     val queueing: Boolean = false,
     /** RTP/SAVP audio, and the base64 MIKEY message of `a=key-mgmt:mikey` (RFC 4567), if any. */
@@ -119,12 +121,14 @@ object McpttSdp {
         @Synchronized fun next(address: String): String = "- $sessionId ${++version} IN IP4 $address"
     }
 
-    private fun audio(local: LocalMedia, pt: Int, octetAligned: Boolean) = MediaDescription(
+    private fun audio(local: LocalMedia, pt: Int, octetAligned: Boolean, modeSet: List<Int> = emptyList()) = MediaDescription(
         "audio", local.audioPort, if (local.protected) "RTP/SAVP" else "RTP/AVP", listOf(pt.toString()), info = "speech",
         attributes = listOf(
             "rtpmap" to "$pt AMR-WB/16000/1",
-            // TS 26.179 §4.1.3: mode-change-capability 2, max-red 0, ptime 20 and maxptime 240 offered, no mode-set.
-            "fmtp" to "$pt octet-align=${if (octetAligned) 1 else 0};mode-change-capability=2;max-red=0",
+            // TS 26.179 §4.1.3: mode-change-capability 2, max-red 0, ptime 20 and maxptime 240 offered, no mode-set;
+            // RFC 4867 §8.3.1: an answer returns the offered one unmodified.
+            "fmtp" to "$pt octet-align=${if (octetAligned) 1 else 0}" + (if (modeSet.isEmpty()) "" else ";mode-set=${modeSet.joinToString(",")}") +
+                ";mode-change-capability=2;max-red=0",
             "ptime" to "20",
             "maxptime" to "240",
             "rtcp" to (local.audioPort + 1).toString(),
@@ -179,7 +183,7 @@ object McpttSdp {
         origin = origin.next(local.address),
         connection = "IN IP4 ${local.address}",
         media = answerSections(offer.sections,
-            audio(local.copy(direction = answerDirection(offer.direction, local.direction)), offer.payloadType, offer.octetAligned),
+            audio(local.copy(direction = answerDirection(offer.direction, local.direction)), offer.payloadType, offer.octetAligned, offer.modeSet),
             // TS 24.380 §14.2.6, §14.3.7: an offer with "mc_no_floor_ctrl" (a call over a pre-established session
             // without floor control) is answered with it and none of the floor control attributes.
             if (offer.floorControl && local.floorControl) floor(local.copy(noFloorControl = offer.noFloorControl), offer.floorPriority,
@@ -204,16 +208,14 @@ object McpttSdp {
         val audio = audioOf(session.media) ?: throw SdpNegotiationError("no audio stream")
         // No floor control stream: a private call without floor control (§11.1.2).
         val floor = floorOf(session.media)
-        val pt = audio.formats.firstOrNull { audio.rtpmap[it.toIntOrNull()]?.startsWith("AMR-WB/16000", true) == true }?.toInt()
-            ?: throw SdpNegotiationError("no AMR-WB payload type")
-        val fmtp = params(audio.fmtp(pt.toString()) ?: "")
+        val format = try { SpeechFormat.choose(audio) } catch (e: IllegalArgumentException) { throw SdpNegotiationError(e.message ?: "mode-set") }
+            ?: throw SdpNegotiationError("no AMR-WB format this client can use")
         val floorParams = params(floor?.fmtp("MCPTT") ?: "")
         val ssrc = if ("mc_floor_ssrc" !in floorParams) null
             else floorParams["mc_floor_ssrc"]?.toLongOrNull() ?: throw SdpNegotiationError("invalid mc_floor_ssrc")
         val address = session.address(audio) ?: throw SdpNegotiationError("no connection address")
-        val modeSet = try { AmrWb.modeSet(fmtp["mode-set"]) } catch (e: IllegalArgumentException) { throw SdpNegotiationError(e.message ?: "mode-set") }
-        return RemoteMedia(address, audio.port, floor?.port ?: 0, pt, fmtp["octet-align"] == "1", ssrc, floorParams["mc_priority"]?.toIntOrNull(),
-            floorControl = floor != null, modeSet = modeSet, queueing = floor != null && "mc_queueing" in floorParams,
+        return RemoteMedia(address, audio.port, floor?.port ?: 0, format.payloadType, format.octetAligned, ssrc, floorParams["mc_priority"]?.toIntOrNull(),
+            floorControl = floor != null, modeSet = format.modeSet, ptime = format.ptime, queueing = floor != null && "mc_queueing" in floorParams,
             protected = audio.proto == "RTP/SAVP",
             implicitRequest = floor != null && "mc_implicit_request" in floorParams,
             granted = floor != null && "mc_granted" in floorParams,
