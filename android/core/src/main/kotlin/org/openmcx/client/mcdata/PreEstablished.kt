@@ -17,6 +17,8 @@ import org.openmcx.client.body.Multipart
 import org.openmcx.client.body.Part
 import org.openmcx.client.body.ResourceLists
 import org.openmcx.client.client.Icsi
+import org.openmcx.client.ice.IceSdp
+import org.openmcx.client.msrp.IceTcpConfig
 import org.openmcx.client.msrp.MsrpMessage
 import org.openmcx.client.sip.Dialog
 import org.openmcx.client.sip.NameAddr
@@ -44,8 +46,12 @@ import org.openmcx.client.sip.SipResponse
 // MCData is authorised again on the new registration [resume] refreshes it with the new Contact (a target refresh,
 // RFC 3261 §12.2), or, refused, releases it and establishes a new one.
 //
-// Not implemented: ICE connectivity checks (the answer of the OpenMCS server carries no ICE attributes, which turns ICE
-// off, RFC 8839 §4.2.3), FD over the session other than an ad hoc group's (TS 24.282 has none). The priority states of §6.2.8 (MDEG, MDEGC, MDIG,
+// ICE (§18.3.2.1 steps 1, 10 and the 2xx; RFC 8839, RFC 6544): an answer with ICE has its candidate evaluated at once
+// ([evaluateIce]), this client controlling, and every connection of a communication over the session then starts with its
+// checks ([iceConfig], IceSocket). An answer without ICE turns it off (RFC 8839 §4.2.3). Only the answer's default
+// candidate is evaluated: another one would need a further offer.
+//
+// Not implemented: FD over the session other than an ad hoc group's (TS 24.282 has none). The priority states of §6.2.8 (MDEG, MDEGC, MDIG,
 // MDIGC, MDEPC, MDEPP) are the media service's ([McdataPriority]), as on demand.
 //
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 24.582 V19.0.0 (Rel-19), RFC 3515, RFC 4488, RFC 4538, RFC 2392,
@@ -74,6 +80,8 @@ data class PreSessionStatus(
     val reestablished: Int = 0,
     val error: String? = null,
     val releaseReason: String? = null,
+    /** ICE of the session's MSRP connection: null (none), checking, completed, failed. */
+    val ice: String? = null,
 )
 
 class McdataPreSession internal constructor(private val s: McdataMediaService.Internals) {
@@ -105,12 +113,13 @@ class McdataPreSession internal constructor(private val s: McdataMediaService.In
     @Volatile private var reestablished = 0
     @Volatile private var error: String? = null
     @Volatile private var releaseReason: String? = null
+    @Volatile private var ice: String? = null
     @Volatile private var outcome: CompletableDeferred<McdataInfo?>? = null
     private var refresher: Job? = null
 
     private fun publish() {
         _status.value = PreSessionStatus(phase, uri, dialog?.callId, communication, communicationUri, current?.id, lastState,
-            established, terminated, remote?.setup, sessionExpires, refreshes, resumed, reestablished, error, releaseReason)
+            established, terminated, remote?.setup, sessionExpires, refreshes, resumed, reestablished, error, releaseReason, ice)
     }
 
     /**
@@ -124,7 +133,36 @@ class McdataPreSession internal constructor(private val s: McdataMediaService.In
 
     /** TS 24.282 §18.3.1.1 (an offer, "actpass") or §18.3.1.2 (an answer, "active": this client connects). */
     internal fun media(setup: String, direction: String = "sendrecv"): MsrpMedia =
-        (local ?: throw SdsError("no pre-established session")).copy(setup = setup, direction = direction)
+        (local ?: throw SdsError("no pre-established session")).let {
+            it.copy(setup = setup, direction = direction, ice = it.ice.takeIf { remote == null || remote?.ice != null })
+        }
+
+    /** The credentials of both sides, when the offer and the answer have ICE (RFC 8839 §4.2.3; an ICE mismatch is none, §4.2.5). */
+    internal fun iceConfig(): IceTcpConfig? {
+        val answer = remote ?: return null
+        val ours = local?.ice?.let { runCatching { IceSdp.parse(it) }.getOrNull() } ?: return null
+        val theirs = answer.ice?.let { runCatching { IceSdp.parse("m=message\r\n$it") }.getOrNull() } ?: return null
+        if (answer.setup != "active" && theirs.message.none { it.address == answer.address && it.port == answer.port }) return null
+        return IceTcpConfig(ours.ufrag, ours.pwd, theirs.ufrag, theirs.pwd)
+    }
+
+    /**
+     * RFC 6544 §7 with TS 24.282 §18.3.2.1 (2xx): this client connects to the participating function's passive candidate,
+     * checks the pair and nominates it. A failure is told; the communications still try their own connection.
+     */
+    private fun evaluateIce() {
+        val config = iceConfig() ?: return
+        val answer = remote ?: return
+        if (answer.setup != "passive") return
+        ice = "checking"
+        s.scope.launch {
+            val failed = runCatching { s.connector.evaluate(answer.address, answer.port, config) }.exceptionOrNull()
+            if (remote !== answer) return@launch
+            ice = if (failed == null) "completed" else "failed"
+            s.event("pre-established session ICE $ice" + (failed?.let { ": ${it.message}" } ?: ""))
+            publish()
+        }
+    }
 
     // Establishment (TS 24.282 §18.3.2.1).
 
@@ -144,7 +182,7 @@ class McdataPreSession internal constructor(private val s: McdataMediaService.In
     }
 
     private suspend fun establishLocked() {
-        phase = "establishing"; error = null; releaseReason = null; communication = null; current = null
+        phase = "establishing"; error = null; releaseReason = null; ice = null; communication = null; current = null
         val address = peer.localAddress()
         listening?.close()
         // RFC 4975 §14: msrps when this client asks for TLS ([McdataMediaService.msrps]), its certificate's fingerprint
@@ -174,6 +212,7 @@ class McdataPreSession internal constructor(private val s: McdataMediaService.In
         }.getOrNull()
         timer(response.headers["Session-Expires"], ourRequest = true)
         phase = "established"
+        evaluateIce()
         publish()
         s.event("pre-established session $uri established (answer a=setup:${remote?.setup})")
     }

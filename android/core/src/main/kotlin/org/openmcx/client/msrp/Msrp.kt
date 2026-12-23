@@ -14,7 +14,17 @@ import java.security.SecureRandom
 class MsrpError(message: String, val status: Int? = null) : Exception(message)
 
 /** RFC 4975 §6: an `msrp` or `msrps` URI, `msrp[s]://host[:port]/session;transport`. */
-data class MsrpUri(val host: String, val port: Int, val session: String, val transport: String = "tcp", val secure: Boolean = false) {
+data class MsrpUri(
+    val host: String, val port: Int, val session: String, val transport: String = "tcp", val secure: Boolean = false,
+    /**
+     * RFC 4975 §8.2: the further URIs of an `a=path` this one is the first of, the hops after a relay (TS 24.282
+     * §9.2.3.3.1: the participating function's MSRP URI before the received one).
+     */
+    val beyond: List<MsrpUri> = emptyList(),
+) {
+    /** RFC 4975 §7.1: the To-Path of a request to this peer. */
+    val path: List<MsrpUri> get() = listOf(copy(beyond = emptyList())) + beyond
+
     fun text(): String = (if (secure) "msrps://" else "msrp://") + host + (if (port > 0) ":$port" else "") +
         (if (session.isNotEmpty()) "/$session" else "") + ";" + transport
 
@@ -25,6 +35,8 @@ data class MsrpUri(val host: String, val port: Int, val session: String, val tra
 
     companion object {
         fun parse(text: String): MsrpUri {
+            val hops = text.trim().split(' ').filter { it.isNotEmpty() }
+            if (hops.size > 1) return parse(hops.first()).copy(beyond = hops.drop(1).map { parse(it) })
             var rest = text.trim()
             val secure = when {
                 rest.startsWith("msrps://", ignoreCase = true) -> { rest = rest.substring(8); true }

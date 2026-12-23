@@ -797,11 +797,11 @@ class McdataMediaServiceTest {
         // §9.2.4.2.3 8)f) with §6.2.8.1.12: MDIG 2.
         assertEquals("mcpttp.imminent", rp(server.invites[1].second))
         media.close()
-        // §6.2.8.4.3 -> §6.2.8.3.6: a one-to-one cancel keeps the emergency priority (§6.2.8.3.3, as the Linux client).
+        // §6.2.8.4.3 -> §6.2.8.3.6: a one-to-one cancel has the normal priority (§6.2.8.3.3 p3, §6.3.7.1.20 4)).
         val p = media.openSession(bob, group = false, priority = "emergency")
         assertEquals(3, media.priority.states.mdepc)
         media.setPriority(emergency = true, enable = false, c = p)
-        assertEquals("mcpttp.emergency", rp(server.reinviteHeaders.single()))
+        assertEquals("mcpttp.normal", rp(server.reinviteHeaders.single()))
         assertFalse(p.emergency)
         assertEquals(1, media.priority.states.mdepc)
     }
@@ -854,9 +854,9 @@ class McdataMediaServiceTest {
         media.alertLocation = { org.openmcx.client.mcvideo.EmergencyLocation(48.0, 2.0) }
         server.profile = profile("allow-emergency-group-call")
         media.openSession(group, group = true, priority = "emergency", alert = true)
-        // TS 24.282 §6.2.8.1.1 3), 4): neither "true" nor "false", no location; the emergency goes on.
+        // TS 24.282 §6.2.8.1.1 3), 4), §6.3.7.1.9: "false", no location; the emergency goes on.
         assertEquals(true, info(server.invites.single().first).emergency)
-        assertNull(info(server.invites.single().first).alert)
+        assertEquals(false, info(server.invites.single().first).alert)
         assertTrue(server.invites.single().first.none { "location" in it.mediaType })
         assertEquals(1, media.priority.states.mdea)
         assertTrue("allow-activate-emergency-alert" in media.lastRefusal!!)
@@ -943,11 +943,11 @@ class McdataMediaServiceTest {
         assertEquals(true, info(server.reinvites[0]).alert)
         assertTrue(server.reinvites[0].any { it.mediaType == locationType })
         assertEquals(3, media.priority.states.mdea)
-        // §6.2.8.1.1 4): with the alert up, a new emergency says nothing about it.
+        // §6.2.8.1.1 4): with the alert up, a new emergency raises none ("false", §6.3.7.1.9).
         media.setPriority(emergency = true, enable = false, c = c)
         assertNull(info(server.reinvites[1]).alert)
         media.setPriority(emergency = true, enable = true, c = c)
-        assertNull(info(server.reinvites[2]).alert)
+        assertEquals(false, info(server.reinvites[2]).alert)
         assertEquals(3, media.priority.states.mdea)
         // The user may not cancel the alert: told; the emergency alone is cancelled.
         server.profile = profile("allow-emergency-group-call")
@@ -987,11 +987,11 @@ class McdataMediaServiceTest {
         assertTrue(media.handle(tx))
         assertEquals(200, tx.responses.single().first)
         assertEquals(3, media.priority.states.mdpea)
-        // An alert the profile does not allow: no <alert-ind>, the emergency goes on.
+        // An alert the profile does not allow: <alert-ind> "false", the emergency goes on.
         media.close(c)
         server.profile = profile("allow-emergency-private-call")
         media.openSession(bob, group = false, priority = "emergency", alert = true)
-        assertEquals(true, info(server.invites[1].first).emergency); assertNull(info(server.invites[1].first).alert)
+        assertEquals(true, info(server.invites[1].first).emergency); assertEquals(false, info(server.invites[1].first).alert)
     }
 
     /** TS 24.282 §6.2.8.4.2 2)a)iii) (D23): the user told whose alert was cancelled. */

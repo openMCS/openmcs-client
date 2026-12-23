@@ -2782,22 +2782,23 @@ class McxClient(
     }
 
     /**
-     * TS 24.379 clause 7.2.5 and TS 24.281 clause 7.2.5 with TS 33.180 clauses 5.8 and 9.2.1.4: a SIP MESSAGE with the
-     * MCPTT or MCVideo ICSI in P-Asserted-Service and an application/mikey body whose CSB-ID is a CSK-ID (four most
+     * TS 24.379, TS 24.281 and TS 24.282 clause 7.2.5 with TS 33.180 clauses 5.8 and 9.2.1.4: a SIP MESSAGE with the
+     * MCPTT, MCVideo or MCData ICSI in P-Asserted-Service and an application/mikey body whose CSB-ID is a CSK-ID (four most
      * significant bits '2') is a CSK key download, as the Linux client takes it. The I_MESSAGE is opened with the
      * service's key material (TS 33.180 clause 5.8.1: the key is "encrypted specifically to the MC user"), its
      * initiator (IDRi) being the participating function's public service identity (step 1 a) i)) and its signature
      * verified with that identity (steps 1 c) and d)); any failure is answered 488 with warning 136. On success the CSK
      * replaces the one held (step 2; TS 33.180 clause 9.2.1.4: "discard any previous CSKs ... and use the new CSK for
      * uplink signaling") and the answer is 200 (OK) (TS 33.180 clause 5.8.2 step 2). False when the MESSAGE is none.
-     * Not done: the identity hiding of step 1 b), the MCData key download (TS 24.282 clause 7.2.5: the signalling
-     * algorithm has no coding, spec defect).
+     * Not done: the identity hiding of step 1 b), the MCData signalling algorithm (TS 24.282 clause 7.2.5 step 1 f): it
+     * has no coding, spec defect; it stays DP_AES_128_GCM).
      */
     private suspend fun cskKeyDownload(tx: ServerTransaction): Boolean {
         val request = tx.request
         val service = when (request.headers["P-Asserted-Service"]?.trim()) {
             Icsi.MCPTT -> McService.MCPTT.takeIf { config.mcptt != null }
             Icsi.MCVIDEO -> McService.MCVIDEO.takeIf { config.mcvideo != null }
+            Icsi.MCDATA -> McService.MCDATA.takeIf { config.mcdata != null }
             else -> null
         } ?: return false
         val mikey = Multipart.parse(request.contentType, request.body).firstOrNull { it.mediaType == "application/mikey" }?.text?.trim()
@@ -2810,7 +2811,9 @@ class McxClient(
             // The CSK replaced stays receive-only for the server's requests already protected under it (an OpenMCS
             // choice, as the Linux client; clause 9.2.1.4 says to discard it), until the next authorisation answer or
             // key download; the calls in progress go on under the new one ([useCsk], RFC 3711 section 3.4).
+            // An MSRP SEND under the CSK replaced is not ordered with this MESSAGE: the MCData one stays for the grace time.
             csks[service]?.let { cskReplaced[service] = it }
+            if (service == McService.MCDATA) cskReplacedUntil[service] = clock() + ClientRules.CSK_REPLACED_GRACE_S
             cskUploads.remove(service)
             useCsk(service, csk)
             event("${service.name} CSK key download: CSK %08x".format(csk.csbId))

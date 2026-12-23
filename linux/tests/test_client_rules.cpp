@@ -596,6 +596,15 @@ void test_mcdata_adhoc_security() {
   check(!mcdata_adhoc_determines_first(true, true, "group=sip:adhoc-1@x"), "an ad hoc group identity: sent at once");
   check(!mcdata_adhoc_determines_first(false, true, "sip:b@x"), "no payload protection: no determination");
   check(!mcdata_adhoc_determines_first(true, false, "sip:b@x"), "no preconfigured group configured: none either");
+  using mcx::client_rules::mcdata_adhoc_stored_group;
+  const std::map<std::string, std::string> determined{{"sip:b@x", "sip:first@x"}, {"criteria=team-a", "sip:second@x"}};
+  check(mcdata_adhoc_stored_group("group=sip:adhoc-1@x", "sip:told@x", determined) == "sip:told@x",
+        "the group the ad hoc group was given");
+  check(mcdata_adhoc_stored_group("sip:b@x", "", determined) == "sip:first@x",
+        "the users determined before, with criteria determined since: the group stored then");
+  check(mcdata_adhoc_stored_group("criteria=team-a", "", determined) == "sip:second@x", "the criteria determined");
+  check(mcdata_adhoc_stored_group("sip:c@x", "", determined).empty(), "other users: none stored");
+  check(mcdata_adhoc_stored_group("sip:b@x", "", {}).empty(), "no determination: none stored");
   check(mcdata_payload_key_group("sip:adhoc-1@x", "sip:first@x") == "sip:first@x", "an ad hoc group's key group");
   check(mcdata_payload_key_group("sip:group@x", "") == "sip:group@x", "a group's own GMK");
   check(mcdata_payload_key_group("sip:group@x", "bogus") == "sip:group@x", "no SIP URI named: the group's own GMK");
@@ -817,10 +826,6 @@ void test_pre_established_parts() {
             "terminate-request",
         "TS 37.579-7 spelling read as terminate-request");
   check(mcdata_communication_state("<anyExt/>").empty(), "no communication state");
-  const auto ice = mcx::client_rules::msrp_ice_attributes("uf", "pw", "10.0.0.1", 4000);
-  check(ice == "a=ice-ufrag:uf\r\na=ice-pwd:pw\r\na=candidate:1 1 TCP 2124414975 10.0.0.1 4000 typ host tcptype "
-               "passive\r\n",
-        "ICE attributes of the MSRP listener");
 }
 
 //------------------------------------------------------------------------------

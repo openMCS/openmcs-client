@@ -979,7 +979,7 @@ class DebugControl(private val context: Context) {
         .put("session_expires", p.sessionExpires).put("refreshes", p.refreshes).put("resumed", p.resumed)
         .put("reestablished", p.reestablished).put("error", p.error ?: JSONObject.NULL)
         .put("release_reason", p.releaseReason ?: JSONObject.NULL).put("usable", Engine.mcdataMedia?.preSession?.usable == true)
-        .put("wanted", Engine.mcdataMedia?.preSession?.wanted == true)
+        .put("wanted", Engine.mcdataMedia?.preSession?.wanted == true).put("ice", p.ice ?: JSONObject.NULL)
 
     private fun media(): org.openmcx.client.mcdata.McdataMediaService = Engine.mcdataMedia ?: throw IllegalStateException("MCData not provisioned")
 

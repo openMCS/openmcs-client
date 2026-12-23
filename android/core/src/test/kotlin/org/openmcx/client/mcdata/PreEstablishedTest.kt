@@ -30,6 +30,7 @@ import org.openmcx.client.client.McxClient
 import org.openmcx.client.http.HttpClient
 import org.openmcx.client.http.HttpResponse
 import org.openmcx.client.mcvideo.EmergencyLocation
+import org.openmcx.client.msrp.ControlledIceEndpoint
 import org.openmcx.client.msrp.MsrpMessage
 import org.openmcx.client.msrp.PassiveEndpoint
 import org.openmcx.client.msrp.SocketMsrpConnector
@@ -102,6 +103,8 @@ class PreEstablishedTest {
          * openmcs-server's pre_session_attach does), rather than after it.
          */
         var connectEarly = false
+        /** The answer's MSRP port and ICE attribute lines, for a function with ICE (RFC 6544). */
+        var ice: Pair<Int, String>? = null
         /** Active, to an msrps session: the function connects as the TLS client of this context (RFC 4975 §14). */
         var tls: javax.net.ssl.SSLContext? = null
         var referStatus = 200
@@ -122,8 +125,9 @@ class PreEstablishedTest {
             invites += parts to headers
             if (inviteStatus >= 300) return SipResponse(inviteStatus, "Forbidden", Headers().add("Warning", "399 mcdata \"226 function not allowed\"")) to null
             val secure = MsrpMedia.parse(parts.first { it.mediaType == "application/sdp" }.text).secure
-            val answer = MsrpMedia("127.0.0.1", endpoint.uri.port, endpoint.uri.copy(secure = secure).text(), if (active) "active" else "passive",
-                "sendrecv", secure = secure).encode()
+            val at = ice?.first ?: endpoint.uri.port
+            val answer = MsrpMedia("127.0.0.1", at, endpoint.uri.copy(port = at, secure = secure).text(), if (active) "active" else "passive",
+                "sendrecv", secure = secure, ice = ice?.second).encode()
             val headersOut = Headers().add("Contact", "<$sessionUri>;+g.3gpp.mcdata.sds").add("Content-Type", "application/sdp")
             sessionExpires?.let { headersOut.add("Session-Expires", it) }
             return SipResponse(200, "OK", headersOut, answer.toByteArray()) to dialog()
@@ -251,6 +255,34 @@ class PreEstablishedTest {
         assertEquals(sessionUri, status.uri)
         assertEquals("passive", status.setup)
         assertTrue(services.second.preSession.usable)
+    }
+
+    /** TS 24.282 §18.3.2.1 (2xx) with RFC 6544: the answer's candidate is evaluated, and a communication's connection runs under ICE. */
+    @Test fun anAnswerWithIceIsEvaluatedAndUsed() = runBlocking {
+        val function = Function()
+        val (_, media) = services(function)
+        val session = media.preSession
+        ControlledIceEndpoint({ session.iceConfig()!! }).use { ice ->
+            val port = ice.server.localPort
+            function.ice = port to "a=ice-ufrag:peer\r\na=ice-pwd:thePasswordOfThePeer0001\r\na=candidate:1 1 TCP 5 127.0.0.1 $port typ host tcptype passive\r\n"
+            session.establish()
+            waitFor("ICE completed") { session.status.value!!.ice == "completed" }
+            assertTrue(ice.frames.isEmpty()) // the evaluation carries nothing else
+            val communication = scope.async { runCatching { media.openSession(bob, false) } }
+            val bind = ice.frames.poll(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertNotNull("the binding SEND under ICE", bind)
+            assertTrue(String(bind!!).contains(" SEND\r\n"))
+            communication.cancel()
+            // The later offers of the session keep its ICE description; its REFERs' offers are the communication's.
+            assertTrue(session.media("actpass").ice!!.contains("a=ice-ufrag:"))
+        }
+    }
+
+    @Test fun anAnswerWithoutIceTurnsItOff() = runBlocking {
+        val (_, services) = established()
+        assertNull(services.second.preSession.iceConfig())
+        assertNull(services.second.preSession.status.value!!.ice)
+        assertNull(services.second.preSession.media("actpass").ice)
     }
 
     @Test fun anActiveFunctionConnectsToTheSessionsListenerForEachCommunication() = runBlocking {

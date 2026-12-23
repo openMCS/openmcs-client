@@ -382,4 +382,17 @@ class McdataAdhocSecurityTest {
         assertTrue(keys.bob.openFile(file.body, keys.aliceId, null).contentEquals(contents))
         assertEquals(1L, pck.csbId ushr 28)
     }
+
+    /** §9.2.2.2.1 3A) a) iv) A) with §24.2.7.2: the preconfigured group stored for what an ad hoc group SDS goes to. */
+    @Test fun anSdsToTheUsersJustDeterminedNamesTheStoredPreconfiguredGroup() {
+        val users = AdhocTarget(participants = listOf("sip:b@x", "sip:c@x"))
+        val criteria = AdhocTarget.parse("criteria=medics")
+        val determined = mapOf(users.spec() to AdhocDetermination(200, "sip:adhoc-1@x", "sip:first@x", null, users.spec()),
+            criteria.spec() to AdhocDetermination(200, "sip:adhoc-3@x", "sip:second@x", "medics", criteria.spec()))
+        assertEquals("sip:first@x", McdataAdhocSecurity.storedGroup(users, null, determined))
+        assertEquals("sip:second@x", McdataAdhocSecurity.storedGroup(criteria, null, determined))
+        assertEquals("sip:told@x", McdataAdhocSecurity.storedGroup(AdhocTarget(group = "sip:adhoc-2@x"), "sip:told@x", determined))
+        assertNull(McdataAdhocSecurity.storedGroup(AdhocTarget(participants = listOf("sip:d@x")), null, determined))
+        assertNull(McdataAdhocSecurity.storedGroup(users, null, emptyMap()))
+    }
 }

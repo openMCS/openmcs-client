@@ -73,16 +73,19 @@ data class MsrpMedia(
             val m = description.media.firstOrNull { it.media == "message" } ?: throw McdataCodecError("SDP without an MSRP media stream")
             if (m.proto != "TCP/MSRP" && m.proto != "TCP/TLS/MSRP") throw McdataCodecError("unsupported MSRP transport ${m.proto}")
             val path = m.attribute("path") ?: throw McdataCodecError("MSRP media without a=path")
-            runCatching { MsrpUri.parse(path.trim().split(' ').last()) }.getOrElse { throw McdataCodecError("invalid a=path: $path") }
+            runCatching { MsrpUri.parse(path.trim()) }.getOrElse { throw McdataCodecError("invalid a=path: $path") }
             val setup = m.attribute("setup")?.trim() ?: "passive" // RFC 6135 §4.1 with RFC 4145 §4: the default
             if (setup !in setOf("active", "passive", "actpass")) throw McdataCodecError("invalid a=setup:$setup")
             val keyMgmt = (m.attribute("key-mgmt") ?: description.attributes.firstOrNull { it.first == "key-mgmt" }?.second)
                 ?.trim()?.takeIf { it.startsWith("mikey ") }?.removePrefix("mikey ")?.trim()
             return MsrpMedia(description.address(m) ?: throw McdataCodecError("SDP without a connection address"), m.port,
-                path.trim().split(' ').last(), setup, m.direction, m.attribute("accept-types")?.trim()?.split(' ')?.filter { it.isNotEmpty() } ?: emptyList(),
+                path.trim(), setup, m.direction, m.attribute("accept-types")?.trim()?.split(' ')?.filter { it.isNotEmpty() } ?: emptyList(),
                 m.proto == "TCP/TLS/MSRP", keyMgmt, m.attribute("file-selector"), m.attribute("file-transfer-id"),
                 m.attribute("file-date"), m.attribute("file-description"),
                 // RFC 8122 §5: the media's own, else the session-level fingerprint.
+                // RFC 8839: the attributes as received, session-level credentials included ([McdataPreSession.iceConfig] reads them).
+                ice = sdp.lineSequence().map { it.trimEnd('\r') }
+                    .filter { it.startsWith("a=ice-") || it.startsWith("a=candidate:") }.joinToString("") { "$it\r\n" }.ifEmpty { null },
                 fingerprint = (m.attribute("fingerprint") ?: description.attributes.firstOrNull { it.first == "fingerprint" }?.second)?.trim())
         }
     }

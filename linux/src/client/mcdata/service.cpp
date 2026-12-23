@@ -411,11 +411,12 @@ void Client::mcdata_send_sds(const SdsRequest &request) {
       return;
     }
     // TS 24.282 clause 9.2.2.2.1 3A)a)iv)A): "if a stored preconfigured MCData group ID is available according to
-    // clause 24.2.7.2, the <preconfigured-group> element": the one of the ad hoc group the SDS goes to (written
-    // <preconfigured-group-id>, the element of annex D.1).
-    if (!info.request_uri.empty())
-      if (const auto known = mcdata_adhoc_security_.find(info.request_uri); known != mcdata_adhoc_security_.end())
-        info.preconfigured_group = known->second;
+    // clause 24.2.7.2, the <preconfigured-group> element": the one of the ad hoc group the SDS goes to, or of the users
+    // or criteria determined before (written <preconfigured-group-id>, the element of annex D.1).
+    const auto known = mcdata_adhoc_security_.find(info.request_uri);
+    info.preconfigured_group = client_rules::mcdata_adhoc_stored_group(
+        request.target, known == mcdata_adhoc_security_.end() ? std::string{} : known->second,
+        mcdata_adhoc_determined_groups_);
     // A client configured for the end-to-end security of ad hoc groups sends none of their payloads in the clear.
     if (mcdata_protected() && !mcdata_adhoc_security_groups().empty() && info.preconfigured_group.empty())
       throw std::runtime_error("no preconfigured group for the end-to-end security of the ad hoc group");
@@ -841,7 +842,7 @@ void Client::mcdata_adhoc_determine(const std::string &spec, std::function<void(
   mcdata_adhoc_determined_ = {{"status", 0}};
   mcdata_request(
       "", parts, {{"Accept-Contact", "*;+g.3gpp.icsi-ref=\"" + url_encode(icsi) + "\";require;explicit"}},
-      [this, determined](const SipResponse &response) {
+      [this, determined, spec](const SipResponse &response) {
         mcdata_adhoc_determined_["status"] = response.status_code;
         if (response.status_code >= 300) {
           failure("ad hoc group determination: " + std::to_string(response.status_code));
@@ -856,6 +857,10 @@ void Client::mcdata_adhoc_determine(const std::string &spec, std::function<void(
           mcdata_adhoc_determined_["group"] = answer->calling_group;
           mcdata_adhoc_determined_["preconfigured_group"] = answer->preconfigured_group;
           mcdata_adhoc_determined_["criteria"] = answer->participant_criteria;
+          mcdata_adhoc_determined_["spec"] = spec;
+          if (mcdata_adhoc_determined_groups_.size() >= 64 && !mcdata_adhoc_determined_groups_.contains(spec))
+            mcdata_adhoc_determined_groups_.erase(mcdata_adhoc_determined_groups_.begin());
+          mcdata_adhoc_determined_groups_[spec] = client_rules::adhoc_key_group(answer->preconfigured_group, {});
           mcdata_adhoc_security_learned(answer->calling_group, answer->preconfigured_group);
         }
         event("mcdata_adhoc_group_determined", mcdata_adhoc_determined_);

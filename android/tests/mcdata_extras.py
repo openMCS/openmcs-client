@@ -222,7 +222,8 @@ def s84_adhoc_and_alias_media(lab) -> None:
     # TS 24.282 §9.2.3.4.4 step 6a1: the server redirects a one-to-one media-plane SDS to an alias with 300, naming
     # the user who activated it; alice's app invites client-c, the alias called (fixed on openmcs-server branch
     # android-server-faults: it was refused 403 warning 229, the alias taken for a user).
-    text = f"one-to-one to the alias {stamp} " + "z" * 1100
+    # Within alice's <MaxData1To1>, 300 bytes (TS 24.582 6.2.1.4.3 step 1), protected too.
+    text = f"one-to-one to the alias {stamp} " + "z" * 60
     r = lab.cmd(A, "sds-media", f"fa={PATROL}", text, ok=False, timeout=60)
     one = lab.wait("alice's alias communication ends", lambda: next((x for x in reversed(lab.status(A)["media"]) if x["kind"] == "sds" and not x["adhoc"]), None))
     lab.check("a one-to-one media-plane SDS to an alias is redirected (300) to client-c and delivered",
@@ -560,7 +561,7 @@ def s109_adhoc_security_and_alias(lab) -> None:
     m = inbox(lab, C, text)
     lab.check("bob's SDS to the alias reaches client-c protected with a PCK", m["protected"] and m["sender"] == MCDATA[B]
               and m["dppk_id"] == sent.get("dppk_id") and (m["dppk_id"] or 0) >> 28 == 1, sent=sent, got=m)
-    text = f"protected media to the alias {stamp} " + "p" * 1100
+    text = f"protected media to the alias {stamp} " + "p" * 60  # within alice's 300 bytes, protected
     lab.cmd(A, "sds-media", f"fa={PATROL}", text, ok=False, timeout=60)
     one = lab.wait("alice's alias communication ends", lambda: next((x for x in reversed(lab.status(A)["media"]) if x["kind"] == "sds"
                    and not x["adhoc"] and x.get("called_alias") == PATROL), None))

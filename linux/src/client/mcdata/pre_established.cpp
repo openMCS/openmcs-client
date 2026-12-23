@@ -34,13 +34,17 @@
 // The SIP INFO of clause 6.2.8.1.13 within the session's dialog corrects the priority of the communication over it
 // (mcdata_pre_request).
 //
-// Not implemented: ICE connectivity checks (the offer carries the host candidate of the MSRP listener, RFC 8839; a
-// participating function that answers without ICE attributes turns ICE off, RFC 8839 section 4.2.3).
+// ICE (clause 18.3.2.1 steps 1, 10 and the 2xx; RFC 8839, RFC 6544): the offer has the client's active and passive TCP
+// host candidates; an answer with ICE has its candidate evaluated at once (mcdata_pre_check_ice), this client
+// controlling, and every connection of a communication over the session then starts with its checks (mcdata_pre_use_ice,
+// mcx/ice_tcp.hpp). An answer without ICE turns it off (RFC 8839 section 4.2.3). Only the answer's default candidate is
+// evaluated: another one would need a further offer.
 //
 // Specifications: TS 24.282 V19.7.0 (Rel-19), TS 24.582 V19.0.0 (Rel-19), RFC 3515, RFC 4488, RFC 4538, RFC 2392,
 // RFC 5366, RFC 4975, RFC 4145, RFC 8839, RFC 3261.
 
 #include "../core/adhoc_refer.hpp"
+#include "../core/msrp_ice.hpp"
 #include "client.hpp"
 #include "mcx/refer.hpp"
 
@@ -105,6 +109,7 @@ MsrpMedia Client::mcdata_pre_media(const std::string &direction) const {
   auto media = mcdata_pre_->local;
   media.direction = direction;
   media.setup = "actpass";
+  media.ice.reset(); // the session's own SDP has it
   return media;
 }
 
@@ -114,8 +119,56 @@ MsrpMedia Client::mcdata_pre_media(const std::string &direction) const {
 std::string Client::mcdata_pre_sdp(const std::string &setup) const {
   auto media = mcdata_pre_->local;
   media.setup = setup;
-  return msrp_sdp(media, 1) + client_rules::msrp_ice_attributes(mcdata_pre_->ice_ufrag, mcdata_pre_->ice_password,
-                                                                media.address, media.port);
+  if (mcdata_pre_->remote && !mcdata_pre_->remote->ice) media.ice.reset(); // turned off by the answer
+  return msrp_sdp(media, 1);
+}
+
+//------------------------------------------------------------------------------
+// RFC 6544 sections 7 and 10: a connection of the session, made or accepted by `endpoint`, runs under ICE when both
+// sides of the session have it.
+void Client::mcdata_pre_use_ice(msrp::Endpoint &endpoint) {
+  const auto &pre = *mcdata_pre_;
+  if (!pre.local.ice || !pre.remote || !pre.remote->ice) return;
+  endpoint.use_ice({{pre.local.ice->ufrag, pre.local.ice->pwd}, {pre.remote->ice->ufrag, pre.remote->ice->pwd}, true});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 18.3.2.1 (2xx) with RFC 8445 sections 6 to 8 and RFC 6544 section 7: evaluates the candidate of the
+// answer: this client, the controlling agent, connects from its active candidate to the participating function's
+// passive one, checks the pair and nominates it. A failure is told; the communications still try their own connection.
+void Client::mcdata_pre_check_ice() {
+  auto &pre = *mcdata_pre_;
+  if (!pre.remote || !pre.remote->ice || !pre.local.ice) return;
+  if (pre.remote->setup == "active") return mcdata_pre_use_ice(*pre.listener);
+  const IceTcpConfig config{{pre.local.ice->ufrag, pre.local.ice->pwd},
+                            {pre.remote->ice->ufrag, pre.remote->ice->pwd}, true};
+  const auto done = [this](const std::string &reason) {
+    if (!mcdata_pre_) return;
+    mcdata_pre_->ice = reason.empty() ? "completed" : "failed";
+    if (reason.empty())
+      event("mcdata_pre_session_ice_completed", {{"dialog", mcdata_pre_->dialog}});
+    else
+      event("mcdata_pre_session_ice_failed", {{"dialog", mcdata_pre_->dialog}, {"reason", reason}});
+    mcdata_pre_status();
+  };
+  pre.ice = "checking";
+  pre.ice_check = std::make_unique<msrp::Endpoint>();
+  try {
+    pre.ice_check->check_candidate(pre.remote->address, pre.remote->port, config, done);
+  } catch (const std::exception &error) {
+    done(error.what());
+  }
+}
+
+//------------------------------------------------------------------------------
+// The session's own connections between communications: the evaluation of the candidate and the listener.
+void Client::mcdata_pre_poll() {
+  if (!mcdata_pre_) return;
+  if (mcdata_pre_->ice_check) {
+    mcdata_pre_->ice_check->poll();
+    if (mcdata_pre_->ice != "checking") mcdata_pre_->ice_check.reset();
+  }
+  if (mcdata_pre_->listener) mcdata_pre_->listener->poll();
 }
 
 //------------------------------------------------------------------------------
@@ -152,8 +205,7 @@ void Client::mcdata_pre_establish() {
   pre->local.setup = "actpass";                                              // TS 24.282 clause 18.3.1.1 1)f)
   pre->local.direction = "sendrecv";                                         // clause 18.3.1.1 1)c)
   pre->local.accept_types = {mcdata::signalling_mime, mcdata::payload_mime}; // clause 18.3.1.1 1)e)
-  pre->ice_ufrag = random_id().substr(0, 8);
-  pre->ice_password = random_id().substr(0, 24); // RFC 8839 section 5.4: at least 22 characters
+  pre->local.ice = client_rules::msrp_ice(address, local.port); // clause 18.3.2.1 steps 1 and 10)
   mcdata_pre_ = std::move(pre);
   const auto info = client_rules::mcdata_info_with_any_ext(
       mcdata::info_xml(mcdata::Info{}), "<pre-established-session-ind>true</pre-established-session-ind>");
@@ -196,6 +248,7 @@ void Client::mcdata_pre_answered(const SipResponse &raw) {
   // participating function's SEND from the answer's MSRP URI.
   if (mcdata_pre_->remote && mcdata_pre_->remote->setup == "active" && mcdata_pre_->listener)
     mcdata_pre_->listener->expect_peer(msrp::parse_uri(mcdata_pre_->remote->path), mcdata_pre_->remote->fingerprint);
+  mcdata_pre_check_ice();
   event("mcdata_pre_session_established",
         {{"session_uri", mcdata_pre_->uri},
          {"setup", mcdata_pre_->remote ? Json(mcdata_pre_->remote->setup) : Json(nullptr)}});
@@ -473,6 +526,7 @@ void Client::mcdata_pre_connect() {
   mcdata_media_role_ = "active";
   if (mcdata_media_result_.is_object()) mcdata_media_result_["msrp_role"] = "active";
   const auto tls = mcdata_msrp_tls(peer.host, mcdata_pre_->remote->fingerprint);
+  mcdata_pre_use_ice(*mcdata_media_);
   mcdata_media_->connect(peer, local, mcdata_media_callbacks(true), peer.secure ? &tls : nullptr);
 }
 
@@ -769,6 +823,7 @@ void Client::mcdata_pre_status() {
                                    {"last_state", pre.last_state},
                                    {"established", pre.established},
                                    {"terminated", pre.terminated},
+                                   {"ice", pre.ice},
                                    {"setup", pre.remote ? Json(pre.remote->setup) : Json(nullptr)}};
 }
 

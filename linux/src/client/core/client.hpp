@@ -2932,6 +2932,7 @@ private:
   // subscribed to (update_key_subscriptions) with the configured ones (mcdata.adhoc_security_groups);
   // mcdata_media_security_group_: the one of the media plane communication in progress.
   std::map<std::string, std::string> mcdata_adhoc_security_;
+  std::map<std::string, std::string> mcdata_adhoc_determined_groups_; // by the users or criteria determined
   std::set<std::string> mcdata_adhoc_key_groups_;
   std::string mcdata_media_security_group_;
   std::vector<std::string> mcdata_adhoc_security_groups() const;
@@ -3227,7 +3228,10 @@ private:
     std::unique_ptr<msrp::Endpoint> listener; // the MSRP URI offered with "a=setup:actpass" (clause 18.3.1.1 1)f))
     MsrpMedia local;                          // the offer (clause 18.3.1.1)
     std::optional<MsrpMedia> remote;          // the participating function's answer
-    std::string ice_ufrag, ice_password;      // RFC 8839: the offer's ICE credentials (clause 18.3.2.1 10))
+    // RFC 6544: the evaluation of the participating function's candidate, while it runs; "" (no ICE in the answer),
+    // "checking", "completed" or "failed".
+    std::unique_ptr<msrp::Endpoint> ice_check;
+    std::string ice;
     // The MCData communication using the session: "" (none), "requested" (REFER accepted), "established",
     // "releasing" (REFER "BYE" sent); its MCData session identity (the Refer-To of the REFER "BYE", clause 9.2.5.4.1.1
     // step 6) and the last <mcdata-communication-state> received.
@@ -3260,6 +3264,9 @@ private:
   [[nodiscard]] bool mcdata_pre_usable() const;
   MsrpMedia mcdata_pre_media(const std::string &direction) const;
   std::string mcdata_pre_sdp(const std::string &setup) const;
+  void mcdata_pre_use_ice(msrp::Endpoint &endpoint);
+  void mcdata_pre_check_ice();
+  void mcdata_pre_poll();
   void mcdata_pre_refer(const std::string &target, const mcdata::Info &info, const MsrpMedia &offer,
                         const std::vector<BodyPart> &extra_parts = {}, const std::vector<SipHeader> &extra_headers = {},
                         const std::string &priority = {});

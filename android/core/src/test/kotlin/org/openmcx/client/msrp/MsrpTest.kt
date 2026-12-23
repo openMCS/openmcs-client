@@ -107,6 +107,21 @@ class MsrpTest {
         }
     }
 
+    /** An `a=path` through a separate participating function (TS 24.282 §9.2.3.3.2): two hops, the first connected to. */
+    @Test fun pathThroughARelayIsTheToPath() = runBlocking {
+        PassiveEndpoint().use { peer ->
+            val beyond = MsrpUri("10.0.0.7", 4000, "controlling")
+            val path = MsrpUri.parse(peer.uri.text() + " " + beyond.text())
+            assertEquals(peer.uri.copy(beyond = listOf(beyond)), path)
+            val session = session()
+            session.connect(path)
+            assertEquals(listOf(peer.uri, beyond), peer.next().toPath)
+            session.send("application/vnd.3gpp.mcdata-file", ByteArray(10))
+            assertEquals(listOf(peer.uri, beyond), peer.next().toPath)
+            session.close()
+        }
+    }
+
     @Test fun refusedChunkAbortsTheMessage() = runBlocking {
         PassiveEndpoint(refuse = { if (it.byteRange?.start == 2049L) 413 else null }).use { peer ->
             val session = session()

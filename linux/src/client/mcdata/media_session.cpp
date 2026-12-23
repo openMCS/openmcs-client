@@ -458,6 +458,12 @@ void Client::mcdata_media_answer_offer(SipResponse &response, const SipMessage &
     answer.file_selector = offer.file_selector;
     answer.file_transfer_id = offer.file_transfer_id; // RFC 5547 clause 8.2.2
   }
+  // RFC 8839 section 4.4: the session's SDPs keep its ICE description (TS 24.282 clause 18.3.1.2).
+  const bool pre_ice = mcdata_pre_ && invite.dialog_id == mcdata_pre_->dialog && mcdata_pre_->local.ice && offer.ice;
+  if (pre_ice) {
+    answer.ice = mcdata_pre_->local.ice;
+    if (mcdata_pre_->remote) mcdata_pre_->remote->ice = offer.ice;
+  }
   mcdata_media_answer_ = msrp_sdp(answer, 1);
   response.local_sdp = mcdata_media_answer_;
   mcdata_media_dialog_ = invite.dialog_id;
@@ -466,12 +472,13 @@ void Client::mcdata_media_answer_offer(SipResponse &response, const SipMessage &
     return;
   }
   const auto local = msrp::parse_uri(answer.path);
-  schedule([this, peer, local, fingerprint = offer.fingerprint] {
+  schedule([this, peer, local, pre_ice, fingerprint = offer.fingerprint] {
     if (!mcdata_media_) return;
     mcdata_media_role_ = "active";
     if (mcdata_media_result_.is_object()) mcdata_media_result_["msrp_role"] = "active";
     const auto tls = mcdata_msrp_tls(peer.host, fingerprint);
     try {
+      if (pre_ice && mcdata_pre_) mcdata_pre_use_ice(*mcdata_media_);
       mcdata_media_->connect(peer, local, mcdata_media_callbacks(false), peer.secure ? &tls : nullptr);
     } catch (const std::exception &error) {
       event("mcdata_media_failed", {{"reason", error.what()}});
@@ -788,7 +795,7 @@ void Client::mcdata_media_file_received(const std::string &transferred) {
 // and end a standalone transfer once its SEND is answered.
 void Client::mcdata_media_tick() {
   // TS 24.282 clause 18.3.1.1 1)f): the MSRP listener of the pre-established session's "actpass" offer.
-  if (mcdata_pre_ && mcdata_pre_->listener) mcdata_pre_->listener->poll();
+  mcdata_pre_poll();
   if (!mcdata_media_) return;
   mcdata_media_->poll();
   if (mcdata_media_accept_deadline_ != std::chrono::steady_clock::time_point{}) {

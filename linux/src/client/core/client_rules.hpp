@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <deque>
 #include <iterator>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -729,6 +730,17 @@ inline bool mcdata_adhoc_determines_first(bool protects, bool configured, std::s
 }
 
 //------------------------------------------------------------------------------
+// TS 24.282 clause 9.2.2.2.1 3A) a) iv) A): the preconfigured group stored "according to clause 24.2.7.2" that an ad
+// hoc group standalone SDS to target names: known, the one of the ad hoc group it goes to; for users or criteria the one
+// the last determination of the same users or criteria gave (determined, by target). Empty: none is stored.
+inline std::string mcdata_adhoc_stored_group(const std::string &target, std::string_view known,
+                                             const std::map<std::string, std::string> &determined) {
+  if (!known.empty()) return std::string(known);
+  const auto stored = determined.find(target);
+  return stored == determined.end() ? std::string() : stored->second;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clause 6.6.3.2 with TS 33.180 clause 8.4: the group whose GMK opens a protected payload received on a
 // group: the <preconfigured-group-id> the request names for an ad hoc group (clause 24.2.2.1.2 step 6), else the group.
 inline std::string mcdata_payload_key_group(std::string_view calling_group, std::string_view preconfigured) {
@@ -1124,23 +1136,6 @@ inline McdataPriorityStates priority_released(McdataPriorityStates s) {
   if (s.mdeg == 4) s.mdeg = 1;
   if (s.mdig == 4) s.mdig = 1;
   return s;
-}
-
-//------------------------------------------------------------------------------
-// TS 24.282 clauses 18.3.2.1 step 1 and 18.3.1.1 with RFC 8839 sections 5.1 and 5.4 and RFC 6544 section 4.5: the ICE
-// attributes of the "m=message" section of the pre-established session's SDP offer: the client's credentials and its
-// one host candidate, the passive TCP candidate of its MSRP listener (the MCData UE gathers candidates only on the
-// interface it obtains MCData service on, the clause's NOTE). Each line ends with CRLF.
-inline std::string msrp_ice_attributes(std::string_view ufrag, std::string_view password, std::string_view address,
-                                       std::uint16_t port) {
-  // RFC 8445 section 5.1.2.1: priority = 2^24 * type preference (126, host) + 2^8 * local preference + (256 -
-  // component ID); RFC 6544 section 4.2: the local preference of a passive TCP host candidate, 2^13 * direction
-  // preference (4 for passive among host candidates) + other preference (8191).
-  constexpr std::uint32_t priority = (126u << 24) | (((4u << 13) | 8191u) << 8) | (256u - 1u);
-  std::string out = "a=ice-ufrag:" + std::string(ufrag) + "\r\na=ice-pwd:" + std::string(password) + "\r\n";
-  out += "a=candidate:1 1 TCP " + std::to_string(priority) + " " + std::string(address) + " " + std::to_string(port) +
-         " typ host tcptype passive\r\n";
-  return out;
 }
 
 //------------------------------------------------------------------------------

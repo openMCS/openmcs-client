@@ -217,8 +217,9 @@ has it: the lab scenarios run each server feature through this client.
   group, normal priority) go over it by REFER, the participating function's re-INVITE reporting or offering the
   communication; released by REFER "BYE" or the server's re-INVITE; a re-INVITE without SDP answered with the session's
   offer in the 2xx (TS 24.282 clause 9.2.5.1.2); the participating function's SIP INFO in the session's dialog that
-  corrects the priority of the communication over it taken (clause 6.2.8.1.13). Not built: ICE connectivity checks (the offer
-  carries the MSRP listener's host candidate), emergency and imminent peril communications over the session
+  corrects the priority of the communication over it taken (clause 6.2.8.1.13); ICE when the server's answer
+  has it (RFC 6544): active and passive TCP host candidates in the offer, the answer's candidate evaluated at once, and
+  every connection of a communication over the session under ICE. Not built: emergency and imminent peril communications over the session
 - Functional aliases (status subscription, outcome by NOTIFY, take-over once offered), message store (storage control, object search with the OMA NMS selection criteria, folder content by `listFilter`, and notification channels), location
 - End-to-end protected payloads and signalling
 - End-to-end protected ad hoc group data communications (TS 24.282 clauses 24.1, 24.2.2.1.1, 24.2.2.1.2 and 24.2.7.2,

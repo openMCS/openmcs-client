@@ -39,6 +39,13 @@ import javax.net.ssl.SSLSocket
 /** Opens the TCP or TLS connection of an MSRP session (`msrps`, RFC 4975 §14) to the passive endpoint's URI. */
 fun interface MsrpConnector {
     suspend fun connect(peer: MsrpUri): Connection
+
+    /** The connection under ICE when [ice] is given (RFC 6544, [IceSocket]): its checks first, then TLS and MSRP. */
+    suspend fun connect(peer: MsrpUri, ice: IceTcpConfig?): Connection =
+        if (ice == null) connect(peer) else throw MsrpError("this connector has no ICE")
+
+    /** RFC 6544 §7: evaluates the peer's candidate on a connection of its own, closed afterwards; an [MsrpError] on failure. */
+    suspend fun evaluate(host: String, port: Int, ice: IceTcpConfig) { throw MsrpError("this connector has no ICE") }
 }
 
 /**
@@ -50,11 +57,22 @@ class SocketMsrpConnector(
     private val endpoints: Endpoints = Endpoints.DIRECT,
     private val connectTimeoutMs: Int = 10_000,
 ) : MsrpConnector {
-    override suspend fun connect(peer: MsrpUri): Connection = withContext(Dispatchers.IO) {
-        val plain = Socket()
-        plain.tcpNoDelay = true
-        val (address, port) = endpoints.resolve(peer.host, peer.port)
-        plain.connect(InetSocketAddress(address, port), connectTimeoutMs)
+    override suspend fun connect(peer: MsrpUri): Connection = connect(peer, null)
+
+    private fun open(host: String, toPort: Int, ice: IceTcpConfig?): Socket {
+        val socket = Socket()
+        try {
+            socket.tcpNoDelay = true
+            val (address, port) = endpoints.resolve(host, toPort)
+            socket.connect(InetSocketAddress(address, port), connectTimeoutMs)
+            return if (ice == null) socket else IceSocket(socket, ice).apply { check() }
+        } catch (e: Exception) { runCatching { socket.close() }; throw e }
+    }
+
+    override suspend fun evaluate(host: String, port: Int, ice: IceTcpConfig) = withContext(Dispatchers.IO) { open(host, port, ice).close() }
+
+    override suspend fun connect(peer: MsrpUri, ice: IceTcpConfig?): Connection = withContext(Dispatchers.IO) {
+        val plain = open(peer.host, peer.port, ice)
         val socket = if (peer.secure) {
             val context = ssl ?: throw MsrpError("an msrps peer needs TLS")
             (context.socketFactory.createSocket(plain, peer.host, peer.port, true) as SSLSocket).apply {
@@ -85,7 +103,9 @@ interface MsrpListening : AutoCloseable {
     /** msrps: an accepted connection is TLS, this client the TLS server (RFC 4975 §14.1). */
     val secure: Boolean
     /** The next connection, or null when none came within [timeoutMs] or the endpoint was closed. */
-    suspend fun accept(timeoutMs: Long): Connection?
+    suspend fun accept(timeoutMs: Long): Connection? = accept(timeoutMs, null)
+    /** With [ice], the connection runs under ICE ([IceSocket]); one whose checks fail is an [MsrpError]. */
+    suspend fun accept(timeoutMs: Long, ice: IceTcpConfig?): Connection?
     override fun close()
 }
 
@@ -111,7 +131,7 @@ class SocketMsrpAcceptor(private val ssl: SSLContext? = null) : MsrpAcceptor {
         return object : MsrpListening {
             override val port = server.localPort
             override val secure = secure
-            override suspend fun accept(timeoutMs: Long): Connection? = withContext(Dispatchers.IO) {
+            override suspend fun accept(timeoutMs: Long, ice: IceTcpConfig?): Connection? = withContext(Dispatchers.IO) {
                 val deadline = System.currentTimeMillis() + timeoutMs
                 var plain: Socket? = null
                 while (plain == null) {
@@ -122,6 +142,9 @@ class SocketMsrpAcceptor(private val ssl: SSLContext? = null) : MsrpAcceptor {
                     plain = try { server.accept() } catch (e: SocketTimeoutException) { null } catch (e: java.io.IOException) { return@withContext null }
                 }
                 plain.tcpNoDelay = true
+                if (ice != null) plain = IceSocket(plain, ice).also {
+                    try { it.check((deadline - System.currentTimeMillis()).coerceAtLeast(1)) } catch (e: Exception) { runCatching { it.close() }; throw e }
+                }
                 val socket = if (secure) try {
                     (ssl!!.socketFactory.createSocket(plain, plain.inetAddress.hostAddress, plain.port, true) as SSLSocket).apply {
                         useClientMode = false
@@ -198,14 +221,14 @@ class MsrpSession(
     }
 
     /** RFC 6135 §4 with TS 24.582 §6.1.1.2.1 steps 1-4: connect, bind with an empty SEND and wait for its 200. */
-    suspend fun connect(peer: MsrpUri) {
+    suspend fun connect(peer: MsrpUri, ice: IceTcpConfig? = null) {
         this.peer = peer
-        val c = connector.connect(peer)
+        val c = connector.connect(peer, ice)
         connection = c
         isConnected = true
         reader = scope.launch(Dispatchers.IO) { read(c) }
         // The binding SEND names this session in From-Path; it carries no body and, answered, no further report.
-        val bind = MsrpMessage(MsrpMessage.newIdent(), method = "SEND", toPath = listOf(peer), fromPath = listOf(local),
+        val bind = MsrpMessage(MsrpMessage.newIdent(), method = "SEND", toPath = peer.path, fromPath = listOf(local),
             messageId = MsrpMessage.newIdent())
         val answer = transact(bind)
         if (answer.status != 200) throw MsrpError("the binding SEND was answered ${answer.status} ${answer.comment ?: ""}", answer.status)
@@ -218,13 +241,13 @@ class MsrpSession(
      * answered 200 and the connection is the session's. Another connection is answered 481 and closed, and the next one
      * waited for. Fails when none is bound within [timeoutMs]. [listening] stays open (the caller closes it).
      */
-    suspend fun accept(listening: MsrpListening, peer: MsrpUri, timeoutMs: Long = 15_000) {
+    suspend fun accept(listening: MsrpListening, peer: MsrpUri, timeoutMs: Long = 15_000, ice: IceTcpConfig? = null) {
         this.peer = peer
         val deadline = System.currentTimeMillis() + timeoutMs
         while (true) {
             if (closed.isCompleted) throw MsrpError("the MSRP session is closed")
             val left = deadline - System.currentTimeMillis()
-            val c = (if (left > 0) listening.accept(left) else null)
+            val c = (if (left > 0) listening.accept(left, ice) else null)
                 ?: throw MsrpError("no MSRP connection from ${peer.text()} within $timeoutMs ms", 408)
             accepting = c
             val decoder = MsrpDecoder(maxMessage)
@@ -284,14 +307,14 @@ class MsrpSession(
         do {
             val end = minOf(at + chunkSize, body.size)
             val last = end == body.size
-            val chunk = MsrpMessage(MsrpMessage.newIdent(), method = "SEND", toPath = listOf(peer), fromPath = listOf(local),
+            val chunk = MsrpMessage(MsrpMessage.newIdent(), method = "SEND", toPath = peer.path, fromPath = listOf(local),
                 messageId = messageId, byteRange = ByteRange(at + 1L, end.toLong(), total),
                 successReport = if (successReport) "yes" else null, contentType = contentType,
                 body = body.copyOfRange(at, end), continuation = if (last) '$' else '+')
             val answer = transact(chunk)
             if (answer.status != 200) {
                 // RFC 4975 §7.1.1: the rest of the message is not sent; an interrupted message ends with '#'.
-                if (!last) runCatching { write(MsrpMessage(MsrpMessage.newIdent(), method = "SEND", toPath = listOf(peer),
+                if (!last) runCatching { write(MsrpMessage(MsrpMessage.newIdent(), method = "SEND", toPath = peer.path,
                     fromPath = listOf(local), messageId = messageId, byteRange = ByteRange(end + 1L, end.toLong(), total),
                     continuation = '#').encode()) }
                 throw MsrpError("SEND answered ${answer.status} ${answer.comment ?: ""}".trim(), answer.status)
@@ -385,7 +408,7 @@ class MsrpSession(
         val body = incoming.buffer?.takeIf { incoming.received == it.size.toLong() } ?: incoming.data.toByteArray()
         // RFC 4975 §7.1.2: a success REPORT for the whole message, Status 000 200.
         if (message.successReport?.lowercase() == "yes") runCatching {
-            write(MsrpMessage(MsrpMessage.newIdent(), method = "REPORT", toPath = listOf(message.fromPath.first()), fromPath = listOf(local),
+            write(MsrpMessage(MsrpMessage.newIdent(), method = "REPORT", toPath = message.fromPath, fromPath = listOf(local),
                 messageId = id, byteRange = ByteRange(1, body.size.toLong(), body.size.toLong()), reportStatus = "000 200 OK").encode())
         }
         listener?.message(incoming.type, body, id)

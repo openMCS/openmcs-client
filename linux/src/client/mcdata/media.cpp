@@ -246,8 +246,8 @@ void Client::mcdata_session_priority_state(mcdata::Info &info, const std::string
         info.alert = true;
         mdpea_ = 2;
       } else {
-        // 3) not executed (an unauthorised alert): no <alert-ind>
-        info.alert.reset();
+        // 3) not executed (an unauthorised alert): <alert-ind> stays "false", as the controlling function takes
+        // <emergency-ind> "true" only with <alert-ind> (clause 6.3.7.1.9)
         status_["mcdata_alert_not_allowed"] = {{"target", target}, {"reason", "TS 24.282 clause 6.2.8.3.1.3"}};
         event("mcdata_alert_not_allowed", {{"target", target}, {"reason", "TS 24.282 clause 6.2.8.3.1.3"}});
       }
@@ -262,12 +262,11 @@ void Client::mcdata_session_priority_state(mcdata::Info &info, const std::string
     info.emergency = true;
     // <alert-ind>: with the MCData emergency state clear (p2 3)a), 4)), or set and the alert state "MDEA 1: no-alert"
     // (p1 3)a), 4)), "true" for an alert the user asked for, "false" otherwise. With the state set and an alert of the
-    // user's already outstanding (MDEA 2, 3 or 4) neither applies: no <alert-ind>, and the alert state is left alone.
+    // user's already outstanding (MDEA 2, 3 or 4) neither applies and the alert state is left alone; <alert-ind> is
+    // then "false" (no alert asked for by this request), as the controlling function takes <emergency-ind> "true" only
+    // with <alert-ind> (clause 6.3.7.1.9).
     const bool alert_ind = !mcdata_emergency_ || mdea_ == 1;
-    if (alert_ind)
-      info.alert = with_alert;
-    else
-      info.alert.reset();
+    info.alert = with_alert && alert_ind;
     mdegc_ = 2;
     if (mdeg_ != 2) mdeg_ = 4;
     mcdata_session_emergency_ = true;
@@ -408,7 +407,7 @@ void Client::mcdata_session_priority(bool emergency, bool enable, bool with_aler
       info.alert = true;
       mdpea_ = 2;
     } else if (with_alert) {
-      info.alert.reset();
+      // no alert asked for: <alert-ind> stays "false" (clause 6.3.7.1.9: always with <emergency-ind> "true")
       event("mcdata_alert_not_allowed", {{"reason", "TS 24.282 clause 6.2.8.3.1.3"}});
     }
   } else if (mdepc_ != 3 && !mcdata_private_alert_originator_.empty()) {
@@ -446,8 +445,9 @@ void Client::mcdata_session_priority(bool emergency, bool enable, bool with_aler
   }
   auto headers = mcdata_media_headers();
 
-  // TS 24.282 clause 6.2.8.3.3: the emergency priority applies while the condition is requested or granted.
-  for (const auto &header : mcdata_priority_headers()) headers.push_back(header);
+  // TS 24.282 clause 6.2.8.3.3: the emergency priority applies while the condition is requested or granted (p2), a
+  // cancellation has the normal one (p3), which the controlling function requires (clause 6.3.7.1.20 step 4)).
+  for (const auto &header : mcdata_priority_headers(enable ? "emergency" : "normal")) headers.push_back(header);
   const bool emergency_request = enable;
   const auto offer = mcdata_media_->local();
   MsrpMedia media;
@@ -455,7 +455,7 @@ void Client::mcdata_session_priority(bool emergency, bool enable, bool with_aler
   media.port = mcdata_media_->port();
   media.path = offer.text();
   media.setup = "actpass";
-  media.direction = "sendonly";
+  media.direction = mcdata_media_session_ ? "sendrecv" : "sendonly"; // as established (9.2.4.2.1 step 1c)
   media.accept_types = {mcdata::signalling_mime, mcdata::payload_mime};
   // TS 24.282 clauses 6.2.8.4.3 5) / 6.2.8.4.4 4) (NOTE 1 / NOTE): within the pre-established session (clauses
   // 9.2.5.2.1.3, 9.2.5.2.1.4) the offer is the session's media as negotiated.
@@ -528,8 +528,7 @@ void Client::mcdata_group_priority(bool emergency, bool enable, bool with_alert)
     info.alert = false;
     if (enable) { // TS 24.282 clause 6.2.8.1.1
       // with the MCData emergency state set and an alert of the user's outstanding (not "MDEA 1"), neither step 3 nor
-      // step 4 applies: no <alert-ind> (as in mcdata_session_priority_state)
-      if (mcdata_emergency_ && mdea_ != 1) info.alert.reset();
+      // step 4 applies: <alert-ind> "false" (as in mcdata_session_priority_state)
       mdegc_ = 2;
       if (mdeg_ != 2) mdeg_ = 4;
       mcdata_emergency_ = true;
@@ -592,7 +591,7 @@ void Client::mcdata_group_priority(bool emergency, bool enable, bool with_alert)
     media.port = mcdata_media_->port();
     media.path = mcdata_media_->local().text();
     media.setup = "actpass";
-    media.direction = "sendonly";
+    media.direction = mcdata_media_session_ ? "sendrecv" : "sendonly";
     media.accept_types = {mcdata::signalling_mime, mcdata::payload_mime};
     offer_sdp = msrp_sdp(media, 1);
   }

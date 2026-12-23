@@ -156,6 +156,12 @@ class McdataService(private val client: McxClient) : ServiceHandler {
     /** The last ad hoc group determination's outcome (TS 24.282 §24.2.7.2), for the status. */
     @Volatile var lastDetermination: AdhocDetermination? = null
 
+    /** The ad hoc group determinations kept (TS 24.282 §24.2.7.2), the last of each target ([AdhocTarget.spec]). */
+    internal val determinations: MutableMap<String, AdhocDetermination> = java.util.Collections.synchronizedMap(
+        object : LinkedHashMap<String, AdhocDetermination>() {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, AdhocDetermination>) = size > McdataAdhocSecurity.MAX_KNOWN
+        })
+
     /**
      * Send a standalone SDS (§9.2.2.2.1) to an MCData user, or to a group when [group] is
      * set. Returns once the MCData server has accepted it (202).

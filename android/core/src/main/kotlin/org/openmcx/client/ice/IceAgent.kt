@@ -54,6 +54,8 @@ data class IceDescription(
     val options: List<String> = emptyList(),
     val audio: List<IceCandidate> = emptyList(),
     val control: List<IceCandidate> = emptyList(),
+    /** Of an "m=message" section (MCData, TS 24.282 §18.3): TCP candidates (RFC 6544). */
+    val message: List<IceCandidate> = emptyList(),
 )
 
 /** The local sockets the agent gathers its host candidates on: one address, RTP, RTCP, control (0: none). */

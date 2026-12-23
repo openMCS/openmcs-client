@@ -42,6 +42,14 @@ object McdataAdhocSecurity {
         protects && configured && target.group == null && !target.alert
 
     /**
+     * §9.2.2.2.1 3A) a) iv) A): the preconfigured group stored "according to clause 24.2.7.2" that an ad hoc group
+     * standalone SDS to [target] names: [known], the one of the ad hoc group it goes to; for users or criteria the one the
+     * last determination of the same users or criteria gave ([determined], by [AdhocTarget.spec]). Null: none is stored.
+     */
+    fun storedGroup(target: AdhocTarget, known: String?, determined: Map<String, AdhocDetermination>): String? =
+        known ?: if (target.group == null && !target.alert) determined[target.spec()]?.let { group(it.preconfiguredGroup) } else null
+
+    /**
      * TS 24.282 §6.6.3.2 with TS 33.180 §8.4 and §24.2.2.1.2 step 6: the group whose GMK opens a protected payload received
      * on [callingGroup]: the <preconfigured-group-id> named for an ad hoc group, else the group itself.
      */

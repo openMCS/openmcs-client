@@ -42,6 +42,7 @@ object IceSdp {
     fun parse(sdp: String): IceDescription? {
         var ufrag: String? = null; var pwd: String? = null; var lite = false; var seen = false
         val options = mutableListOf<String>(); val audio = mutableListOf<IceCandidate>(); val control = mutableListOf<IceCandidate>()
+        val message = mutableListOf<IceCandidate>()
         var section = ""
         fun credential(held: String?, value: String): String {
             if (held != null && held != value) throw IllegalArgumentException("different ICE credentials per media section (RFC 8839 §5.4)")
@@ -55,7 +56,7 @@ object IceSdp {
             when {
                 a.startsWith("candidate:") -> {
                     val c = parseCandidate(a.removePrefix("candidate:"))
-                    when (section) { "audio" -> audio += c; "application" -> control += c }
+                    when (section) { "audio" -> audio += c; "application" -> control += c; "message" -> message += c }
                     seen = true
                 }
                 a.startsWith("ice-ufrag:") -> { ufrag = credential(ufrag, a.removePrefix("ice-ufrag:").trim()); seen = true }
@@ -68,7 +69,7 @@ object IceSdp {
         val u = ufrag; val p = pwd
         if (u == null || u.length !in 4..256 || !iceChars(u)) throw IllegalArgumentException("invalid ice-ufrag (RFC 8839 §5.4)")
         if (p == null || p.length !in 22..256 || !iceChars(p)) throw IllegalArgumentException("invalid ice-pwd (RFC 8839 §5.4)")
-        return IceDescription(u, p, lite, options, audio, control)
+        return IceDescription(u, p, lite, options, audio, control, message)
     }
 
     /**

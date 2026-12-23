@@ -171,7 +171,7 @@ class AdhocDataSecurityTest {
     @Test fun determination() = runBlocking {
         val f = fixture()
         val d = f.sds.determineAdhoc(AdhocTarget.parse("$bob,$carol"))
-        assertEquals(AdhocDetermination(200, adhocGroup, security, null), d)
+        assertEquals(AdhocDetermination(200, adhocGroup, security, null, "$bob,$carol"), d)
         assertEquals(d, f.sds.lastDetermination)
         val request = f.server.messages.single()
         assertEquals("MESSAGE", request.method)
@@ -186,6 +186,7 @@ class AdhocDataSecurityTest {
         // Criteria go in the mcdata-info; an ad hoc group identity is not determined.
         f.sds.determineAdhoc(AdhocTarget.parse("criteria=medics"))
         assertEquals("medics", info(parts(f.server.messages.last())).participantCriteria)
+        assertEquals(setOf("$bob,$carol", "criteria=medics"), f.sds.determinations.keys)
         assertTrue(runCatching { f.sds.determineAdhoc(AdhocTarget.parse("group=$adhocGroup")) }.exceptionOrNull() is SdsError)
     }
 

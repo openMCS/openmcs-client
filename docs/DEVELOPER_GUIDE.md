@@ -405,7 +405,8 @@ sequenceDiagram
   leaves by a REFER "BYE". The SDP exchange picks the MSRP endpoint: answered or offered `a=setup:active`, the client
   is the passive one (`mcdata_media_await`: the peer's binding SEND checked by `msrp::Endpoint::expect_peer`); over the
   pre-established session the session's listener is lent to the communication (`mcdata_media_release_endpoint` gives it
-  back).
+  back). With ICE in the server's answer (`mcdata_pre_check_ice`, `mcdata_pre_use_ice`), the session's connections run
+  under ICE over TCP (`mcx/ice_tcp.hpp` of the server repository; Android `IceSocket`).
 - **File distribution over HTTP.** `fd-send` → `mcdata_send_file` (`mcdata/file_distribution.cpp`, TS 24.282 clause
   10.2.4.2.1): upload to the media storage function, then a SIP MESSAGE with the FD signalling; `fd-accept`,
   `fd-reject`, `fd-defer` answer an offer.

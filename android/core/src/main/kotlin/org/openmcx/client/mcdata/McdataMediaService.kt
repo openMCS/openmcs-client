@@ -504,14 +504,15 @@ class McdataMediaService(
             val passive = remote.setup == "active"
             if (passive && l == null) throw SdsError("the answer is a=setup:active but this client has no MSRP listening endpoint")
             if (!keep) l?.takeIf { !passive }?.close()
+            val ice = if (c.preEstablished) preSession.iceConfig() else null // RFC 6544 §10: the session's connections run under ICE
             val session = MsrpSession(scope, connector, local.uri, listener(c), trace = { event("communication ${c.id} $it") })
             c.msrp = session
             // "inviting" (originating); an answered one is "connecting" already, or released meanwhile.
             c.advance("inviting", "connecting"); changed(c)
             if (passive) {
                 event("communication ${c.id}: a=setup:active: waiting for the connection from ${remote.uri.text()} on port ${l!!.port}")
-                session.accept(l, remote.uri, acceptTimeoutMs)
-            } else session.connect(remote.uri)
+                session.accept(l, remote.uri, acceptTimeoutMs, ice)
+            } else session.connect(remote.uri, ice)
             c.localMedia = (c.localMedia ?: local).copy(setup = if (passive) "passive" else "active")
             c.security = session.security
             event("communication ${c.id}: MSRP connection bound, this client the ${if (passive) "passive" else "active"} endpoint")
@@ -582,16 +583,17 @@ class McdataMediaService(
     /**
      * The <alert-ind> of an emergency request, with an alert asked for when [alert]: TS 24.282 §6.2.8.1.1 3), 4): "true"
      * when the alert is authorised (§6.2.8.1.6), "false" when none is asked for, either only with MDEA 1 (an alert already
-     * up is neither raised again nor cancelled); none when it is not authorised: the user is told and the communication
-     * goes on without it. The same for a one-to-one communication (§6.2.8.3.2 3), 4), §6.2.8.3.1.3).
+     * up is neither raised again nor cancelled); when it is not authorised the user is told and the communication goes on
+     * without it. The same for a one-to-one communication (§6.2.8.3.2 3), 4), §6.2.8.3.1.3). In the cases these clauses
+     * give no value for, "false": the controlling function takes <emergency-ind> "true" only with <alert-ind> (§6.3.7.1.9).
      */
-    private suspend fun alertIndication(target: String, group: Boolean, alert: Boolean): Boolean? {
-        if (group && priority.mdeaOf(target) != 1) return null
+    private suspend fun alertIndication(target: String, group: Boolean, alert: Boolean): Boolean {
+        if (group && priority.mdeaOf(target) != 1) return false
         if (!alert) return false
         val reason = (if (group) McdataAuthorisation.groupAlert(peer.profile, target, peer.groupRules(target), peer.identities)
             else McdataAuthorisation.privateAlert(peer.profile, target)) ?: return true
         unauthorised("emergency alert", reason)
-        return null
+        return false
     }
 
     /** TS 24.282 §6.2.8.1.1 3)b), §6.2.8.3.2 3)b) with §6.2.5.1: the location of an emergency alert ([alert] "true"). */
@@ -1050,9 +1052,9 @@ class McdataMediaService(
             alert = change.alert, originatedBy = change.originatedBy)
         // §6.2.8.4.3 5), §6.2.8.4.4 4) (NOTE): within the pre-established session the offer is the session's media as negotiated.
         val local = if (s.preEstablished) preSession.media("actpass") else established(s)
-        // §6.2.8.1.2, §6.2.8.1.12: the priority asked for, a group cancellation the normal one; §6.2.8.3.3: a one-to-one
-        // communication carries the emergency one while its condition is requested or granted (as the Linux client).
-        val level = if (!group) "emergency" else if (!enable) "normal" else if (emergency) "emergency" else "imminent_peril"
+        // §6.2.8.1.2, §6.2.8.1.12, §6.2.8.3.3: the priority asked for; a cancellation, a group's or a one-to-one
+        // communication's (§6.2.8.3.3 p3, §6.3.7.1.20 4)), the normal one.
+        val level = if (!enable) "normal" else if (emergency) "emergency" else "imminent_peril"
         val headers = buildList {
             add("Contact" to peer.contact("sds"))
             peer.resourcePriority(level)?.let { add("Resource-Priority" to it) }
@@ -1403,6 +1405,7 @@ class McdataMediaService(
     inner class Internals {
         val peer get() = this@McdataMediaService.peer
         val clock get() = this@McdataMediaService.clock
+        val connector get() = this@McdataMediaService.connector
         fun event(text: String) = this@McdataMediaService.event(text)
         fun changed(c: MediaCommunication) = this@McdataMediaService.changed(c)
         fun add(c: MediaCommunication) = this@McdataMediaService.add(c)

@@ -122,11 +122,11 @@ UNITS = [
     # session, rejoined and on an alert's group, the MCData ad hoc alert and group dynamic data (S100-S104; S102 and S103
     # are skipped unless the fixture grants client-a the MCData ad hoc alert, "adhoc_alert" and "adhoc_alert_cancel"); the
     # MCPTT ad hoc call following an ad hoc group emergency alert within the session (S105); ICE completed for the MCPTT
-    # sessions on the server and the clients (S130, RFC 8445).
+    # sessions on the server and the clients (S130, RFC 8445), and ICE over TCP for the MCData ones, plain and TLS (S133).
     # S95: the conference event package of calls over the sessions, with a functional alias (TS 24.379 §10.1.3.2); run
     # first: after S70-S74 and S78, or S79 and S85, alice's activation of incident-commander was answered 200 but no
     # NOTIFY gave it active (b8-android-mcptt runs 4 to 6; not looked into).
-    unit("pre-established", ["mcptt", "mcdata", "pre-established", "peer"], PM, ["S1", "S95"] + keys("S", (70, 79), 85, (100, 105), 130),
+    unit("pre-established", ["mcptt", "mcdata", "pre-established", "peer"], PM, ["S1", "S95"] + keys("S", (70, 79), 85, (100, 105), 130, 133),
          also=["S1"]),
     # The MCPTT ones with separate participating and controlling MCPTT servers (openmcs-server --split: mcptt-part-1
     # serves alice and the reference client, mcptt-part-2 bob and client-d, mcptt-server controls every call); its

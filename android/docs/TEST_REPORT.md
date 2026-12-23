@@ -17,6 +17,7 @@ regression runner `tools/regress.py` ([REGRESSION.md](REGRESSION.md)) runs the l
 | Scenarios S1-S6, S16, V1-V6, after phase 7 | Three redroid 15 clients, server `openmcx-all:mcdpre-800c657`; a protected lab (XML confidentiality and integrity) and an unprotected one, both `--mcvideo --priority` | Protected 134 of 136 (two S5 floor checks: MCPTT ad hoc floor control is not protected); unprotected 135 of 135. See [VIDEO.md](VIDEO.md#affiliation-and-the-re-runs-after-phase-7) |
 | JVM unit tests, coverage-90 | Docker, JDK 17 | 919 passed, 0 failed (2026-12-08, branch `conformance-90-android`) |
 | Lab regression, coverage-90 (`tools/regress.py --all --jobs 1`) | redroid 15, server `openmcx-all:cov90-merge-d24151c`, APK e3e1642 | 143 of 146 scenario runs passed, S30 on its rerun (1914 of 1916 checks in all); S101 and S102 failed on two server faults. With them fixed (openmcs-server 4e2ef30) the `pre-established` unit passes, 17 of 17 |
+| Lab regression, MCData server checks, 2026-12-23 (`tools/regress.py --all --jobs 2`) | redroid 15, server `openmcx-all:mcd-final` (f1cb1e4), APK 9b93b86 | 160 of 171 scenario runs passed. The 11 failures were scenarios that did not follow the server: files and SDS above the group's `<mcdata-max-data-in-single-request>` and alice's `<MaxData1To1>` (S64, S67, S68, S84, S109), the MCData server's CSK key download (S92), and a lab hook S68 left armed (S69). Corrected, their five units pass, 50 of 51; S89, a race of the scenario with the server, was corrected after that and passes 8 of 8 |
 
 In S9, 91-97% of the payloads arrived at each listener, all unchanged, with 52-57 reordered. In S10 the access time was
 4-10 ms and mouth-to-ear 47-72 ms. Some S10 mouth-to-ear samples are large negative numbers: a listener reported no
@@ -1160,3 +1161,22 @@ answered 200 but no NOTIFY makes it active (S95 run after S1 passes); not looked
 
 Not run: the other units, real phones, a protected first-to-answer call over a session in a lab with `--priority`
 against the fixed server.
+
+## ICE over TCP and TLS for the MCData pre-established session (branch `mcd-checks`, 2026-12-23)
+
+Two Android emulators (AVD Android 16, API 36, x86_64) on the lab's bridge by Wi-Fi TAP; lab `--phones-only --mcdata-pre-established
+--mcdata-lab-hooks --functional-alias --location --priority`, SIP over TLS. The debug control's `mcdata-pre-session` now has `ice`.
+
+| Scenario | Subject | Result |
+|---|---|---|
+| S133 (new) | Each client's session, plain then msrps: ICE completed at the client and the server; a standalone SDS, a 3018 character SDS and an SDS session both ways, every connection under ICE | 28 of 28 checks, three runs |
+| S69 | msrps on demand, either side connecting | 10 of 10 |
+| S89 | The server connecting to the session's listener, plain and msrps | all checks, with client-b in the place of client-c |
+
+A capture shows the STUN checks, then TLS in the ICE frames, and no MSRP in the clear on these connections.
+
+Found by S133 and fixed in the server (`src/media/msrp.cpp`): over TLS only the first communication of a session worked. Android's TLS
+offers to resume its session on the next connection to the same listener, which the server refused ("session id context
+uninitialized"). The server no longer resumes MSRP TLS sessions; each connection has a full handshake.
+
+Not run: a physical phone; S71's group part and S89 as written (three Android clients).

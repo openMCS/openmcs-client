@@ -101,8 +101,12 @@ internal object AdhocRequest {
     fun mediaRequestType(requestType: String) = if (requestType.endsWith("-fd")) "adhoc-group-fd-session" else "adhoc-group-sds-session"
 }
 
-/** The outcome of an ad hoc group determination (TS 24.282 §24.2.7.2): the 200 (OK)'s ad hoc group, preconfigured group and criteria. */
-data class AdhocDetermination(val status: Int, val group: String?, val preconfiguredGroup: String?, val criteria: String?)
+/**
+ * The outcome of an ad hoc group determination (TS 24.282 §24.2.7.2): the 200 (OK)'s ad hoc group, preconfigured group and
+ * criteria, and the [target] determined (its [spec]).
+ */
+data class AdhocDetermination(val status: Int, val group: String?, val preconfiguredGroup: String?, val criteria: String?,
+                              val target: String? = null)
 
 /**
  * TS 24.282 §24.2.7.2: the SIP MESSAGE request for ad hoc group determination: 1) built as §6.2.4.1, 2) mcdata-info with
@@ -128,8 +132,9 @@ suspend fun McdataService.determineAdhoc(to: AdhocTarget): AdhocDetermination {
     }.getOrNull()
     val group = answer?.callingGroupId
     mcxClient.mcdataProtection?.adhocLearned(group, answer?.preconfiguredGroup)
-    return AdhocDetermination(response.status, group, answer?.preconfiguredGroup, answer?.participantCriteria).also {
+    return AdhocDetermination(response.status, group, answer?.preconfiguredGroup, answer?.participantCriteria, to.spec()).also {
         lastDetermination = it
+        determinations[to.spec()] = it
         mcxClient.event("mcdata: ad hoc group determined for ${to.label}: $group${it.preconfiguredGroup?.let { p -> " (preconfigured group $p)" } ?: ""}")
     }
 }
@@ -169,7 +174,7 @@ suspend fun McdataService.sendAdhoc(to: AdhocTarget, text: String, disposition: 
         target = AdhocTarget(group = determined.group ?: throw SdsError("ad hoc group determination: no ad hoc group identity in the response"))
     }
     // 3A) a) iv) A): "if a stored preconfigured MCData group ID is available according to clause 24.2.7.2".
-    val keyGroup = protection?.adhocKnownGroup(target.group)
+    val keyGroup = McdataAdhocSecurity.storedGroup(target, protection?.adhocKnownGroup(target.group), determinations)
     if (protects && keyGroup == null && protection?.adhocSecurityGroups.orEmpty().isNotEmpty())
         throw SdsError("no preconfigured group for the end-to-end security of the ad hoc group")
     val alias = mcxClient.aliasesOf(McService.MCDATA).value.let { a -> a.inUse?.takeIf { it in a.active } }

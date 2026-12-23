@@ -2669,9 +2669,10 @@ class Lab:
         taken("standalone SDS", before)
         got = self.inbox_message(B, text)
         self.check("bob receives it whole over the media plane", got["plane"] == "media" and got["sender"] == alice, got=got)
-        # A group file (TS 24.582 §7.1.2.1 2)b)); alice's one-to-one data limit is below a file, the group takes 2000 bytes.
+        # A group file (TS 24.582 §7.1.2.1 2)b)); alice's one-to-one data limit is below a file, the group takes 800 bytes in
+        # one request (TS 24.282 §11.1 step 8).
         local = Path("/tmp") / f"s68-{stamp}.bin"
-        local.write_bytes(bytes((i * 17) % 256 for i in range(1500)))
+        local.write_bytes(bytes((i * 17) % 256 for i in range(700)))
         remote = f"/data/local/tmp/{local.name}"
         self.devices[A].adb("push", str(local), remote)
         self.devices[A].adb("shell", "chmod", "644", remote)
@@ -2784,9 +2785,14 @@ class Lab:
         def connects() -> int:
             return len([e for e in self.server_events("mcdata_pre_session_msrp_connect", "mcdata-server") if e.get("user_id") == alice])
 
+        def freed() -> int:
+            return len([e for e in self.server_events("mcdata_pre_session_reinvite", "mcdata-server")
+                        if e.get("user_id") == alice and e.get("state") == "terminated" and e.get("status") == 200])
+
         try:
             p = fresh_active("plain")
             before = connects()
+            free = freed()
             text = f"Server connects to the session {stamp}"
             sent = self.cmd(A, "sds-media", MCDATA[B], text, timeout=60)
             c = sent["communication"]
@@ -2803,6 +2809,9 @@ class Lab:
             self.check("the server connected to alice's session once per communication", connects() >= before + 2,
                        connects=connects() - before)
             q = self.pre_free(A, "alice's session free after the group SDS", q["terminated"] + 1)
+            # The server too: until it has alice's 200 (OK) to its "terminated" re-INVITE, her session is busy to it and
+            # bob's session is offered to her by an INVITE of its own.
+            self.wait("alice's session free at the server", lambda: freed() >= free + 2, timeout=10)
             # Bob's SDS session offered over alice's session: the server connects to her listener.
             opened = self.cmd(B, "sds-session", MCDATA[A])
             self.check("bob's SDS session is open", opened["state"] == "open", session=opened)
@@ -2948,9 +2957,9 @@ class Lab:
                            and out.get("status") == 480 and code in (out.get("warning") or ""), out=out)
         finally:
             self.cmd(A, "fd-media-policy", "accept", ok=False)
-        # A group file, mandatory (the group takes 2000 bytes).
+        # A group file, mandatory (the group takes 800 bytes in one request, clause 11.1 step 8).
         small = local.with_name(local.stem + "-group.bin")
-        small.write_bytes(b"g" * 1500)
+        small.write_bytes(b"g" * 700)
         remote_small = f"/data/local/tmp/{small.name}"
         self.devices[A].adb("push", str(small), remote_small)
         self.devices[A].adb("shell", "chmod", "644", remote_small)
@@ -2958,7 +2967,7 @@ class Lab:
         self.check("alice's group file over the media plane is sent", sent["state"] == "delivered", sent=sent)
         for c in (B, C):
             got = self.last_media(c, "fd", False, f"{c} receives the group file", lambda x: x["file"] == "group.bin" and x["state"] in ("received", "corrupt"), timeout=30)
-            self.check(f"{c} receives the group file on {GROUP}", got["state"] == "received" and got["group"] == GROUP and got["size"] == 1500, got=got)
+            self.check(f"{c} receives the group file on {GROUP}", got["state"] == "received" and got["group"] == GROUP and got["size"] == 700, got=got)
         # FD over HTTP, released by its originator (TS 24.282 §6.2.2.4): the FD HTTP TERMINATION and the server's answer (§6.3.6.1).
         http = self.cmd(B, "fd-send", MCDATA[A], remote, "http.bin", "application/octet-stream", timeout=120)
         self.check("bob's file over HTTP is sent", http["state"] == "sent", http=http)
@@ -3043,7 +3052,7 @@ class Lab:
         self.check("client-d (Linux) receives alice's message in the group session", got["from"] == MCDATA[A], got=got)
         self.cmd(A, "sds-session", "close")
         local = Path("/tmp") / f"p4-ref-{stamp}.bin"
-        local.write_bytes(b"r" * 1200)
+        local.write_bytes(b"r" * 700)
         remote = f"/data/local/tmp/{local.name}"
         self.devices[A].adb("push", str(local), remote)
         self.devices[A].adb("shell", "chmod", "644", remote)
@@ -3335,6 +3344,77 @@ class Lab:
             p = self.mcptt_pre_free(c, f"{c}'s session free after the call")
             self.check(f"{c}'s ICE stays completed after the call (keep-alives)", p.get("ice") == "completed", pre=p)
             self.cmd(c, "pre-session-release")
+
+    def s133_mcdata_pre_ice(self) -> None:
+        """TS 24.282 §18.3.2.1 with RFC 6544 and RFC 8839: ICE over TCP for the MCData pre-established sessions, plain and
+        over TLS (RFC 4975 §14, msrps: TLS inside the ICE frames). Alice and bob each establish a session with ICE offered
+        and answered; the client checks the server's passive candidate and nominates it, both sides telling it. Then over
+        the sessions: standalone SDS of alice and (long) of bob and an SDS session with messages both ways, every
+        connection starting with the checks (the server refuses one that does not)."""
+        stamp = time.strftime("%H%M%S")
+        users = {MCDATA[A], MCDATA[B]}
+
+        def selected() -> Counter:
+            return Counter(e.get("user_id") for e in self.server_events("mcdata_pre_session_ice_selected", "mcdata-server"))
+
+        def over(c: dict, tls: bool) -> bool:
+            return bool(c["pre_established"]) and bool(c.get("security")) == tls
+
+        try:
+            for tls in (False, True):
+                what = "msrps" if tls else "plain"
+                answered = len(self.server_events("mcdata_pre_session_answered", "mcdata-server"))
+                before = selected()
+                for c in (A, B):
+                    self.cmd(c, "mcdata-msrps", "on" if tls else "off")
+                    self.pre_establish(c)
+                for c in (A, B):
+                    p = self.wait(f"{c}'s {what} session ICE evaluated", lambda c=c: (p := self.pre(c)).get("ice") in ("completed", "failed")
+                                  and p, timeout=20)
+                    self.check(f"{c}'s {what} session: ICE completed", p["ice"] == "completed", pre=p)
+                answers = self.server_events("mcdata_pre_session_answered", "mcdata-server")[answered:]
+                self.check(f"the server answered both {what} sessions with ICE", {e["user_id"] for e in answers} == users and
+                           all(e["ice_offered"] and e["ice"] and e["tls"] is tls for e in answers), answers=answers)
+                self.wait(f"the server's ICE selected a pair for both {what} sessions",
+                          lambda: all(selected()[u] > before[u] for u in users), timeout=10)
+                evaluated = selected()
+                p, q = self.pre(A), self.pre(B)
+                text = f"ICE {what} {stamp}"
+                sent = self.cmd(A, "sds-media", MCDATA[B], text, timeout=60)
+                self.check(f"alice's SDS is delivered over her {what} session", sent["communication"]["state"] == "delivered"
+                           and over(sent["communication"], tls), sent=sent)
+                self.check("bob receives it", self.inbox_message(B, text)["sender"] == MCDATA[A])
+                self.pre_free(A, "alice's session free again", p["terminated"] + 1)
+                self.pre_free(B, "bob's session free again", q["terminated"] + 1)
+                p, q = self.pre(A), self.pre(B)
+                long = f"Long {what} {stamp} " + "".join(chr(97 + i % 26) for i in range(3000))
+                sent = self.cmd(B, "sds-media", MCDATA[A], long, timeout=60)
+                self.check(f"bob's SDS of {len(long)} characters is delivered over his {what} session",
+                           sent["communication"]["state"] == "delivered" and over(sent["communication"], tls), sent=sent["communication"])
+                self.check("alice receives it whole", self.inbox_message(A, long)["sender"] == MCDATA[B])
+                self.pre_free(A, "alice's session free again", p["terminated"] + 1)
+                self.pre_free(B, "bob's session free again", q["terminated"] + 1)
+                opened = self.cmd(A, "sds-session", MCDATA[B])
+                self.check(f"alice's SDS session is open over her {what} session", opened["state"] == "open" and over(opened, tls),
+                           session=opened)
+                leg = self.last_media(B, "session", False, "bob's leg", lambda m: m["state"] == "open")
+                self.check(f"bob's leg is over his {what} session", over(leg, tls), leg=leg)
+                for sender, receiver, said in ((A, B, f"Session {what} {stamp}"), (B, A, f"Reply {what} {stamp}")):
+                    self.cmd(sender, "sds-session", "send", said)
+                    self.check(f"{receiver} receives {sender}'s message", self.inbox_message(receiver, said)["sender"] == MCDATA[sender])
+                self.cmd(A, "sds-session", "close")
+                self.last_media(B, "session", False, "bob's leg released", lambda m: m["state"] == "released")
+                now = selected()
+                self.check("the communications' connections did ICE too", all(now[u] >= evaluated[u] + 1 for u in users),
+                           selected={u: now[u] - evaluated[u] for u in users})
+                for c in (A, B):
+                    self.cmd(c, "mcdata-pre-release")
+                    self.wait(f"{c}'s session released", lambda c=c: self.pre(c).get("state") != "established", timeout=20)
+        finally:
+            for c in (A, B):
+                self.cmd(c, "mcdata-msrps", "off", ok=False)
+                if self.pre(c).get("state") == "established":
+                    self.cmd(c, "mcdata-pre-release", ok=False)
 
     def s131_pre_ice_nat(self) -> None:
         # RFC 8445 behind a NAT (a lab made with --nat-client client-a: alice's phone on its own network, mapped by a
@@ -4112,8 +4192,8 @@ class Lab:
            24.379 clause 7.3.7, TS 33.180 clause 9.2.1.4), with integrity protection only by the clients' own renewal
            30 s before the Expiry time (a service authorisation with a new CSK, clause 7.2.2 step 3); the floor control
            of the call goes on under the new CSKs (RFC 3711 section 3.4): both talk again, the floor granted and the
-           speech received; the MCData CSKs are renewed by the clients' own renewal in both labs (TS 24.282 clause
-           7.2.2 step 3: the MCData server sends no key download), and SDS messages pass both ways under the new ones;
+           speech received; the MCData CSKs are renewed by the MCData server's key download in both labs (TS 24.282
+           clause 7.3.7: MCData confidentiality protection is on in both), and SDS messages pass both ways under them;
         2) a renewal of the access token renews the service authorisations with a new CSK each (clause 7.2.2 step 3):
            the PUBLISH carries an application/mikey body, the server accepts it, and a new protected call and an SDS
            message work under them;
@@ -4163,7 +4243,8 @@ class Lab:
         self.talk_and_verify(B, [A])
         self.hangup(A)
         self.idle_everywhere([A, B])
-        # The MCData CSKs: renewed by the clients, 30 s before the Expiry time, with the MCData service authorisation.
+        # The MCData CSKs: renewed by the MCData server's key download (TS 24.282 clause 7.3.7), before the clients' own
+        # renewal would be due (30 s before the Expiry time).
         if data_old[A]["id"] is not None:
             def data_renewed(c):
                 return (k := self.mcdata_csk(c))["id"] not in (None, data_old[c]["id"]) and k["expiry"] > data_old[c]["expiry"] and k
@@ -4176,9 +4257,8 @@ class Lab:
                 self.check(f"{c}'s MCData CSK renewed, to one that outlives the old", bool(k),
                            old=data_old[c], now=self.mcdata_csk(c))
                 events = self.cmd(c, "events", "400")
-                self.check(f"{c} renewed its MCData CSK itself, with the service authorisation",
-                           any("MCDATA CSK" in e and "renewal before its Expiry time" in e for e in events)
-                           and any("MCDATA new CSK" in e for e in events))
+                self.check(f"{c} took the new MCData CSK by the server's key download",
+                           any("MCDATA CSK key download" in e for e in events))
                 self.check(f"{c} is still authorised for MCData", self.status(c)["mcdata"]["authorised"])
             publish = self.last_sent(A, "PUBLISH sip:mcdata", "Event: poc-settings") or ""
             self.check("the MCData renewal PUBLISH carries an application/mikey body", "application/mikey" in publish)
@@ -4518,7 +4598,7 @@ class Lab:
                  "S70": s70_pre_session_sds, "S71": s71_pre_session_offered, "S72": s72_pre_session_priority,
                  "S73": s73_pre_session_release, "S74": s74_pre_session_flow_loss,
                  "S75": s75_pre_group_call, "S76": s76_pre_connect, "S77": s77_pre_private, "S78": s78_pre_modify_release,
-                 "S79": s79_pre_flow_loss, "S85": s85_pre_replaces, "S130": s130_pre_ice, "S131": s131_pre_ice_nat,
+                 "S79": s79_pre_flow_loss, "S85": s85_pre_replaces, "S130": s130_pre_ice, "S131": s131_pre_ice_nat, "S133": s133_mcdata_pre_ice,
                  "S86": s86_imminent_state_cancel, "S87": s87_private_emergency_alert,
                  "S88": s88_adhoc_priority_states,
                  "S90": s90_announced_transfer_existing, "S91": s91_announced_transfer_pre,

@@ -339,7 +339,7 @@ class XmlProtectionTest {
             !video.elements.contains("mcptt-request-uri") && video.elements.contains("latitude"))
         assertEquals(XmlProtection.signallingProfile().uriAttributes, video.uriAttributes)
         assertTrue(XmlProtection.signallingProfile().elements.contains("mcptt-request-uri"))
-        assertEquals(25, XmlProtection.signallingProfile().elements.size)
+        assertEquals(27, XmlProtection.signallingProfile().elements.size)
         assertEquals(5, XmlProtection.signallingProfile().uriAttributes.size)
         val videoInfo = "<?xml version=\"1.0\"?><mcvideoinfo xmlns=\"urn:3gpp:ns:mcvideoInfo:1.0\"><mcvideo-Params>" +
             "<mcvideo-request-uri type=\"Normal\"><mcvideoURI>sip:bob.mcvideo@example.org</mcvideoURI></mcvideo-request-uri>" +
