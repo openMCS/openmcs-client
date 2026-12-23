@@ -300,17 +300,37 @@ class IdmsTest {
 }
 
 class LoopbackRedirectTest {
+    private fun get(port: Int, target: String): Pair<String, String> = java.net.Socket("127.0.0.1", port).use {
+        it.getOutputStream().write("GET $target HTTP/1.1\r\nHost: x\r\n\r\n".toByteArray())
+        val text = it.getInputStream().bufferedReader().readText()
+        text.substringBefore("\r\n") to text.substringAfter("\r\n\r\n")
+    }
+
+    /** Idle and foreign connections, other paths and another request's state do not end the wait. */
     @Test
-    fun capturesTheRedirect() = kotlinx.coroutines.runBlocking {
-        val scope = this
-        LoopbackRedirect("http://127.0.0.1:0/callback").use { loopback ->
-            val waiting = scope.async(kotlinx.coroutines.Dispatchers.IO) { loopback.await(5_000) }
-            val port = java.net.URI(loopback.boundUri).port
-            val miss = java.net.URI("http://127.0.0.1:$port/favicon.ico").toURL().openConnection() as java.net.HttpURLConnection
-            assertEquals(404, miss.responseCode)
-            val hit = java.net.URI("http://127.0.0.1:$port/callback?code=c1&state=s1").toURL().openConnection() as java.net.HttpURLConnection
-            assertEquals(200, hit.responseCode)
-            assertEquals("http://127.0.0.1:$port/callback?code=c1&state=s1", waiting.await())
+    fun takesOnlyTheRedirectOfItsRequest() = kotlinx.coroutines.runBlocking {
+        val loopback = LoopbackRedirect("http://127.0.0.1:0/callback")
+        val port = java.net.URI(loopback.boundUri).port
+        val waiting = async(kotlinx.coroutines.Dispatchers.IO) { loopback.receive("s1", 10_000) { it } }
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val idle = java.net.Socket("127.0.0.1", port)
+            java.net.Socket("127.0.0.1", port).close()
+            assertEquals("HTTP/1.1 404 Not Found", get(port, "/favicon.ico").first)
+            assertEquals("HTTP/1.1 400 Bad Request", get(port, "/callback?code=c0&state=other").first)
+            assertEquals("HTTP/1.1 200 OK" to "Signed in. You can return to the app.", get(port, "/callback?code=c1&state=s1"))
+            idle.close()
         }
+        assertEquals("http://127.0.0.1:$port/callback?code=c1&state=s1", waiting.await())
+    }
+
+    /** The page tells the outcome of the token request, not only that the redirect came. */
+    @Test
+    fun showsAFailedSignIn() = kotlinx.coroutines.runBlocking {
+        val loopback = LoopbackRedirect("http://127.0.0.1:0/callback")
+        val port = java.net.URI(loopback.boundUri).port
+        val waiting = async(kotlinx.coroutines.Dispatchers.IO) { runCatching { loopback.receive<String>("s1", 10_000) { throw IdmsError("token request: HTTP 500") } } }
+        val page = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { get(port, "/callback?code=c1&state=s1").second }
+        assertEquals("Sign-in failed: token request: HTTP 500. Return to the app to try again.", page)
+        assertEquals("token request: HTTP 500", waiting.await().exceptionOrNull()?.message)
     }
 }

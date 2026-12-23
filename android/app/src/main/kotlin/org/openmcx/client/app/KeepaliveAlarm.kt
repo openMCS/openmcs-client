@@ -16,16 +16,20 @@ import kotlinx.coroutines.launch
 /**
  * Keeps the signalling flow alive while the phone sleeps. The flow's own keepalive runs on a
  * coroutine timer, which stops while the CPU is suspended and in Doze; an alarm allowed while
- * idle wakes the app every [INTERVAL_MS] to ping the flow (RFC 5626 §4.4.1) and, if the pong
- * does not come back, lets the client reconnect before a call arrives on a dead flow.
+ * idle wakes the app every [INTERVAL_MS], or when the access token is due for renewal, to ping the flow (RFC 5626
+ * §4.4.1), letting the client reconnect before a call arrives on a dead flow, and to renew the token and the service
+ * authorisations before the servers end them ([org.openmcx.client.client.McxClient.wake]).
  */
 object KeepaliveAlarm {
     const val INTERVAL_MS = 5 * 60_000L
+    private const val SHORTEST_MS = 60_000L
 
     fun schedule(context: Context) {
         val alarms = context.getSystemService(AlarmManager::class.java)
         // Inexact and allowed while idle: needs no exact-alarm permission, and Doze still runs it.
-        alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + INTERVAL_MS, pending(context))
+        val renewal = Engine.client?.tokenRenewalInS()?.let { (it + 1) * 1000 } ?: INTERVAL_MS
+        val delay = renewal.coerceIn(SHORTEST_MS, INTERVAL_MS)
+        alarms.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + delay, pending(context))
     }
 
     fun cancel(context: Context) = context.getSystemService(AlarmManager::class.java).cancel(pending(context))
@@ -35,21 +39,26 @@ object KeepaliveAlarm {
     )
 }
 
-/** Runs one keepalive under a short wake lock, then schedules the next alarm. */
+/**
+ * Runs one keepalive and the renewals due under a wake lock of at most [WAKE_MS], then schedules the next alarm. The
+ * foreground service keeps the process, so the broadcast itself ends at once.
+ */
 class KeepaliveReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        val result = goAsync()
         val lock = context.getSystemService(PowerManager::class.java)
-            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "openmcx:keepalive").apply { acquire(20_000) }
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "openmcx:keepalive").apply { acquire(WAKE_MS) }
         Engine.scope.launch {
             try {
                 val client = Engine.client
-                if (client != null) Engine.log.add("keepalive alarm: flow ${if (client.probeFlow()) "alive" else "dead, reconnecting"}")
+                if (client != null) Engine.log.add("keepalive alarm: flow ${if (client.wake()) "alive" else "dead, reconnecting"}")
             } finally {
                 KeepaliveAlarm.schedule(context.applicationContext)
                 if (lock.isHeld) lock.release()
-                result.finish()
             }
         }
+    }
+
+    private companion object {
+        const val WAKE_MS = 60_000L
     }
 }

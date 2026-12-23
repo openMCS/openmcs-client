@@ -129,8 +129,7 @@ class BrowserLoginTest {
             val client = IdmsClient(UrlConnectionHttpClient(tls), issuer, "mcx-lab-client", loopback.boundUri)
             val request = client.authorizationUrl()
             customTabBrowser(context).open(request.url)
-            val redirect = withTimeout(60_000) { loopback.await() }
-            val tokens = client.complete(request, redirect)
+            val tokens = withTimeout(60_000) { loopback.receive(request.state) { client.complete(request, it) } }
             assertEquals(true, browserVisited)
             // TS 33.180 table B.4.2.2-1, as the browser delivered it.
             assertEquals("3gpp:acr:password", authorize["acr_values"])

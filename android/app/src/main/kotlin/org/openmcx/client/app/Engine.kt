@@ -208,7 +208,7 @@ object Engine {
             kmsHttp = SocketHttpClient(ssl, endpoints, proxy = config.httpProxy.takeIf { config.security?.kmsViaProxy == true }),
             // How to reach the SIP core, decided at each initial registration: IMS AKA with the card, SIP digest, or none.
             access = { org.openmcx.client.app.security.AccessDecision.decide(context.applicationContext, config) { log.add(it) } },
-            transportKeys = provisioning.transportKeys())
+            transportKeys = provisioning.transportKeys(), sessions = provisioning.sessions)
         transportKeySummary = provisioning.transportKeySummary()
         if (transportKeySummary.isNotEmpty()) log.add("transport keys: " + transportKeySummary.entries.joinToString { "${it.key} ${it.value.sorted()}" })
         client = c
@@ -680,18 +680,23 @@ object Engine {
         traceFile?.let { runCatching { it.writeText("") } }
     }
 
+    /** The user holds PTT now, from whichever source. */
+    @Volatile private var pttHeld = false
+
     /**
      * PTT from any source (screen, headset, hardware key). With a call up, request or release
      * the floor; with none, a press calls the selected group and then asks for the floor.
      */
     fun ptt(pressed: Boolean, source: String) {
         val service = mcptt ?: return
+        pttHeld = pressed // at once: the coroutines below may run in another order
         log.add("ptt ${if (pressed) "pressed" else "released"} ($source)")
         scope.launch {
             val call = service.active
             when {
                 // A queued grant waiting for the user (TS 24.380 §6.2.4.9.12): pressing PTT accepts it.
-                call != null && pressed -> if (!service.confirmFloor(call)) service.pttPress(call)
+                call != null && pressed -> if (pttHeld && !service.confirmFloor(call))
+                    runCatching { service.pttPress(call) }.onFailure { log.add("ptt: ${it.message}") }
                 call != null -> service.pttRelease(call)
                 pressed -> {
                     val group = selectedGroup.value ?: return@launch
@@ -701,7 +706,9 @@ object Engine {
                         callFailure.value = callFailureText(group, it)
                         return@launch
                     }
-                    service.pttPress(placed)
+                    // Released while the call was being set up: no floor is wanted, nor the one its INVITE asked for.
+                    if (pttHeld) service.pttPress(placed)
+                    if (!pttHeld) service.pttRelease(placed)
                 }
             }
         }

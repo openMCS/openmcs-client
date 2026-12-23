@@ -143,7 +143,7 @@ class FloorParticipant(
         timer = scope.launch {
             delay(t101Ms)
             repeat(c101 - 1) {
-                send(FloorMessage.request(serverSsrc, priority, indicator()))
+                sendOnce(FloorMessage.request(serverSsrc, priority, indicator()))
                 delay(t101Ms)
             }
             lock.withLock {
@@ -196,7 +196,7 @@ class FloorParticipant(
         queueTimer?.cancel()
         queueTimer = scope.launch {
             repeat(c104) {
-                send(FloorMessage.queuePositionRequest(serverSsrc))
+                sendOnce(FloorMessage.queuePositionRequest(serverSsrc))
                 delay(t104Ms)
             }
             lock.withLock {
@@ -279,7 +279,7 @@ class FloorParticipant(
     /** A floor control message from the floor control server. */
     suspend fun receive(message: FloorMessage) = lock.withLock {
         if (_state.value == FloorState.START_STOP || _state.value == FloorState.RELEASING) return@withLock
-        if (message.ackRequired) send(FloorMessage.ack(serverSsrc, message.type))
+        if (message.ackRequired) sendOnce(FloorMessage.ack(serverSsrc, message.type)) // the message is handled also when the Ack cannot be sent
         when (message.type) {
             FloorType.GRANTED -> when (_state.value) {
                 FloorState.PENDING_REQUEST -> {
@@ -302,7 +302,7 @@ class FloorParticipant(
                             if (_state.value == FloorState.QUEUED && _offered.value) {
                                 queueTimer = null // this job: leaveQueue must not cancel it before the release is sent
                                 leaveQueue()
-                                send(FloorMessage.release(serverSsrc, indicator = indicator()))
+                                sendOnce(FloorMessage.release(serverSsrc, indicator = indicator()))
                                 _state.value = FloorState.NO_PERMISSION
                                 listener.queuedGrantLapsed()
                             }
@@ -404,7 +404,7 @@ class FloorParticipant(
         timer?.cancel()
         timer = scope.launch {
             repeat(limit) {
-                if (it > 0 || !sentFirst) send(message)
+                if (it > 0 || !sentFirst) sendOnce(message)
                 delay(periodMs)
             }
             lock.withLock { expired() }

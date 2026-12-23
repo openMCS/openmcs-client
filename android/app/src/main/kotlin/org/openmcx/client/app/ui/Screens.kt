@@ -284,7 +284,7 @@ fun McxApp(state: UiState, actions: UiActions, initialTab: Int = 0) {
                     .testTag(Tags.SIGNED_OUT_BANNER), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     WarningIcon(Color.White, 24.dp)
-                    Text("Signed out: $reason", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    Text("Not signed in: $reason", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                     TextButton(onClick = actions::signIn, modifier = Modifier.testTag(Tags.SIGN_IN)) { Text("Sign in", color = Color.White) }
                 }
             }

@@ -166,7 +166,9 @@ For a phone on your Wi-Fi against the lab, see [PHONE.md](docs/PHONE.md). Provis
 imports a single `.mcxprov` file on the **Logs** tab. An optional `endpoints` map tells the client where to connect for
 a server name, while TLS still checks the name. On first start the client key is imported into the Android Keystore and the PEM file is
 deleted, and `bundle.json` is encrypted with a key of the Keystore; the app takes no part in Android's backup or device transfer. If the bundle has no IdMS username, sign-in is interactive: the IdMS login page opens in a Custom Tab and the app
-receives the redirect on its loopback redirect URI (RFC 8252 §7.3). The app reaches IdMS trusting the provisioned
+receives the redirect on its loopback redirect URI (RFC 8252 §7.3); the page says "Signed in" once the app has its tokens. A sign-in
+that fails is not repeated by itself: the app shows why, and **Sign in**. After a restart the app signs in with its stored refresh
+token (encrypted with a Keystore key), without the browser. The app reaches IdMS trusting the provisioned
 `ca.crt` and the system's CAs, the other servers `ca.crt` only. The Custom Tab is the system browser: it trusts the
 system's CAs and those the user installed, so an IdMS with a certificate of a private CA needs that CA installed on
 the phone (Settings, Encryption & credentials, CA certificate) as well as in `ca.crt`. **Settings** shows the IdMS and,

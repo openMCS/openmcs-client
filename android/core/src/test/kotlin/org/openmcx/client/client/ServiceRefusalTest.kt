@@ -105,7 +105,7 @@ class ServiceRefusalTest {
         val client = start(false, Http(), cores) { request ->
             if (authorisation(request, "mcvideo") && refusals.getAndIncrement() < 2) 486 else null
         }
-        waitFor("MCVideo authorised after the retries") { client.status.value.mcvideo.authorised }
+        waitFor("MCVideo authorised after the retries") { client.status.value.mcvideo.authorised && client.status.value.lastError == null }
         val status = client.status.value
         assertTrue(status.mcptt.authorised)
         assertNull(status.mcvideo.refused)

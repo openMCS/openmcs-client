@@ -46,6 +46,8 @@ import org.openmcx.client.security.KeyError
 import org.openmcx.client.security.KeyMessage
 import org.openmcx.client.security.Mikey
 import org.openmcx.client.idms.LoopbackRedirect
+import org.openmcx.client.idms.SessionStore
+import org.openmcx.client.idms.StoredSession
 import org.openmcx.client.idms.Tokens
 import org.openmcx.client.mcdata.IpConn
 import org.openmcx.client.mcdata.McdataInfo
@@ -239,6 +241,8 @@ class McxClient(
      * each KMS exchange; the app's are held in the Android Keystore.
      */
     private val transportKeys: (String) -> UserTransportKeys? = { null },
+    /** The stored sign-in of a user who signs in in the browser ([SessionStore]); null: none is stored. */
+    private val sessions: SessionStore? = null,
 ) {
     val scope = CoroutineScope(parent.coroutineContext + SupervisorJob())
     private val _status = MutableStateFlow(ClientStatus())
@@ -637,6 +641,7 @@ class McxClient(
 
     /** Start and keep the client up: on any failure, back off and start again. */
     fun start() {
+        restoreSession()
         locationRules.start()
         scope.launch {
             var backoff = config.recovery.firstRetryMs
@@ -659,7 +664,7 @@ class McxClient(
                 } catch (e: Exception) {
                     if (accessOver()) deleteKeys()
                     if (loggedOff) { setPhase("logged-off"); continue }
-                    if (signedOut) { setPhase("signed-out"); continue }
+                    if (signedOut) { regCancel(); setPhase("signed-out"); continue }
                     event("start-up failed: ${e.message}")
                     // No service: the client keeps trying (a mission critical client recovers by itself when the
                     // network or the servers come back); the user sees since when and when the next attempt is.
@@ -717,13 +722,34 @@ class McxClient(
         signedOut = true
         signInRequest = CompletableDeferred()
         tokens = null
+        forgetSession()
         housekeeping?.cancel()
         _status.update { it.copy(signedOut = reason, registered = false, offlineSince = null, nextRetryAt = null) }
         setPhase("signed-out")
         ua.flow?.close()
     }
 
-    /** Sign in again after [signedOutByIdms]: IdMS's page opens once. */
+    /** The stored sign-in, taken at the start: its refresh token gives an access token without the browser ([authenticateUser]). */
+    private fun restoreSession() {
+        val store = sessions ?: return
+        if (tokens != null || config.idms.username != null) return
+        val stored = runCatching { store.load()?.let { StoredSession.decode(it, config.idms.issuer, config.idms.clientId) } }
+            .onFailure { event("stored sign-in not usable: ${it.message}"); forgetSession() }.getOrNull() ?: return
+        tokens = stored
+        event("stored sign-in found")
+    }
+
+    /** Store the sign-in with its current refresh token: IdMS may replace it at each refresh (TS 33.180 B.5). */
+    private fun storeSession() {
+        val store = sessions ?: return
+        if (config.idms.username != null || loggedOff) return
+        val text = tokens?.let { StoredSession.encode(it, config.idms.issuer, config.idms.clientId) } ?: return
+        runCatching { store.save(text) }.onFailure { event("sign-in not stored: ${it.message}") }
+    }
+
+    private fun forgetSession() { sessions?.let { store -> runCatching { store.clear() }.onFailure { event("stored sign-in not deleted: ${it.message}") } } }
+
+    /** Sign in (again) after [signedOutByIdms] or a failed sign-in in the browser: IdMS's page opens once. */
     fun signIn() {
         if (!signedOut) throw IllegalStateException("not signed out")
         signedOut = false
@@ -743,6 +769,7 @@ class McxClient(
     suspend fun logOff() {
         if (loggedOff) throw IllegalStateException("already logged off")
         loggedOff = true
+        forgetSession() // the user leaves: a restart of the app does not sign them in again
         logOnRequest = CompletableDeferred()
         housekeeping?.cancel()
         setPhase("logging-off")
@@ -800,6 +827,7 @@ class McxClient(
         loggedOff = false
         _status.update { it.copy(loggedOff = false, logOff = emptyMap(), deregistered = null, networkDeregistered = null) }
         event("logging on")
+        storeSession()
         logOnRequest.complete(Unit)
     }
 
@@ -832,10 +860,10 @@ class McxClient(
             "register" -> register(registerExpires())
             "subscription" -> refreshSubscription(McService.MCPTT)
             "video-subscription" -> refreshSubscription(McService.MCVIDEO)
-            "token" -> renewToken(throwServiceFailure = true)
+            "token" -> upkeepLock.withLock { renewToken(throwServiceFailure = true); restoreServices() }
             else -> throw IllegalArgumentException("refresh register|subscription|video-subscription|token")
         }
-        setPhase("ready")
+        settled()
     }
 
     /**
@@ -898,6 +926,7 @@ class McxClient(
         }
         if (refreshed != null) {
             adopt(refreshed)
+            if (!documentsRead) readDocuments(refreshed) // a stored sign-in: nothing read since the start
             _status.update { it.copy(tokenRefreshes = it.tokenRefreshes + 1) }
             event("access token renewed with the refresh token; expires in ${refreshed.expiresAt - clock()} s")
         } else {
@@ -914,6 +943,7 @@ class McxClient(
     private suspend fun run() {
         setPhase("connecting")
         endingSubscriptions.clear()
+        bindingsLost.clear()
         val lifeline: CompletableDeferred<Throwable?>
         when (val chosen = access()) {
             is SipAccess.Refused -> {
@@ -995,7 +1025,19 @@ class McxClient(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (loggedOff || signedOut || lifeline.isCompleted) throw e
+                if (loggedOff || signedOut) throw e
+                if (e is BrowserLoginFailed) {
+                    // The user closed the page, or it failed: opening it again and again would only be in the user's way.
+                    event("sign-in failed: ${e.message}")
+                    signInRequest = CompletableDeferred()
+                    signedOut = true
+                    _status.update { it.copy(signedOut = e.message, limitedService = true, lastError = e.message) }
+                    setPhase("limited-service")
+                    select<Unit> { signInRequest.onAwait {}; lifeline.onAwait {} }
+                    if (lifeline.isCompleted) throw IllegalStateException("flow closed in the limited service state", e)
+                    continue
+                }
+                if (lifeline.isCompleted) throw e
                 event("limited service: sign-in failed: ${e.message}")
                 _status.update { it.copy(limitedService = true, lastError = e.message, nextRetryAt = clock() + backoff / 1000) }
                 setPhase("limited-service")
@@ -1047,6 +1089,14 @@ class McxClient(
         adopt(t)
         _status.update { it.copy(passwordLogins = it.passwordLogins + 1) }
         event("logged in; token expires in ${t.expiresAt - clock()} s")
+        readDocuments(t)
+    }
+
+    /** The documents of a sign-in were read ([readDocuments]). */
+    @Volatile private var documentsRead = false
+
+    /** The documents the client reads once the user is signed in (TS 24.484, TS 24.481), with the access token of [t]. */
+    private suspend fun readDocuments(t: Tokens) {
         // With documents_on_notify the MCPTT documents are read when their NOTIFY comes (TS 24.484 §6.3.13.2.2,
         // TS 24.481 §6.3.13.2.1), not now: the user profile, the MCPTT service configuration and the group documents.
         val onNotify = documentsOnNotify()
@@ -1066,6 +1116,7 @@ class McxClient(
         val subscribedGroups = if (onNotify && groupDocumentsSubscribed()) config.mcptt?.groups.orEmpty().toSet() else emptySet()
         for (group in ((config.mcptt?.groups ?: emptyList()) + (config.mcdata?.groups ?: emptyList())).distinct() - subscribedGroups)
             readGroupDocument(group, t.accessToken)
+        documentsRead = true
     }
 
     /** TS 24.484 §8.3.1A: the user profile; the functional aliases from it unless the provisioning names them. Null, or why
@@ -1296,6 +1347,7 @@ class McxClient(
         config.mcvideo?.let { if (t.mcvideoId != null && t.mcvideoId != it.userId) throw IllegalStateException("token MCVideo ID ${t.mcvideoId}") }
         tokens = t
         keyClients.values.forEach { it.setAccessToken(t.accessToken) }
+        storeSession()
         tokenLifetime = (t.expiresAt - clock()).coerceAtLeast(0)
         _status.update { it.copy(tokenExpiresAt = t.expiresAt) }
     }
@@ -1318,10 +1370,19 @@ class McxClient(
         return LoopbackRedirect(config.idms.redirectUri).use { loopback ->
             val request = idms.authorizationUrl()
             setPhase("login-browser")
-            launcher.open(request.url)
-            idms.complete(request, loopback.await())
+            try {
+                launcher.open(request.url)
+                loopback.receive(request.state) { idms.complete(request, it) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw BrowserLoginFailed("sign-in failed: ${e.message ?: e}", e)
+            }
         }
     }
+
+    /** A sign-in that failed once the browser was opened for it: the user decides when it is opened again ([signIn]). */
+    private class BrowserLoginFailed(message: String, cause: Throwable) : Exception(message, cause)
 
     // Registration (TS 24.379 §7.2.1, TS 24.282 §7.2.1, RFC 5626).
 
@@ -1754,7 +1815,9 @@ class McxClient(
         if (response.status == 412) {
             // The server lost our publication (a restart): authorise afresh, then everything after it again. Its CSK
             // went with it, and an I_MESSAGE is accepted once only (RFC 3830 replay protection): upload a new CSK.
-            authEtags.remove(service); affiliationEtags.remove(service)
+            event("${service.name}: the server no longer holds this client's service authorisation (412)")
+            authEtags.remove(service)
+            bindingLost(service)
             if (keyed(service)) { csks.remove(service); cskUploads.remove(service); provisionKeys(service, token) }
             request = serviceRequest(service, "PUBLISH", "poc-settings", parts()).also { it.headers.add("Expires", "4294967295") }
             response = ua.send(request)
@@ -1776,6 +1839,55 @@ class McxClient(
         event("${service.name} authorised")
         return true
     }
+
+    /**
+     * Services whose affiliation status subscription, affiliation or functional alias subscription the server no longer
+     * holds, to be made again ([restoreServices]): the client is not "ready" before that.
+     */
+    private val bindingsLost: MutableSet<McService> = ConcurrentHashMap.newKeySet()
+    @Volatile private var restoreRetryAt = 0L
+
+    /**
+     * The server lost what it held of [service] for this client (its restart, or the end of the authorisation, TS 24.379
+     * §7.3.5): with the publication went the affiliation and its status subscription (§9.2.1), and the alias one.
+     */
+    private fun bindingLost(service: McService) {
+        bindingsLost += service
+        restoreRetryAt = 0
+        affiliationEtags.remove(service)
+        subscriptions.remove(service)?.let { endingSubscriptions.add(it.request.callId) }
+        updateService(service) { it.copy(affiliations = emptyMap()) }
+        aliasChannels[service]?.let { channel ->
+            channel.request?.callId?.let(endingSubscriptions::add)
+            channel.dialog = null; channel.request = null
+            channel.state.update { it.copy(subscribed = false) }
+        }
+    }
+
+    /**
+     * The subscription and the affiliation of the services in [bindingsLost], once authorised again, as after the first
+     * authorisation ([bringUpAuthorised]; as the Linux client's authorization_lost). A failure is shown and tried again
+     * after [ClientRules.CSK_RENEWAL_RETRY_S].
+     */
+    private suspend fun restoreServices() {
+        if (loggedOff || signedOut || clock() < restoreRetryAt) return
+        for (service in bindingsLost.toList()) {
+            if (!serviceState(service).authorised) continue // its retry brings all of it up ([retryService])
+            try {
+                bringUpAuthorised(service, wantedGroups(service))
+                event("${service.name} affiliation restored")
+                if (bindingsLost.isEmpty()) _status.update { it.copy(lastError = null) }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                reportError("${service.name} affiliation not restored: ${e.message}")
+                restoreRetryAt = clock() + ClientRules.CSK_RENEWAL_RETRY_S
+            }
+        }
+    }
+
+    /** "ready", unless a service's affiliation is still to be restored. */
+    private fun settled() = setPhase(bindingsLost.firstOrNull { serviceState(it).authorised }?.let { "restoring-${it.name.lowercase()}" } ?: "ready")
 
     /**
      * TS 24.379 §7.1 ("based on implementation"), as the Linux client's `mcptt.authorise_by_register`: the services are
@@ -2297,7 +2409,7 @@ class McxClient(
             config.mcvideo?.let { _status.value.mcvideo })
         val none = states.isNotEmpty() && states.none { it.authorised }
         _status.update { it.copy(limitedService = none, lastError = if (states.all { s -> s.authorised }) null else it.lastError) }
-        setPhase(if (none) "limited-service" else "ready")
+        if (none) setPhase("limited-service") else settled()
     }
 
     private suspend fun bringUp(service: McService, groups: List<String>, lifeline: CompletableDeferred<Throwable?>) {
@@ -2327,6 +2439,7 @@ class McxClient(
             scope.launch { runCatching { subscribeDocuments() }.onFailure { event("document subscriptions: ${it.message}") } }
         subscribe(service)
         if (groups.isNotEmpty()) affiliate(service, groups)
+        bindingsLost -= service
         // §9A.2.1.1: the status determination of the aliases this user may use, before any status change.
         val channel = aliasChannels[service]
         if (channel != null && channel.state.value.available.isNotEmpty())
@@ -2638,64 +2751,97 @@ class McxClient(
         }
     }
 
+    /** One upkeep at a time: [housekeeping]'s, the wake-up alarm's ([wake]) or a refresh by command: a refresh token may be used once only. */
+    private val upkeepLock = kotlinx.coroutines.sync.Mutex()
+    private var tokenRetryAt = 0L
+    private var nextSubscription = 0L
+
     private suspend fun housekeeping() {
-        val started = clock()
-        var tokenRetryAt = 0L
-        var nextSubscription = started + 3000 // the MCPTT server grants 3600 s (contract §5.1)
+        tokenRetryAt = 0
+        nextSubscription = clock() + 3000 // the MCPTT server grants 3600 s (contract §5.1)
         while (scope.isActive) {
             delay(5_000)
-            val now = clock()
-            expireDocumentSubscriptions()
-            val t = tokens
-            if (t != null && t.expiresAt - now < renewalLead()) {
-                if (now >= tokenRetryAt) try {
-                    renewToken()
-                    setPhase("ready")
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    // IdMS unreachable, for example: tried again while the token lasts (uncaught, it would end this loop).
-                    if (signedOut) return
-                    event("access token renewal failed: ${e.message}")
-                    _status.update { it.copy(lastError = "access token renewal: ${e.message}") }
-                    tokenRetryAt = now + ClientRules.CSK_RENEWAL_RETRY_S
-                }
-                if (accessOver()) {
-                    // TS 33.180 clause 5.11.2: the services end and the keys go ([start]), which then registers again and
-                    // signs in as at the start (clause 5.1.1, limited service until IdMS answers).
-                    event("the access token expired without a new one")
-                    ua.flow?.close(IllegalStateException("the access token expired"))
-                    imsAka?.close()
-                    return
-                }
-            } else if (renewalsDue.isNotEmpty() && now >= renewalRetryAt && !loggedOff && !signedOut) {
-                renewAuthorisations(renewalsDue)
-                setPhase("ready")
-            }
-            renewDueCsks(now)
-            if (now >= nextRegisterAt) {
-                // A failed reregistration ends the flow, so that [start] makes an initial registration (TS 24.229
-                // §5.1.1.4.1: the UE can reregister "via an initial registration" at any time; it shall after a 403,
-                // 408, 500 or 504). Uncaught, it would end this loop and leave the client "ready" without a registration.
-                try {
-                    register(registerExpires())
-                } catch (e: kotlinx.coroutines.CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    event("registration refresh failed: ${e.message}")
-                    ua.flow?.close(e)
-                    imsAka?.close()
-                    return
-                }
-                setPhase("ready")
-            }
-            if (now >= nextSubscription) {
-                refreshSubscription(McService.MCPTT)
-                if (config.mcvideo != null) refreshSubscription(McService.MCVIDEO)
-                refreshAliasSubscriptions()
-                nextSubscription = now + 3000
-            }
+            if (!upkeepLock.withLock { upkeep() }) return
         }
+    }
+
+    /**
+     * The wake-up alarm of a sleeping phone, whose timers stand still: the flow is probed and what is due is renewed
+     * now. False when the flow is dead (a reconnect is under way).
+     */
+    suspend fun wake(): Boolean {
+        val alive = probeFlow()
+        if (alive && housekeeping?.isActive == true) upkeepLock.withLock { upkeep() }
+        return alive
+    }
+
+    /** Seconds until the access token is due for renewal, for the wake-up alarm; null without a token. */
+    fun tokenRenewalInS(): Long? = tokens?.takeIf { it.accessToken.isNotEmpty() }?.let { it.expiresAt - renewalLead() - clock() }
+
+    /** What is due now of the renewals of the token, the authorisations, the registration and the subscriptions; false: the flow ends. */
+    private suspend fun upkeep(): Boolean {
+        val now = clock()
+        expireDocumentSubscriptions()
+        val t = tokens
+        if (t != null && t.expiresAt - now < renewalLead()) {
+            if (now >= tokenRetryAt) try {
+                renewToken()
+                settled()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // IdMS unreachable, for example: tried again while the token lasts (uncaught, it would end this loop).
+                if (signedOut) return false
+                event("access token renewal failed: ${e.message}")
+                _status.update { it.copy(lastError = "access token renewal: ${e.message}") }
+                tokenRetryAt = now + ClientRules.CSK_RENEWAL_RETRY_S
+            }
+            if (accessOver()) {
+                // TS 33.180 clause 5.11.2: the services end and the keys go ([start]), which then registers again and
+                // signs in as at the start (clause 5.1.1, limited service until IdMS answers).
+                event("the access token expired without a new one")
+                ua.flow?.close(IllegalStateException("the access token expired"))
+                imsAka?.close()
+                return false
+            }
+        } else if (renewalsDue.isNotEmpty() && now >= renewalRetryAt && !loggedOff && !signedOut) {
+            renewAuthorisations(renewalsDue)
+            settled()
+        }
+        renewDueCsks(now)
+        if (bindingsLost.any { serviceState(it).authorised }) {
+            restoreServices()
+            settled()
+        }
+        if (now >= nextRegisterAt) {
+            // A failed reregistration ends the flow, so that [start] makes an initial registration (TS 24.229
+            // §5.1.1.4.1: the UE can reregister "via an initial registration" at any time; it shall after a 403,
+            // 408, 500 or 504). Uncaught, it would end this loop and leave the client "ready" without a registration.
+            try {
+                register(registerExpires())
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                event("registration refresh failed: ${e.message}")
+                ua.flow?.close(e)
+                imsAka?.close()
+                return false
+            }
+            settled()
+        }
+        if (now >= nextSubscription) {
+            nextSubscription = now + 3000
+            for (service in listOfNotNull(McService.MCPTT, McService.MCVIDEO.takeIf { config.mcvideo != null })) try {
+                refreshSubscription(service)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                event("${service.name} ${e.message}")
+                bindingLost(service) // subscribed and affiliated again at the next round
+            }
+            refreshAliasSubscriptions()
+        }
+        return true
     }
 
     // Incoming requests.
@@ -2772,7 +2918,10 @@ class McxClient(
                 }
             }
             val state = request.headers["Subscription-State"] ?: ""
-            if (state.startsWith("terminated")) { event("${subscription.service.name} subscription terminated: $state"); subscriptions.remove(subscription.service) }
+            if (state.startsWith("terminated")) { event("${subscription.service.name} subscription terminated: $state"); subscriptions.remove(subscription.service)
+                // RFC 6665 §4.4.1: subscribe again, unless the reason says that it would be refused.
+                if (listOf("rejected", "noresource", "invariant").none { "reason=$it" in state.replace(" ", "").lowercase() }) bindingLost(subscription.service)
+            }
             subscription.firstNotify.complete(Unit)
             subscription.changed.complete(Unit)
             return

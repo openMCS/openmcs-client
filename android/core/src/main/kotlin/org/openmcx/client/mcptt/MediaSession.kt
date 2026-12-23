@@ -93,6 +93,8 @@ class MediaSession(
     lateinit var floor: FloorParticipant
         private set
     val isStarted: Boolean get() = this::floor.isInitialized
+    /** The floor participant runs (it starts right after [start] returns), so that a PTT press can request the floor. */
+    val takesPtt: Boolean get() = isStarted && (duplex || floor.state.value != FloorState.START_STOP)
     private val jobs = mutableListOf<Job>()
     private var talking: Job? = null
     private var playout: Job? = null
@@ -212,7 +214,9 @@ class MediaSession(
                 onEvent("floor: bad packet: ${e.message}"); continue
             }
             onEvent("floor ← $message")
-            floor.receive(message)
+            // One message that cannot be handled does not end the reading of the call's floor control.
+            try { floor.receive(message) } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (e: Exception) { onEvent("floor: $message not handled: $e") }
         }
     }
 

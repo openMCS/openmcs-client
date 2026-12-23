@@ -45,6 +45,14 @@ class Provisioning(context: Context) {
     /** The profile with the server address the user set, if any: only the addresses the servers are reached at change. */
     fun config(): ClientConfig = importedConfig().let { c -> serverAddress?.let { ServerAddress.apply(c, it) } ?: c }
 
+    /** The user's sign-in, encrypted ([SealedFile]); it goes with the profile when another one is installed. */
+    val sessions = object : org.openmcx.client.idms.SessionStore {
+        private val file get() = File(dir, "session.json")
+        override fun load(): String? = file.takeIf { it.exists() }?.let { SealedFile.read(it) }
+        override fun save(text: String) = SealedFile.write(file, text)
+        override fun clear() { file.delete() }
+    }
+
     private val addressFile get() = File(dir, "server-address")
 
     /** The server address the user set in place of the profile's, or null. Importing a profile clears it. */

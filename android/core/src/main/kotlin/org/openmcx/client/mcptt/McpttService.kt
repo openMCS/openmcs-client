@@ -79,6 +79,8 @@ class Call internal constructor(
     @Volatile var peer: String?,
     @Volatile var groupId: String?,
 ) {
+    /** The PTT press waiting for the call's floor control to start ([McpttService.pttPress]); null once PTT is released. */
+    @Volatile internal var pttHeld: Any? = null
     @Volatile var state: String = "setup" // setup, ringing, established, released
     /** False for a private call without floor control (TS 24.379 §11.1.2): both parties speak at once. */
     @Volatile var floorControl: Boolean = true
@@ -2324,16 +2326,31 @@ class McpttService(
      * (TS 24.380 §6.2.4.9.12); without it a queued grant waits for [confirmFloor] within T132.
      * [preempt]: with pre-emptive floor priority (§6.2.4.4.11 7.). False when no Floor Request was sent: the user
      * already has the permission, or a request is pending or queued (TS 24.380 §6.2.4.3.4: only 'U: has no permission').
+     * Pressed while the call is being set up, the request goes once the call's floor control has started, unless PTT is
+     * released ([pttRelease]) or the call ends before that.
      */
     suspend fun pttPress(call: Call? = active, hold: Boolean = true, preempt: Boolean = false): Boolean {
         val media = call?.media ?: throw CallError("no call")
-        if (media.isStarted && media.duplex) return true // no floor: the microphone is already sent
         media.requestedAt = System.currentTimeMillis()
+        if (!media.takesPtt) {
+            val press = Any()
+            call.pttHeld = press
+            while (!media.takesPtt && call.pttHeld === press && call.state != "released") delay(PTT_WAIT_STEP_MS)
+            if (call.pttHeld !== press || call.state == "released") {
+                event("call ${call.id}: no Floor Request: PTT released, or the call ended, before the floor control started")
+                return false
+            }
+        }
+        if (media.duplex) return true // no floor: the microphone is already sent
         media.prepareTalk()
         media.floor.autoConfirm = hold
         // The state is read under the floor participant's lock: a Connect or grant being handled settles it first.
         return media.floor.request(preempt).also { sent ->
-            if (!sent) event("call ${call.id}: no Floor Request: the floor is ${media.floor.state.value}")
+            if (sent) return@also
+            val state = media.floor.state.value
+            event("call ${call.id}: no Floor Request: the floor is $state")
+            // Kept open only for a request that is still to be granted.
+            if (state != FloorState.PENDING_REQUEST && state != FloorState.QUEUED) media.cancelPrepared()
         }
     }
 
@@ -2345,9 +2362,11 @@ class McpttService(
         call?.media?.takeIf { it.isStarted }?.floor?.requestQueuePosition() ?: false
 
     suspend fun pttRelease(call: Call? = active) {
-        if (call?.media?.let { it.isStarted && it.duplex } == true) return
-        call?.media?.cancelPrepared()
-        call?.media?.floor?.release()
+        call?.pttHeld = null
+        val media = call?.media?.takeIf { it.isStarted } ?: return
+        if (media.duplex) return
+        media.cancelPrepared()
+        media.floor.release()
     }
 
     internal suspend fun release(call: Call, reason: String) = lock.withLock {
@@ -2408,6 +2427,8 @@ class McpttService(
     companion object {
         /** How often the duration of a private call without floor control is checked against its limit. */
         const val DURATION_CHECK_MS = 250L
+        /** How often a PTT press made during the call setup looks whether the floor control has started ([pttPress]). */
+        const val PTT_WAIT_STEP_MS = 10L
         /** How long a protected group call waits for the group's GMK before giving up (as MCVideo). */
         const val GROUP_KEY_WAIT_MS = 10_000L
         /** How long a group call waits for the document of a group it has none of (<preconfigured-group-use-only>). */
