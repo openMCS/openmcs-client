@@ -4,6 +4,8 @@
 
 package org.openmcx.client.app.identity
 
+import android.app.NotificationManager
+import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -12,6 +14,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.openmcx.client.app.MainActivity
 import org.openmcx.client.http.UrlConnectionHttpClient
 import org.openmcx.client.idms.IdmsClient
 import org.openmcx.client.idms.LoopbackRedirect
@@ -128,6 +131,9 @@ class BrowserLoginTest {
         LoopbackRedirect("http://127.0.0.1:0/callback").use { loopback ->
             val client = IdmsClient(UrlConnectionHttpClient(tls), issuer, "mcx-lab-client", loopback.boundUri)
             val request = client.authorizationUrl()
+            // The user is in the app: from the background Android opens no browser (the test below).
+            InstrumentationRegistry.getInstrumentation().startActivitySync(
+                Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             customTabBrowser(context).open(request.url)
             val tokens = withTimeout(60_000) { loopback.receive(request.state) { client.complete(request, it) } }
             assertEquals(true, browserVisited)
@@ -137,5 +143,20 @@ class BrowserLoginTest {
             assertEquals("AT", tokens.accessToken)
             assertEquals("sip:alice.mcptt@mcx.test", tokens.mcpttId)
         }
+    }
+
+    /** With no activity of the app in front the sign-in page is offered in a notification. */
+    @Test
+    fun fromTheBackgroundANotificationOffersThePage() {
+        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").close()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        manager.cancelAll()
+        val end = System.currentTimeMillis() + 10_000
+        while (inForeground() && System.currentTimeMillis() < end) Thread.sleep(100)
+        customTabBrowser(context).open("http://127.0.0.1:${browserSide.localPort}/authorize")
+        while (manager.activeNotifications.none { it.notification.channelId == "sign-in" } && System.currentTimeMillis() < end) Thread.sleep(100)
+        assertEquals(1, manager.activeNotifications.count { it.notification.channelId == "sign-in" })
+        assertEquals(false, browserVisited)
+        manager.cancelAll()
     }
 }

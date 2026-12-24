@@ -43,5 +43,5 @@ fun customTabBrowser(context: Context) = BrowserLauncher { url ->
 }
 
 /** An activity of this app is in front (a foreground service alone has a lower importance). */
-private fun inForeground(): Boolean = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
+internal fun inForeground(): Boolean = ActivityManager.RunningAppProcessInfo().also(ActivityManager::getMyMemoryState)
     .importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
