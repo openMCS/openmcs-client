@@ -186,7 +186,7 @@ protection, and in clear SIP. The deauthorisation notification of §7A.2.3 is ch
 | Deauthorisation notification: 200 (OK) and the log-off, 403 for another user | TS 24.379 §7A.2.3 | `McxClient.migrationDeauthorisation` | `MigrationTest.deauthorisedByTheOwnSystem` |
 | A private call to a user who has migrated: the forwarded call to their MCPTT ID there, its PCK for the KMS of `<PrivateCallKMSURI>` | TS 24.379 §11.1.1.3.2 step 4a), §11.1.1.2.1.1 | `PrivateServices.placeFollowUp`, `McpttService.pckMaker` | `PrivateServicesTest.forwardedBecauseTheUserHasMigrated`, `McpttPreSessionTest.theForwardedCallIsKeyedToTheKmsOfTheRequest` |
 | The certificates of external KMSs from the Home KMS (KmsCertCache) | TS 33.180 §5.2.8.3, D.2.5, D.3.2 | `KmsDocuments.parseCertCache`, `KeyClient` | `KmsExchangeTest.externalKmsCertificates` |
-| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1); MCVideo and MCData (off in the partner system) | | | |
+| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1); a KMS Redirect Response (TS 33.180 §5.2.8.2.5) to an MCPTT private call: a protected call to a partner's user needs the user's KMS in the user profile (`<PrivateCallKMSURI>`) or in a forwarding request; MCVideo and MCData (off in the partner system) | | | |
 
 ## MCPTT priority state machines (annex G)
 

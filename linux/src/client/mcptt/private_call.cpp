@@ -28,8 +28,9 @@ void Client::private_call(const std::string &arguments, bool to_alias) {
   std::string target, mode, word;
   words >> target;
   bool emergency = false, alert = false, tamper = false, without_floor = false;
-  std::string kms;
+  std::string kms, options; // options: the words a retry after a KMS Redirect Response repeats
   while (words >> word) {
+    if (word != "tamper-key" && !word.starts_with("kms=")) options += " " + word;
     // TS 24.379 clause 11.1.2.2: a private call without floor control.
     if (word == "no-floor" && !without_floor) {
       without_floor = true;
@@ -65,6 +66,9 @@ void Client::private_call(const std::string &arguments, bool to_alias) {
   // TS 24.379 clause 11.1.1.2.1.1 14c) with clause 6.2.8.3.2: an emergency private call to a functional alias is the
   // emergency call of a user target with <call-to-functional-alias-ind>; the server resolves the alias.
   mode_for_redirect_ = mode;
+  // The request, before its parts below are used up: placed again as it is after a KMS Redirect Response.
+  placed_call_ = {options,         silent, pending_called_alias_, next_priv_answer_mode_, next_call_priority_, next_call_replaces_,
+                  next_call_service_, next_forwarding_lists_};
   std::vector<SipHeader> headers;
   if (mode == "auto")
     headers = {{"Answer-Mode", "Auto"}};
@@ -235,7 +239,10 @@ void Client::private_call_response(const std::string &target, const SipResponse 
   if (response.status_code >= 200 && !forwarded) forwarding_lists_ = {};
   // TS 24.379 clause 11.1.1.2.1.1 (480 "175 call is forwarded" 1), 2)): wait for the forwarding request.
   if (response.status_code == 480 && client_rules::has_warning(warning, 175)) await_forwarding_request(target);
-  if (followup_ && followup_->target == target && response.status_code > 100) {
+  // TS 33.180 clause 5.2.8.2.5: a KMS Redirect Response; the call goes on with another INVITE, whose responses are those
+  // of the request.
+  const bool redirected = response.status_code == 488 && krr_retries_ == 0 && keys_ && krr_body(response);
+  if (followup_ && followup_->target == target && response.status_code > 100 && !redirected) {
     // TS 24.379 clause 11.1.8.2.2 and clause 11.1.9.2.2: ringing, progress, 2xx, 480 with "175 call is forwarded" or
     // 480 with "191 call forwarding due to migration" mean success.
     if (response.status_code < 300 || forwarded)
@@ -247,7 +254,7 @@ void Client::private_call_response(const std::string &target, const SipResponse 
     private_call_answered(target, response);
   } else if (response.status_code == 300) {
     private_call_alias_redirect(response);
-  } else if (response.status_code == 488 && krr_retries_ == 0 && keys_ && krr_body(response)) {
+  } else if (redirected) {
     private_call_kms_redirect(target, response);
   } else if (response.status_code >= 300) {
     private_emergency_refused(); // TS 24.379 clause 6.2.8.3.5
@@ -337,35 +344,56 @@ void Client::private_call_alias_redirect(const SipResponse &response) {
 }
 
 //------------------------------------------------------------------------------
+// TS 33.180 clause 5.2.8.2.5 and annex D.4: the first receiver KMS a KMS Redirect Response lists that this client holds
+// a certificate for; throws without one.
+std::string Client::krr_receiver_kms(const SipResponse &response) {
+  const auto redirect = keying::parse_krr(*krr_body(response));
+  const auto chosen = std::find_if(redirect.receiver_list.begin(), redirect.receiver_list.end(),
+                                   [&](const std::string &kms) { return keys_->knows_kms(kms); });
+  status_["last_krr"] = {{"creator", redirect.creator},
+                         {"receiver_kms", redirect.receiver_kms},
+                         {"receiver_list", redirect.receiver_list},
+                         {"chosen", chosen == redirect.receiver_list.end() ? "" : *chosen}};
+  event("kms_redirect_received", status_["last_krr"]);
+  if (chosen == redirect.receiver_list.end()) throw std::runtime_error("no acceptable receiver KMS");
+  return *chosen;
+}
+
+//------------------------------------------------------------------------------
 // TS 33.180 clause 5.2.8.2.5: a KMS Redirect Response; key the PCK again to the
-// first receiver KMS listed that this client holds a certificate for.
+// first receiver KMS listed that this client holds a certificate for, in the same request otherwise: an emergency call,
+// a call without floor control, or one placed for a remote, transfer or forwarding request stays what it is.
 void Client::private_call_kms_redirect(const std::string &target, const SipResponse &response) {
   private_emergency_refused();
+  const auto failed = [this, target] {
+    if (followup_ && followup_->target == target) report_followup(false);
+  };
   try {
-    const auto redirect = keying::parse_krr(*krr_body(response));
-    const auto chosen = std::find_if(redirect.receiver_list.begin(), redirect.receiver_list.end(),
-                                     [&](const std::string &kms) { return keys_->knows_kms(kms); });
-    status_["last_krr"] = {{"creator", redirect.creator},
-                           {"receiver_kms", redirect.receiver_kms},
-                           {"receiver_list", redirect.receiver_list},
-                           {"chosen", chosen == redirect.receiver_list.end() ? "" : *chosen}};
-    event("kms_redirect_received", status_["last_krr"]);
-    if (chosen == redirect.receiver_list.end()) throw std::runtime_error("no acceptable receiver KMS");
+    const auto chosen = krr_receiver_kms(response);
     ++krr_retries_;
-    schedule([this, target, kms = *chosen, mode = mode_for_redirect_] {
-      if (!dialog_.empty()) return;
+    schedule([this, target, failed, kms = chosen, call = placed_call_] {
+      if (!dialog_.empty()) return failed();
       forwarded_kms_ = {target, kms};
       forwarded_kms_source_ = "kms-redirect";
       try {
         next_implicit_ = redirect_implicit_;
-        private_call(target + " " + mode);
+        pending_called_alias_ = call.called_alias;
+        next_call_silent_ = call.silent;
+        next_priv_answer_mode_ = call.priv_answer_mode;
+        next_call_priority_ = call.priority;
+        next_call_replaces_ = call.replaces;
+        next_call_service_ = call.service;
+        next_forwarding_lists_ = call.forwarding_lists;
+        private_call(target + call.options);
       } catch (const std::exception &error) {
         failure(error.what());
+        failed();
       }
     });
   } catch (const std::exception &error) {
     status_["last_call_failure"] = {{"status", response.status_code}, {"warning", ""}};
     failure(std::string("KMS Redirect Response: ") + error.what());
+    failed();
   }
 }
 
@@ -572,7 +600,26 @@ void Client::ambient_call(const std::string &arguments) {
   invite_with_implicit(true, !listening, [&] {
     dialog_ = sip_.invite(
         service(), offer_media(), parts,
-        [this](const SipResponse &response) {
+        [this, arguments, target](const SipResponse &response) {
+          // TS 33.180 clause 5.2.8.2.5: keyed again, once, to the KMS of the target.
+          if (response.status_code == 488 && krr_retries_ == 0 && keys_ && krr_body(response)) try {
+              const auto kms = krr_receiver_kms(response);
+              ++krr_retries_;
+              schedule([this, arguments, target, kms] {
+                if (!dialog_.empty()) return;
+                forwarded_kms_ = {target, kms};
+                forwarded_kms_source_ = "kms-redirect";
+                try {
+                  ambient_call(arguments);
+                } catch (const std::exception &error) {
+                  failure(error.what());
+                }
+              });
+              return;
+            } catch (const std::exception &error) {
+              event("kms_redirect_failed", {{"reason", error.what()}});
+            }
+          if (response.status_code >= 200) krr_retries_ = 0;
           if (response.status_code >= 300) {
             status_["last_call_failure"] = {{"status", response.status_code},
                                             {"warning", std::string(get_header(response.headers, "Warning"))}};

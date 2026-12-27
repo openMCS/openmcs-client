@@ -782,6 +782,7 @@ class Client {
   int krr_retries_ = 0;
 
   static std::optional<std::string> krr_body(const SipResponse &response);
+  std::string krr_receiver_kms(const SipResponse &response);
 
   // Announced private call transfer (TS 24.379 clause 11.1.8.2.3), requesting side: the
   // call with the transferred user on hold, the target, and the target's dialog
@@ -816,6 +817,16 @@ class Client {
   };
   ForwardingLists forwarding_lists_;
   std::optional<ForwardingLists> next_forwarding_lists_;
+  // The latest private call request, for the retry after a KMS Redirect Response (TS 33.180 clause 5.2.8.2.5): the
+  // words of the command after the target, and the values of the next_* members and pending_called_alias_ it used up.
+  struct PlacedCall {
+    std::string options;
+    bool silent = false;
+    std::string called_alias, priv_answer_mode, priority, replaces;
+    std::map<std::string, std::string> service;
+    std::optional<ForwardingLists> forwarding_lists;
+  };
+  PlacedCall placed_call_;
   // TS 24.379 clause 11.1.1.2.1.1 and clause 11.1.1.2.2.1 (480 "175 call is forwarded" 1), 2)): the waits for a
   // forwarding request, by the user whose forwarded call waits (each its own number; a forwarding request ends the
   // wait of its <forwarded-by-mcptt-id>, or every wait without one), and the <forwarded-by-mcptt-id> of the forwarding
