@@ -1663,8 +1663,27 @@ class McpttPreSessionTest {
         val lab = start()
         protect(lab, media = true)
         lab.service.pckAcceptor = { _, encoded -> if (encoded == goodIMessage) goodPck else throw IllegalStateException("not authentic") }
-        lab.service.pckMaker = { _ -> goodPck to goodIMessage }
+        lab.service.pckMaker = { _, _ -> goodPck to goodIMessage }
         return lab
+    }
+
+    /**
+     * TS 24.379 §11.1.1.2.1.1 step 11 d): the PCK of a call forwarded because the called user has migrated is made for the
+     * KMS of the request's <PrivateCallKMSURI>; one of an ordinary call for this user's own.
+     */
+    @Test fun theForwardedCallIsKeyedToTheKmsOfTheRequest() = runBlocking {
+        val lab = protectedLab()
+        val made = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String?>>()
+        lab.service.pckMaker = { peer, kms -> made += peer to kms; goodPck to goodIMessage }
+        lab.core.message(McpttInfo.CONTENT_TYPE, McpttInfo(callingUserId = bob, requestType = org.openmcx.client.mcptt.PrivateServiceRules.FORWARD,
+            privateCallKmsUri = "https://kms.b.test", service = mapOf("forwarding-reason" to "migrated", "forwarded-by-mcptt-id" to bob,
+                "forwarding-target-id" to "sip:visitor.mcptt@b.test", "forwarding-target-orig-id" to "sip:visitor.mcptt@b.test")).encode())
+        waitFor("the PCK") { made.isNotEmpty() }
+        assertEquals("sip:visitor.mcptt@b.test" to "https://kms.b.test", made.single())
+        waitFor("the forwarded call ended") { lab.service.active == null }
+        runCatching { lab.service.privateCall(bob, org.openmcx.client.mcptt.Commencement.AUTOMATIC) }
+        assertEquals(bob to null, made.last())
+        lab.client.stop()
     }
 
     /**

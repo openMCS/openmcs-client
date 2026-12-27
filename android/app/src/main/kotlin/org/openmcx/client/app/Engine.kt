@@ -37,6 +37,10 @@ import org.openmcx.client.http.SocketHttpClient
 import org.openmcx.client.security.CrlRevocation
 import org.openmcx.client.security.HttpCrlFetcher
 import org.openmcx.client.mcdata.ClientFdPeer
+import org.openmcx.client.client.ClientConfig
+import org.openmcx.client.client.Migration
+import org.openmcx.client.idms.StoredSession
+import org.openmcx.client.idms.Tokens
 import org.openmcx.client.mcdata.FdPolicy
 import org.openmcx.client.mcdata.FdRecord
 import org.openmcx.client.mcdata.FdService
@@ -168,20 +172,38 @@ object Engine {
     /** True while a call is up: the service then declares the phoneCall and microphone types. */
     val inCall: StateFlow<Boolean> = _inCall
 
+    /** Start the client, in the partner system of a stored stay (TS 24.379 §7A); [session]: the tokens it begins with. */
     @Synchronized
-    fun start(context: Context): McxClient? {
+    fun start(context: Context, session: Tokens? = null): McxClient? {
         client?.let { return it }
         val provisioning = Provisioning(context)
         if (!provisioning.present) { log.add("not provisioned"); return null }
-        val config = provisioning.config()
-        serverAddress = ServerAddress(Provisioning.hostOf(config), Provisioning.hostOf(provisioning.importedConfig()),
+        var begin = session
+        val stay = provisioning.stay()?.let { stored ->
+            // One whose files cannot be used (any more) does not keep the user out of their own system.
+            runCatching { stored.also { ClientConfig.parse(it.bundle.toString()).mcptt!!.migration!!.let { m -> provisioning.partnerSslContext(m.domain) } } }
+                .onFailure { e ->
+                    migrationError.value = "start: ${e.message}"
+                    log.add("return to the user's own system: ${migrationError.value}")
+                    provisioning.endStay()
+                    begin = stored.homeSession?.let { StoredSession.decode(it, provisioning.importedConfig().idms.issuer, provisioning.importedConfig().idms.clientId) }
+                }.getOrNull()
+        }
+        val config = stay?.let { ClientConfig.parse(it.bundle.toString()) } ?: provisioning.config()
+        val partner = config.mcptt?.migration?.domain
+        val home = provisioning.importedConfig()
+        homeSession = stay?.homeSession
+        serverAddress = if (partner != null) ServerAddress(Provisioning.hostOf(config), null, false)
+            else ServerAddress(Provisioning.hostOf(config), Provisioning.hostOf(home),
             provisioning.serverAddress != null)
         appContext = context.applicationContext
         val endpoints = Endpoints.of(config.endpoints)
         // TS 33.310 clauses 6.3.1, 7.1 and 7.6 (TS 33.180 clause 6.1.1): every TLS peer certificate that names a CRL
         // distribution point is checked against its CRL, fetched over plain HTTP and cached (CrlRevocation).
         val revocation = CrlRevocation(HttpCrlFetcher(endpoints), events = { kind, uri, detail -> log.add("$kind $uri: $detail") })
-        val ssl = provisioning.sslContext(revocation)
+        val ssl = if (partner != null) provisioning.partnerSslContext(partner, revocation) else provisioning.sslContext(revocation)
+        val idmsSsl = if (partner != null) provisioning.partnerIdmsSslContext(partner, revocation) else provisioning.idmsSslContext(revocation)
+        if (partner != null) log.add("in the partner system $partner")
         // SIP messages can carry the access token (TS 33.180 clause 5.11.1: tokens are stored in a protected state): only
         // the debug and develop builds write them to a file, for the tests.
         val trace = File(context.filesDir, "sip-trace.log")
@@ -203,15 +225,22 @@ object Engine {
         val c = McxClient(scope, config, SocketHttpClient(ssl, endpoints, proxy = config.httpProxy),
             SocketConnector(config.sip.transport, ssl, endpoints = endpoints),
             log, browser = customTabBrowser(context.applicationContext), knownAliases = known,
-            idmsHttp = SocketHttpClient(provisioning.idmsSslContext(revocation), endpoints),
+            idmsHttp = SocketHttpClient(idmsSsl, endpoints),
             // security.kms_via_proxy: through the home HTTP proxy (the test system's reading); direct otherwise.
             kmsHttp = SocketHttpClient(ssl, endpoints, proxy = config.httpProxy.takeIf { config.security?.kmsViaProxy == true }),
             // How to reach the SIP core, decided at each initial registration: IMS AKA with the card, SIP digest, or none.
             access = { org.openmcx.client.app.security.AccessDecision.decide(context.applicationContext, config) { log.add(it) } },
-            transportKeys = provisioning.transportKeys(), sessions = provisioning.sessions)
+            transportKeys = provisioning.transportKeys(),
+            sessions = stay?.let(provisioning::partnerSessions) ?: provisioning.sessions,
+            session = begin ?: stay?.session?.let { StoredSession.decode(it, config.idms.issuer, config.idms.clientId) })
         transportKeySummary = provisioning.transportKeySummary()
         if (transportKeySummary.isNotEmpty()) log.add("transport keys: " + transportKeySummary.entries.joinToString { "${it.key} ${it.value.sorted()}" })
         client = c
+        // A partner system that does not admit the user: back to their own, which shows why.
+        if (partner != null) refusalWatch = scope.launch {
+            val reason = c.refusal.await()
+            scope.launch { runCatching { returnHome(context.applicationContext, reason) }.onFailure { log.add("return: ${it.message}") } }
+        }
         scope.launch { c.aliases.collect { settings.edit().putString(aliasKey, it.available.joinToString("\n")).apply() } }
         val store = HistoryStore(context).also { history = it }
         val notify = Notifications(context).also { notifications = it }
@@ -475,6 +504,7 @@ object Engine {
     fun setServerAddress(context: Context, host: String?): String {
         val provisioning = Provisioning(context)
         if (!provisioning.present) return "Import an MCX profile first"
+        if (client?.migration != null) return "Server address not changed: return from the partner system first"
         val text = runCatching {
             provisioning.setServerAddress(host)
             restart(context)
@@ -496,9 +526,94 @@ object Engine {
         return restart(context)
     }
 
-    /** Stop the engine and start it again from the (new) provisioning. */
+    // Migration to a partner system (TS 24.379 §7A.2), as the Linux client's core/migration.cpp.
+
+    /** The sign-in of the user's own system while in a partner's ([StoredSession]), for the return. */
+    @Volatile private var homeSession: String? = null
+    private var refusalWatch: kotlinx.coroutines.Job? = null
+    /** One migration or return at a time. */
+    private val moving = kotlinx.coroutines.sync.Mutex()
+    /** Why the last stay in a partner system ended, when not by the user; empty for none. */
+    val migrationError = MutableStateFlow("")
+
+    /**
+     * Migrate to the partner system [domain] of the user profile: throws why it cannot be tried. Then, while the user is
+     * still in their own system, the partner IdMS's tokens (TS 33.180 §5.1.4.2); only with them held the log-off, and the
+     * start there. A failure before the log-off leaves the user where they are ([McxClient.reportError]).
+     */
+    fun migrate(context: Context, domain: String) {
+        val c = client ?: throw IllegalStateException("not started")
+        val partner = try {
+            c.migratablePartner(domain)
+        } catch (e: IllegalStateException) {
+            c.reportError(e.message ?: "$e"); throw e
+        }
+        if (!moving.tryLock()) throw IllegalStateException("a migration is going on")
+        migrationError.value = ""
+        scope.launch {
+            try {
+                log.add("migration to $domain started")
+                val provisioning = Provisioning(context)
+                val bundle = provisioning.bundle()
+                val endpoints = Endpoints.of((Migration.overrides(bundle, domain)["endpoints"] as? kotlinx.serialization.json.JsonObject)
+                    ?.mapValues { (it.value as kotlinx.serialization.json.JsonPrimitive).content }.orEmpty())
+                val revocation = CrlRevocation(HttpCrlFetcher(endpoints), events = { kind, uri, detail -> log.add("$kind $uri: $detail") })
+                val index = c.profileIndexOf(org.openmcx.client.body.McService.MCPTT)
+                val tokens = c.partnerTokens(partner, SocketHttpClient(provisioning.partnerIdmsSslContext(domain, revocation), endpoints))
+                log.add("tokens of $domain held")
+                val next = Migration.configuration(bundle, partner, tokens, index)
+                val config = ClientConfig.parse(next.toString())
+                provisioning.partnerSslContext(domain, revocation) // its certificates are usable
+                val own = c.config.idms
+                provisioning.saveStay(Migration.Stay(next, c.tokens?.let { StoredSession.encode(it, own.issuer, own.clientId) },
+                    StoredSession.encode(tokens, config.idms.issuer, config.idms.clientId)))
+                leave(c)
+                restart(context, tokens)
+            } catch (e: Exception) {
+                c.reportError("migration to $domain: ${e.message ?: e}")
+            } finally {
+                moving.unlock()
+            }
+        }
+    }
+
+    /**
+     * Return to the user's own system: log off in the partner's, then start at home with the sign-in kept. [reason]: why,
+     * when the partner system did not admit the user ([migrationError]); null for the user's own choice.
+     */
+    suspend fun returnHome(context: Context, reason: String? = null) {
+        val c = client?.takeIf { it.migration != null } ?: throw IllegalStateException("the user has not migrated")
+        // A refusal may come before [migrate] is through: it waits.
+        if (reason != null) moving.lock() else if (!moving.tryLock()) throw IllegalStateException("a migration is going on")
+        try {
+            if (client !== c) return // returned meanwhile
+            log.add("return from ${c.migration?.domain}" + (reason?.let { ": $it" } ?: ""))
+            migrationError.value = reason ?: ""
+            val provisioning = Provisioning(context)
+            val home = provisioning.importedConfig().idms
+            val session = homeSession
+            // As at any sign-in, the store keeps none of a user with a password in the profile.
+            if (session != null && home.username == null) provisioning.sessions.save(session)
+            leave(c)
+            provisioning.endStay()
+            restart(context, session?.let { StoredSession.decode(it, home.issuer, home.clientId) })
+        } finally {
+            moving.unlock()
+        }
+    }
+
+    /** The log-off in the system left, unless done already; its servers may be out of reach, so not for longer than 5 s. */
+    private suspend fun leave(c: McxClient) {
+        if (c.status.value.loggedOff) return
+        kotlinx.coroutines.withTimeoutOrNull(LEAVE_MS) { runCatching { c.logOff() }.onFailure { log.add("log-off: ${it.message}") } }
+    }
+
+    private const val LEAVE_MS = 5_000L
+
+    /** Stop the engine and start it again from the (new) provisioning, with the tokens of [session] if given. */
     @Synchronized
-    fun restart(context: Context): McxClient? {
+    fun restart(context: Context, session: Tokens? = null): McxClient? {
+        refusalWatch?.cancel(); refusalWatch = null
         client?.stop()
         deviceLocation?.stop(); deviceLocation = null; locations = emptyList()
         alertHandlers = emptyList(); alerts = null; notifications?.emergencyAlerts(emptyList())
@@ -506,7 +621,7 @@ object Engine {
         client = null; mcptt = null; mcdata = null; fd = null; mcvideo = null; video = null; telecom = null; fileAudio = null
         _inVideoCall.value = false
         history?.close(); history = null
-        return start(context)
+        return start(context, session)
     }
 
     /** Record an SDS this user sent (the UI and the debug endpoint send through here or the service). */

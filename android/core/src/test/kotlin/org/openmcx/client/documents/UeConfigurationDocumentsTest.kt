@@ -9,6 +9,24 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
 
+/** An MCPTT user profile whose <OnNetwork> <anyExt> holds [entries]. */
+internal fun partnerProfile(entries: String) = "<mcptt-user-profile xmlns=\"urn:3gpp:mcptt:user-profile:1.0\" XUI-URI=\"sip:alice.mcptt@mcx.test\" " +
+    "user-profile-index=\"1\"><Common index=\"1\"><MCPTTUserID index=\"1\"><uri-entry>sip:alice.mcptt@mcx.test</uri-entry></MCPTTUserID></Common>" +
+    "<OnNetwork index=\"1\"><anyExt>$entries</anyExt></OnNetwork></mcptt-user-profile>"
+
+/** A <MigratablePartnerMCPTTSystemInfo> of the system b.test (TS 24.484 §8.3.2.1 item 10 g) xii), §7.2.2.7). */
+internal fun partnerEntry(idm: String = "<MCIdM-Service-Details><Server-URI>https://idms.b.test</Server-URI><anyExt><Idm-Client-Id>mcx-ue" +
+        "</Idm-Client-Id></anyExt></MCIdM-Service-Details>") =
+    "<MigratablePartnerMCPTTSystemInfo><PartnerMCPTTSystemId>sip:b.test</PartnerMCPTTSystemId>" +
+    "<mcptt-UE-initial-configuration xmlns=\"urn:3gpp:mcptt:mcpttUEinitConfig:1.0\" domain=\"b.test\">" +
+    "<Default-user-profile User-ID=\"sip:alice@mcx.test\" user-profile-index=\"1\"/><on-network><Timers><T100>1</T100><T101>3</T101>" +
+    "<T103>4</T103><T104>4</T104><T132>2</T132></Timers><App-Server-Info><idms-auth-endpoint>https://idms.b.test/a</idms-auth-endpoint>" +
+    "<idms-token-endpoint>https://idms.b.test/t</idms-token-endpoint><http-proxy/><gms>https://gms.b.test</gms><cms>https://cms.b.test</cms>" +
+    "<kms>https://kms.b.test</kms></App-Server-Info><GMS-URI>sip:gms@b.test</GMS-URI><group-creation-XUI>x</group-creation-XUI>" +
+    "<GMS-XCAP-root-URI>https://gms.b.test</GMS-XCAP-root-URI><CMS-XCAP-root-URI>https://cms.b.test</CMS-XCAP-root-URI><anyExt>" +
+    "<MCPTT-Service-Details><Server-URI>sip:mcptt@b.test</Server-URI><IPv6-Required>false</IPv6-Required></MCPTT-Service-Details>$idm" +
+    "</anyExt></on-network></mcptt-UE-initial-configuration></MigratablePartnerMCPTTSystemInfo>"
+
 /** The UE configuration documents (TS 24.484 §7.2, §8.2, §9.2, §10.2) and the call values of §8.4 and §9.4. */
 class UeConfigurationDocumentsTest {
     private fun ue(limit: String) = "<mcptt-UE-configuration xmlns=\"urn:3gpp:mcptt:mcpttUEConfig:1.0\" domain=\"mcx.test\"><common>" +
@@ -47,6 +65,24 @@ class UeConfigurationDocumentsTest {
         assertEquals("https://gms", read.addresses["GMS-XCAP-root-URI"])
         assertEquals(mapOf("mcvideo" to "sip:v@mcx.test") to mapOf("mcvideo" to false), read.servers to read.ipv6Required)
         assertThrows(DocumentError::class.java) { InitialConfiguration.parse(document("256")) }
+    }
+
+    /** §8.3.2.1 item 10 g) xii): the partner systems of the user profile, each with its UE initial configuration. */
+    @Test fun thePartnerSystemsOfTheUserProfile() {
+        val partner = UserProfile.parse(partnerProfile(partnerEntry())).migratablePartners.single()
+        assertEquals("b.test", partner.domain)
+        assertEquals("https://idms.b.test" to "mcx-ue", partner.issuer to partner.clientId)
+        assertEquals("sip:mcptt@b.test", partner.configuration.servers["mcptt"])
+        assertEquals("https://cms.b.test", partner.configuration.addresses["CMS-XCAP-root-URI"])
+        assertEquals(true, partner.complete)
+        assertEquals(emptyList<MigratablePartner>(), UserProfile.parse(partnerProfile("")).migratablePartners)
+        assertEquals(false, UserProfile.parse(partnerProfile(partnerEntry(idm = ""))).migratablePartners.single().complete)
+        // An entry that cannot be read: no partner system, the rest of the profile stays.
+        val bad = UserProfile.parse(partnerProfile("<MigratablePartnerMCPTTSystemInfo><PartnerMCPTTSystemId>sip:b.test</PartnerMCPTTSystemId>" +
+            "</MigratablePartnerMCPTTSystemInfo>"))
+        assertEquals(emptyList<MigratablePartner>(), bad.migratablePartners)
+        org.junit.Assert.assertNotNull(bad.migratablePartnersError)
+        assertEquals("sip:alice.mcptt@mcx.test", bad.mcpttId)
     }
 
     @Test fun theCallValuesOfTheServiceConfigurations() {

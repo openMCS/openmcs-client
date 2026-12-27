@@ -9,6 +9,7 @@ import org.openmcx.client.sip.ImsAkaPlatform
 import org.openmcx.client.sip.ImsAkaRegistrar
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -34,6 +35,7 @@ import org.openmcx.client.documents.DocumentError
 import org.openmcx.client.documents.DocumentSubscriptions
 import org.openmcx.client.body.ResourceLists
 import org.openmcx.client.documents.GroupDocument
+import org.openmcx.client.documents.MigratablePartner
 import org.openmcx.client.documents.ServiceCallSettings
 import org.openmcx.client.documents.ServiceConfig
 import org.openmcx.client.documents.UserProfile
@@ -196,6 +198,10 @@ data class ClientStatus(
     /** TS 24.481 §6.3.13.2.1: the final answer to the group document SUBSCRIBE, and its NOTIFYs so far. */
     val groupDocumentSubscription: Int? = null,
     val groupDocumentNotifications: Int = 0,
+    /** The domains of the partner systems the user profile lets the user migrate to (TS 24.484 §8.3.2.1 item 10 g) xii)). */
+    val migratableSystems: List<String> = emptyList(),
+    /** TS 24.379 §7A.2.3: the user's own system no longer counts the user as migrated: logged off in this one. */
+    val migrationDeauthorised: Boolean = false,
 )
 
 /**
@@ -243,6 +249,11 @@ class McxClient(
     private val transportKeys: (String) -> UserTransportKeys? = { null },
     /** The stored sign-in of a user who signs in in the browser ([SessionStore]); null: none is stored. */
     private val sessions: SessionStore? = null,
+    /**
+     * The user's tokens to begin with: a partner system's after the token exchange, or those of the user's own system
+     * kept for the return ([Migration]); null: the stored sign-in, or a new one.
+     */
+    private val session: Tokens? = null,
 ) {
     val scope = CoroutineScope(parent.coroutineContext + SupervisorJob())
     private val _status = MutableStateFlow(ClientStatus())
@@ -457,7 +468,7 @@ class McxClient(
 
     internal fun requireToken(): String = tokens?.accessToken?.ifEmpty { null } ?: throw IllegalStateException("not signed in")
 
-    @Volatile var tokens: Tokens? = null
+    @Volatile var tokens: Tokens? = session
         internal set // set by the module's tests too
     @Volatile var profile: UserProfile? = null
     /** The Resource-Priority values of the service configuration documents, by service and level (TS 24.484 §8.4). */
@@ -732,7 +743,7 @@ class McxClient(
     /** The stored sign-in, taken at the start: its refresh token gives an access token without the browser ([authenticateUser]). */
     private fun restoreSession() {
         val store = sessions ?: return
-        if (tokens != null || config.idms.username != null) return
+        if (tokens != null || config.idms.username != null || migration != null) return
         val stored = runCatching { store.load()?.let { StoredSession.decode(it, config.idms.issuer, config.idms.clientId) } }
             .onFailure { event("stored sign-in not usable: ${it.message}"); forgetSession() }.getOrNull() ?: return
         tokens = stored
@@ -808,6 +819,7 @@ class McxClient(
         }
         affiliationEtags.clear()
         dropCsks()
+        admitted = false
         // The SIP de-REGISTER ends likewise with its final response or at Timer F (RFC 3261 §17.1.2.2).
         val deregistered = runCatching { deregister() }.getOrNull()
         event("SIP de-REGISTER (REGISTER Expires 0): $deregistered")
@@ -825,7 +837,8 @@ class McxClient(
     fun logOn() {
         if (!loggedOff) throw IllegalStateException("not logged off")
         loggedOff = false
-        _status.update { it.copy(loggedOff = false, logOff = emptyMap(), deregistered = null, networkDeregistered = null) }
+        _status.update { it.copy(loggedOff = false, logOff = emptyMap(), deregistered = null, networkDeregistered = null,
+            migrationDeauthorised = false) }
         event("logging on")
         storeSession()
         logOnRequest.complete(Unit)
@@ -914,6 +927,7 @@ class McxClient(
                     idms.refresh(current)
                 } catch (e: IdmsRefused) {
                     event("IdMS refused the refresh token")
+                    if (migration != null) { notAdmitted("sign-in: the IdMS refused the refresh token"); throw e }
                     if (config.idms.username == null || config.idms.password.isNullOrEmpty()) {
                         signedOutByIdms("IdMS refused the refresh token: sign in again")
                         throw e
@@ -1018,7 +1032,10 @@ class McxClient(
             try {
                 when {
                     tokens == null -> login()
-                    tokens!!.expiresAt - clock() < config.idms.tokenRefreshBeforeS -> refreshTokens()
+                    // A partner system's token without a refresh token cannot be replaced: used until it expires.
+                    tokens!!.expiresAt - clock() < (if (migration != null && tokens!!.refreshToken == null) 1 else config.idms.tokenRefreshBeforeS) -> refreshTokens()
+                    // Tokens the client began with: nothing read with them yet.
+                    session != null && !documentsRead -> { adopt(tokens!!); readDocuments(tokens!!) }
                 }
                 _status.update { it.copy(limitedService = false) }
                 return
@@ -1083,6 +1100,11 @@ class McxClient(
     // Identity and documents (TS 24.482, TS 24.484, TS 24.481).
 
     private suspend fun login() {
+        // The user has no sign-in of their own in a partner system (TS 33.180 §5.1.4.2): new tokens come by a new migration.
+        if (migration != null) {
+            notAdmitted("sign-in: no valid token")
+            throw IllegalStateException("no valid token for the partner system")
+        }
         setPhase("login")
         val username = config.idms.username
         val t = if (username != null) idms.loginDirect(username, config.idms.password ?: "") else interactiveLogin()
@@ -1113,8 +1135,8 @@ class McxClient(
         }
         // TS 24.484 §7.4.1.2: the location user configuration data document the profiles read refer to.
         configuration.readLocation(t.accessToken)
-        val subscribedGroups = if (onNotify && groupDocumentsSubscribed()) config.mcptt?.groups.orEmpty().toSet() else emptySet()
-        for (group in ((config.mcptt?.groups ?: emptyList()) + (config.mcdata?.groups ?: emptyList())).distinct() - subscribedGroups)
+        val subscribedGroups = if (onNotify && groupDocumentsSubscribed()) baseGroups(McService.MCPTT).toSet() else emptySet()
+        for (group in (baseGroups(McService.MCPTT) + (config.mcdata?.groups ?: emptyList())).distinct() - subscribedGroups)
             readGroupDocument(group, t.accessToken)
         documentsRead = true
     }
@@ -1126,6 +1148,8 @@ class McxClient(
             if (it.index != null && it.index != index) throw DocumentError("user profile of index ${it.index}, not $index") } }
             .onSuccess { up ->
                 profile = up
+                up.migratablePartnersError?.let { event("user profile: MigratablePartnerMCPTTSystemInfo: $it") }
+                _status.update { it.copy(migratableSystems = up.migratablePartners.map { p -> p.domain }) }
                 event("user profile: groups ${up.groups}, private call targets ${up.privateCallTargets}, functional aliases ${up.functionalAliases}")
                 // The provisioning names the aliases, or else the CMS user profile does (TS 24.484 §8.3.2.1 <FunctionalAliasList>):
                 // the profile read now replaces the one remembered from before.
@@ -1424,7 +1448,10 @@ class McxClient(
             return granted
         }
         val (request, response) = sendRegister(expires, null)
-        if (!response.isSuccess) throw IllegalStateException("REGISTER: ${response.status} ${response.reason}")
+        if (!response.isSuccess) {
+            if (migration != null && !admitted) notAdmitted("registration: ${response.status} ${response.reason}")
+            throw IllegalStateException("REGISTER: ${response.status} ${response.reason}")
+        }
         return registered(request, response, expires)
     }
 
@@ -1722,6 +1749,103 @@ class McxClient(
         authEtags.clear(); affiliationEtags.clear()
         dropCsks()
         for (service in McService.entries) updateService(service) { ServiceState() }
+        admitted = false
+    }
+
+    // Migration (TS 24.379 §7A.2, TS 33.180 §5.1.4.2), as the Linux client's core/migration.cpp.
+
+    /** The partner system this client is in, away from the user's own; null in the user's own system. */
+    val migration: ClientConfig.Migration? get() = config.mcptt?.migration
+
+    /** The partner system authorised the user, since the last log-off: no REGISTER for migration is due. */
+    @Volatile private var admitted = false
+    private val _refusal = CompletableDeferred<String>()
+    /** Completed with the reason when the partner system does not admit the user: the app then returns to the user's own. */
+    val refusal: Deferred<String> get() = _refusal
+
+    private fun notAdmitted(reason: String) { if (_refusal.complete(reason)) event("not admitted by ${migration?.domain}: $reason") }
+
+    /** The partner system [domain] of the user profile, which must let the user migrate there; throws the reason if not. */
+    fun migratablePartner(domain: String): MigratablePartner {
+        if (migration != null) throw IllegalStateException("the user has migrated: return first")
+        val partner = profile?.migratablePartners?.firstOrNull { it.domain == domain }
+            ?: throw IllegalStateException("the user profile does not allow migration to $domain")
+        if (!partner.complete) throw IllegalStateException("the partner system's configuration is incomplete")
+        return partner
+    }
+
+    /**
+     * TS 33.180 §5.1.4.2: a security token of the user's own IdMS for the partner's, and with it the partner's tokens,
+     * for MCPTT only; [http] reaches the partner's IdMS. The user is still in their own system.
+     */
+    suspend fun partnerTokens(partner: MigratablePartner, http: HttpClient): Tokens {
+        val there = IdmsClient(http, partner.issuer, partner.clientId, config.idms.redirectUri,
+            IdmsClient.scope(listOf("ptt"), if (config.security == null) emptyList() else listOf("ptt")), clock)
+        return there.partnerTokens(idms.securityToken(requireToken(), "${partner.issuer}/token"))
+    }
+
+    /** [authorise], in a partner system after the REGISTER for migration; there a refusal ends the attempts ([refusal]). */
+    private suspend fun admit(service: McService): Boolean {
+        if (migration == null || service != McService.MCPTT || admitted) return authorise(service)
+        if (notStarted(service) == null) registerForMigration()
+        try {
+            return authorise(service).also { if (it) admitted = true }
+        } catch (e: AuthorisationRefused) {
+            notAdmitted("service authorization: ${e.status}" + (e.warning?.let { " ($it)" } ?: ""))
+            throw e
+        }
+    }
+
+    /**
+     * TS 24.379 §7A.2.1: the REGISTER for migration service authorisation: the partner IdMS's access token, the user's
+     * MCPTT ID in their own system and the index of the profile selected there, with the CSK when protection is used
+     * (encrypted and signed under it, [SignallingProtection]). The service authorisation that follows (§7.2.2) waits in
+     * the server for the user's own system, and carries a CSK of its own (an I_MESSAGE is accepted once).
+     */
+    private suspend fun registerForMigration() {
+        val migration = migration ?: return
+        if (imsAka != null) {
+            // The registrar's reregistrations carry no body ([authorisesByRegister]).
+            notAdmitted("registration: migration needs SIP digest, not IMS AKA")
+            throw IllegalStateException("no REGISTER for migration with IMS AKA")
+        }
+        setPhase("registering-for-migration")
+        val service = McService.MCPTT
+        val token = requireToken()
+        dropCsk(service)
+        if (keyed(service)) provisionKeys(service, token)
+        val info = McpttInfo(accessToken = token, requestUri = migration.primaryId, selectedProfileIndex = migration.profileIndex)
+        val (request, response) = sendRegister(registerExpires(), listOfNotNull(Part(McpttInfo.CONTENT_TYPE, info.encode().toByteArray()),
+            cskUploads[service]?.let { Part("application/mikey", it.toByteArray()) }))
+        dropCsk(service)
+        if (!response.isSuccess) {
+            notAdmitted("registration: ${response.status} ${response.reason}")
+            throw IllegalStateException("REGISTER for migration: ${response.status} ${response.reason}")
+        }
+        registered(request, response, registerExpires())
+        event("registered for migration to ${migration.domain}")
+    }
+
+    private fun dropCsk(service: McService) { csks.remove(service); cskUploads.remove(service) }
+
+    /**
+     * TS 24.379 §7A.2.3: the user's own system no longer counts the user as migrated (signed in there on another device,
+     * for example): the client is deauthorised here, and logs off. 403 when it names someone else. False: another MESSAGE.
+     */
+    private suspend fun migrationDeauthorisation(tx: ServerTransaction): Boolean {
+        val info = Multipart.parse(tx.request.contentType, tx.request.body).firstOrNull { it.mediaType == McpttInfo.CONTENT_TYPE }
+            ?.let { runCatching { McpttInfo.parse(it.text) }.getOrNull() }
+        if (info?.reqType != MIGRATION_DEAUTHORISATION) return false
+        val migration = migration
+        if (migration == null || info.partnerMcpttId != config.mcptt?.userId || info.primaryMcpttId != migration.primaryId) {
+            tx.respond(403)
+            return true
+        }
+        tx.respond(200)
+        event("deauthorised from migration service by the user's own system")
+        _status.update { it.copy(migrationDeauthorised = true) }
+        scope.launch { if (!loggedOff) runCatching { logOff() }.onFailure { event("log-off: ${it.message}") } }
+        return true
     }
 
     // Service authorisation: PUBLISH poc-settings (TS 24.379 §7.2.2, TS 24.282 §7.2.2).
@@ -1831,7 +1955,7 @@ class McxClient(
         // server opens it first): the retry uploads a new CSK.
         if (!response.isSuccess && cskUploads[service] != null) csks.remove(service)
         if (!response.isSuccess) throw AuthorisationRefused("${service.name} service authorisation: ${response.status} ${response.reason}" +
-            (response.headers["Warning"]?.let { " ($it)" } ?: ""), response.status, response.headers["Retry-After"])
+            (response.headers["Warning"]?.let { " ($it)" } ?: ""), response.status, response.headers["Retry-After"], response.headers["Warning"])
         response.headers["SIP-ETag"]?.let { authEtags[service] = it }
         cskUploads.remove(service) // the server has the CSK
         if (service == McService.MCDATA && !renewal) mcdataLastGroup = null
@@ -2382,7 +2506,7 @@ class McxClient(
             wait = backoff
             updateService(service) { it.copy(nextRetryAt = null) }
             try {
-                if (authorise(service)) bringUpAuthorised(service, groups)
+                if (admit(service)) bringUpAuthorised(service, groups)
                 servicesSettled()
                 return
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2395,6 +2519,7 @@ class McxClient(
                 event(message)
                 updateService(service) { it.copy(authorised = false, refused = message) }
                 _status.update { it.copy(lastError = message) }
+                if (_refusal.isCompleted) return
             }
         }
     }
@@ -2419,11 +2544,17 @@ class McxClient(
         // authorised", for that service. So a failed key management or service authorisation of one service leaves the
         // registration and the other services as they are, and that service is tried again ([refuseService]).
         val authorised = try {
-            authorise(service)
+            admit(service)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
             if (loggedOff || signedOut || lifeline.isCompleted) throw e
+            if (_refusal.isCompleted) {
+                val message = "${service.name} not authorised: ${e.message ?: e}"
+                updateService(service) { it.copy(authorised = false, refused = message) }
+                _status.update { it.copy(lastError = message) }
+                return
+            }
             refuseService(service, groups, lifeline, e.message ?: e.toString(), retryDelay(e, config.recovery.firstRetryMs))
             return
         }
@@ -2872,7 +3003,7 @@ class McxClient(
             if ((request.headers["Subscription-State"] ?: "").trim().startsWith("terminated")) endingSubscriptions.remove(request.callId)
             return
         }
-        if (request.method == "MESSAGE" && cskKeyDownload(tx)) return
+        if (request.method == "MESSAGE" && (cskKeyDownload(tx) || migrationDeauthorisation(tx))) return
         // TS 24.379 §7.2.4, §9.2.1.3, §9.2.1.6: the NOTIFYs of the procedures' subscriptions; §9.2.1.5: an affiliation
         // command in a MESSAGE (TS 24.281 §8.2.1.5 for MCVideo's, application/vnd.3gpp.mcvideo-affiliation-command+xml).
         for (p in allProcedures) if (p.handle(tx)) return
@@ -2992,7 +3123,7 @@ class McxClient(
 }
 
 /** A refused service authorisation PUBLISH (TS 24.379 §7.2.2): its status and the Retry-After it carried. */
-class AuthorisationRefused(message: String, val status: Int, val retryAfter: String?) : IllegalStateException(message)
+class AuthorisationRefused(message: String, val status: Int, val retryAfter: String?, val warning: String? = null) : IllegalStateException(message)
 
 /** A bounded log of client events and SIP messages, for the status view and the debug endpoint. */
 class EventLog(private val capacity: Int = 500) {
@@ -3016,6 +3147,9 @@ const val MAX_MONITORED = 16
 
 /** TS 24.229 §5.1.1.2.1: "the value of 600 000 seconds as the value desired for the duration of the registration". */
 private const val IMS_AKA_REGISTER_EXPIRES = 600_000
+
+/** The <req-type> of TS 24.379 §7A.2.3 (annex F.1.3). */
+private const val MIGRATION_DEAUTHORISATION = "migration-service-deauthorization-notification"
 
 /** The service settings PUBLISH after an authorisation by REGISTER (TS 24.379 §7.2.3): how often, and how far apart. */
 private const val SETTINGS_AFTER_REGISTER_ATTEMPTS = 3

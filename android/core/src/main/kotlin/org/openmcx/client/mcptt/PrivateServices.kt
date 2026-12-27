@@ -49,7 +49,12 @@ data class PrivateServicesState(
     val selectedGroup: String? = null,
     /** This user's announced transfer in progress (§11.1.8.2.3), if any. */
     val announced: AnnouncedTransfer? = null,
+    /** The last forwarding request received (§11.1.9.2.2). */
+    val lastForwarding: ForwardedCall? = null,
 )
+
+/** A forwarded private call: whose call [by], to [target], why ("migrated", "immediate", ...), and the target's KMS if given. */
+data class ForwardedCall(val by: String?, val target: String, val reason: String?, val kmsUri: String?)
 
 /**
  * An announced transfer (TS 24.379 §11.1.8.2.3) of the private call with [transferred] (on hold) to [target]: "calling
@@ -253,7 +258,9 @@ object PrivateServiceRules {
             calledAlias = calledAlias(request, info), replaces = info.service["replaces-header-value"]?.let { replacesHeader(it) })
         // 14C) b) to e): the forwarded call's lists, the cached ones with this request's entry.
         FORWARD -> ServiceCall("forwarding", mapOf("call-forwarding-ind" to "true"), privAnswerMode = answerMode, forwardingSequence = sequence + 1,
-            forwardingLists = ForwardingLists.appended(cachedLists, info.service, sequence + 1), calledAlias = calledAlias(request, info))
+            forwardingLists = ForwardingLists.appended(cachedLists, info.service, sequence + 1), calledAlias = calledAlias(request, info),
+            // §11.1.1.3.2 step 4a), §11.1.1.2.1.1 step 11 d): the KMS of a user who has migrated.
+            kmsUri = info.privateCallKmsUri)
         REMOTE_PRIVATE -> ServiceCall("remote", resourcePriority = info.service["ric-app-level-priority"], remoteRequest = true,
             calledAlias = calledAlias(request, info), silent = info.service["notify-remote-user"] == "false")
         // §10.1.1.2.1.1 14) g): the group call of a remotely initiated group call request (§10.1.5.2.2) says so.
@@ -696,6 +703,8 @@ class PrivateServices(private val client: McxClient, private val calls: McpttSer
         val requester = if (forward) info.service["forwarded-by-mcptt-id"] ?: from else from
         val notify = info.service["notify-remote-user"] != "false"
         event("$type from $from: call $target")
+        if (forward) _state.update { it.copy(lastForwarding = ForwardedCall(info.service["forwarded-by-mcptt-id"], target,
+            info.service["forwarding-reason"], info.privateCallKmsUri)) }
         record(ServiceRecord(type, from, target, notify = notify), notify)
         // The call the request follows: the transferred call (ours with the requester), or our call to the forwarding user.
         val followed = if (forward) {

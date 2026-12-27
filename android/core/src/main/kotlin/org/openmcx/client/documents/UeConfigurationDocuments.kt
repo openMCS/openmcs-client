@@ -88,9 +88,13 @@ data class InitialConfiguration(val domain: String = "", val defaultUser: String
     fun timerMs(name: String): Long? = timers[name]?.takeIf { it > 0 }?.times(1000)
 
     companion object {
-        fun parse(text: String): InitialConfiguration {
-            val root = Xml.parse(text)
-            if (root.localName != "mcptt-UE-initial-configuration" || root.namespaceURI != "urn:3gpp:mcptt:mcpttUEinitConfig:1.0")
+        const val NS = "urn:3gpp:mcptt:mcpttUEinitConfig:1.0"
+
+        fun parse(text: String): InitialConfiguration = parse(Xml.parse(text))
+
+        /** The document [root], also inside another one (a partner system's in the user profile, [MigratablePartner]). */
+        fun parse(root: Element): InitialConfiguration {
+            if (root.localName != "mcptt-UE-initial-configuration" || root.namespaceURI != NS)
                 throw DocumentError("not an MCS UE initial configuration document")
             val profile = root.child("Default-user-profile")
             val head = InitialConfiguration(root.getAttribute("domain"), profile?.getAttribute("User-ID") ?: "",
@@ -107,6 +111,39 @@ data class InitialConfiguration(val domain: String = "", val defaultUser: String
                     listOf("GMS-URI", "group-creation-XUI", "GMS-XCAP-root-URI", "CMS-XCAP-root-URI").associateWith { on.required(it).text() },
                 servers = details.associate { (service, e) -> service to e.required("Server-URI").text() },
                 ipv6Required = details.associate { (service, e) -> service to e.required("IPv6-Required").isTrue() })
+        }
+    }
+}
+
+/**
+ * TS 24.484 §8.3.2.1 item 10 g) xii): a partner system the user may migrate to, a <MigratablePartnerMCPTTSystemInfo> of
+ * the MCPTT user profile: its [domain] (<PartnerMCPTTSystemId>), the UE initial configuration there, and the IdMS and
+ * the client's identity at it (<MCIdM-Service-Details>); an empty string for what the entry does not give.
+ */
+data class MigratablePartner(val domain: String, val configuration: InitialConfiguration, val issuer: String = "", val clientId: String = "") {
+    /** Whether the entry says enough to migrate: the IdMS, the client's identity there and the MCPTT server. */
+    val complete: Boolean get() = issuer.isNotEmpty() && clientId.isNotEmpty() && !configuration.servers["mcptt"].isNullOrEmpty()
+
+    companion object {
+        /** More entries than this are refused, as the Linux client. */
+        private const val MAX = 64
+
+        /** The partner systems of the user profile [root]. */
+        fun ofProfile(root: Element): List<MigratablePartner> {
+            fun Element.kids(name: String, ns: String) = children(name).filter { it.namespaceURI == ns }
+            fun Element.kid(name: String, ns: String) = kids(name, ns).firstOrNull()
+            val entries = root.kids("OnNetwork", UserProfile.NS).flatMap { it.kids("anyExt", UserProfile.NS) }
+                .flatMap { it.kids("MigratablePartnerMCPTTSystemInfo", UserProfile.NS) }
+            if (entries.size > MAX) throw DocumentError("more than $MAX partner systems")
+            return entries.map { entry ->
+                val ue = entry.kid("mcptt-UE-initial-configuration", InitialConfiguration.NS)
+                    ?: throw DocumentError("no <mcptt-UE-initial-configuration> in <${entry.localName}>")
+                val idm = ue.kid("on-network", InitialConfiguration.NS)?.kid("anyExt", InitialConfiguration.NS)
+                    ?.kid("MCIdM-Service-Details", InitialConfiguration.NS)
+                MigratablePartner(entry.required("PartnerMCPTTSystemId").text().trim().removePrefix("sip:"), InitialConfiguration.parse(ue),
+                    idm?.required("Server-URI")?.text()?.trim() ?: "",
+                    idm?.kid("anyExt", InitialConfiguration.NS)?.required("Idm-Client-Id")?.text()?.trim() ?: "")
+            }
         }
     }
 }

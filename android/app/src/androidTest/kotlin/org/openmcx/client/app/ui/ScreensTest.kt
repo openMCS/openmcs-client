@@ -77,6 +77,8 @@ class ScreensTest {
         override fun adhocAlert(criteria: String) { recorded += "adhoc alert $criteria" }
         override fun cancelAlertOf(person: String) { recorded += "cancel alert $person" }
         override fun setServerAddress(host: String?) { recorded += "server address $host" }
+        override fun migrate(domain: String) { recorded += "migrate $domain" }
+        override fun returnHome() { recorded += "return home" }
         override fun callGroupPriority(group: String, priority: String) { recorded += "group $priority $group" }
         override fun callPrivateEmergency(target: String) { recorded += "private emergency $target" }
         override fun callPriority(emergency: Boolean, enabled: Boolean) { recorded += "priority $emergency $enabled" }
@@ -601,6 +603,22 @@ class ScreensTest {
         compose.setContent { MaterialTheme { McxApp(ready.copy(locationSharing = "Reported to the MC service for MCPTT"), actions) } }
         compose.onNodeWithTag(Tags.SETTINGS).performClick()
         compose.onNodeWithText("Reported to the MC service for MCPTT").assertExists()
+    }
+
+    @Test
+    fun partnerSystemIsPickedAndLeft() {
+        var state by mutableStateOf(ready.copy(provisioned = true, migratableSystems = listOf("b.test")))
+        compose.setContent { MaterialTheme { McxApp(state, actions) } }
+        compose.onNodeWithTag(Tags.SETTINGS).performClick()
+        compose.onNodeWithTag(Tags.SYSTEM).assertTextEquals("Your own system")
+        compose.onNodeWithTag(Tags.migrate("b.test")).performClick()
+        compose.onNodeWithTag(Tags.MIGRATE_CONFIRM).performClick()
+        state = state.copy(migratedTo = "b.test")
+        compose.onNodeWithTag(Tags.SYSTEM).assertTextEquals("Partner system b.test (calls only)")
+        compose.onNodeWithTag(Tags.RETURN_HOME).performClick()
+        state = state.copy(migratedTo = null, migrationNote = "The partner system did not admit you: registration: 403 Forbidden")
+        compose.onNodeWithTag(Tags.SYSTEM_NOTE).assertExists()
+        assertEquals(listOf("migrate b.test", "return home"), recorded)
     }
 
     @Test

@@ -342,8 +342,8 @@ content that cannot be decrypted 403 with warning 140.
 
 The PCK of a one-to-one call is keyed to the called user's KMS (§6.2.8.3.9): the MCVideo user profile's
 `<PrivateCallKMSURI>`, else this client's own. A 488 with a KMS Redirect Response (TS 33.180 §5.2.8.2.5, annex D.4)
-makes the call again, once, keyed to the first receiver KMS listed that the client holds. Only the client's own KMS
-certificate is held: the KMS CertCache of other KMSs is not fetched yet.
+makes the call again, once, keyed to the first receiver KMS listed that the client holds. The client holds its
+own KMS's certificate and those of the external KMSs its KMS distributes (KmsCertCache, TS 33.180 §5.2.8.3).
 
 ### Signalling on redroid (phase 7)
 
@@ -428,6 +428,5 @@ The scenarios V7 to V10 of `tests/scenarios.py` cover the alias binding, the gro
 
 ## Not yet
 
-- The KMS CertCache of other KMSs (TS 33.180 §5.2.8.3): only the client's own KMS can key a PCK.
 - Ad hoc group call participant modification (`mcvideo-adhoc-modify` of the Linux client).
 - Protected FD (PCK).

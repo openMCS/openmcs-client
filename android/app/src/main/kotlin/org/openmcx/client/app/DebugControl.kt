@@ -82,6 +82,9 @@ class DebugControl(private val context: Context) {
         // log-off, log-on: the user's log-off of every MC service (TS 24.379 §7.2.1A step 4), and back.
         "log-off" -> { Engine.client!!.logOff(); status() }
         "log-on" -> { Engine.client!!.logOn(); "logging on" }
+        // migrate <domain>, return: to a partner system of the user profile and back (TS 24.379 §7A.2), as the reference client
+        "migrate" -> { Engine.migrate(context, args.single()); "migrating" }
+        "return" -> { Engine.returnHome(context); "returned" }
         "retry" -> { Engine.client!!.retryNow(); "retrying" }
         "sign-in" -> { Engine.client!!.signIn(); "signing in" }
         // The process ends as on a crash (SIGKILL, as kill -9) just after the reply, so that the tests can check that
@@ -1371,6 +1374,10 @@ class DebugControl(private val context: Context) {
             .put("mcptt", service(s.mcptt)).put("mcdata", service(s.mcdata)).put("mcvideo", service(s.mcvideo))
             .put("token_expires_at", s.tokenExpiresAt).put("token_refreshes", s.tokenRefreshes).put("password_logins", s.passwordLogins)
             .put("last_error", s.lastError)
+            .put("migratable_systems", JSONArray(s.migratableSystems)).put("migrated_to", client.migration?.domain ?: "")
+            .put("migration_error", Engine.migrationError.value).put("migration_deauthorized", s.migrationDeauthorised)
+            .put("last_forwarding", Engine.mcptt?.services?.state?.value?.lastForwarding?.let { f -> JSONObject().put("by", f.by ?: "")
+                .put("target", f.target).put("reason", f.reason ?: "").put("kms_uri", f.kmsUri ?: "") } ?: JSONObject.NULL)
             .put("logged_off", s.loggedOff).put("log_off", JSONObject(s.logOff)).put("deregistered", s.deregistered ?: JSONObject.NULL)
             .put("offline_since", s.offlineSince ?: JSONObject.NULL).put("next_retry_at", s.nextRetryAt ?: JSONObject.NULL)
             .put("signed_out", s.signedOut ?: JSONObject.NULL)

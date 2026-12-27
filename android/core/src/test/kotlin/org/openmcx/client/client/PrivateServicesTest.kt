@@ -618,6 +618,30 @@ class PrivateServicesTest {
     }
 
     /**
+     * §11.1.1.3.2 step 4a), §11.1.1.2.1.1 step 11 d): the called user has migrated: the server's request (reason
+     * "migrated") names their MCPTT ID in the partner system and the KMS there ([McpttPreSessionTest] has the PCK).
+     */
+    @Test
+    fun forwardedBecauseTheUserHasMigrated() = runBlocking {
+        val visitor = "sip:visitor.mcptt@b.test"
+        val toCarol = { r: SipRequest -> r.method == "INVITE" && carol in (part(r, ResourceLists.CONTENT_TYPE) ?: "") }
+        val lab = start(status = { r -> if (toCarol(r)) 480 else null },
+            headers = { r -> if (toCarol(r)) listOf("Warning" to "399 mcx \"191 called user has migrated\"") else emptyList() },
+            answer = { r -> ok(r, McpttInfo(sessionType = "private", requestUri = visitor)) })
+        assertTrue(runCatching { lab.service.privateCall(carol, Commencement.AUTOMATIC) }.isFailure)
+        val request = McpttInfo(callingUserId = carol, requestType = PrivateServiceRules.FORWARD, privateCallKmsUri = "https://kms.b.test",
+            service = mapOf("forwarding-reason" to "migrated", "forwarded-by-mcptt-id" to carol, "forwarding-target-id" to visitor,
+                "forwarding-target-orig-id" to visitor))
+        assertEquals("https://kms.b.test", PrivateServiceRules.followUp(PrivateServiceRules.FORWARD, request, null, 0, false).kmsUri)
+        fromServer(lab, request)
+        waitFor("reported") { messages(lab).any { info(it).service["response-type"] == "forward-private-call-response" } }
+        assertTrue(visitor in part(lab.core.requests.last { it.method == "INVITE" }, ResourceLists.CONTENT_TYPE)!!)
+        assertEquals(org.openmcx.client.mcptt.ForwardedCall(carol, visitor, "migrated", "https://kms.b.test"), lab.service.services.state.value.lastForwarding)
+        lab.service.hangup()
+        lab.client.stop()
+    }
+
+    /**
      * §11.1.9.2.2: the server's forwarding request may arrive before the 480 of the call it forwards (ms apart). The
      * call to bob still takes the forwarded call's answer mode (Manual) and sequence number: the forwarded call is
      * looked up after it has ended, not while it is still current.

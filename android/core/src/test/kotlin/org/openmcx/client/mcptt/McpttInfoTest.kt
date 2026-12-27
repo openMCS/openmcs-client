@@ -53,6 +53,23 @@ class McpttInfoTest {
     }
 
     /** TS 24.379 §11.1.1.2.1.1 14B) a), annex F.1.3 af): <forwarding-sequence-number> in <anyExt>, read back. */
+    /** Annex F.1.3: the elements of migration (§7A.2.1, §7A.2.3), and F.1.2 <PrivateCallKMSURI>, written and read. */
+    @Test
+    fun migrationElements() {
+        val register = McpttInfo(accessToken = "AT", requestUri = "sip:alice@a.test", selectedProfileIndex = 2)
+        assertTrue(register.encode(), "<anyExt><selected-user-profile-index type=\"Normal\"><user-profile-index>2</user-profile-index>" +
+            "</selected-user-profile-index></anyExt>" in register.encode())
+        assertEquals(2, McpttInfo.parse(register.encode()).selectedProfileIndex)
+        val notice = McpttInfo(reqType = "migration-service-deauthorization-notification", partnerMcpttId = "sip:v@b.test", primaryMcpttId = "sip:a@a.test")
+        McpttInfo.parse(notice.encode()).let {
+            assertEquals(notice.reqType, it.reqType)
+            assertEquals("sip:v@b.test" to "sip:a@a.test", it.partnerMcpttId to it.primaryMcpttId)
+        }
+        // <req-type> as bare text is read too.
+        assertEquals("x", McpttInfo.parse(notice.encode().replace(Regex("<req-type.*</req-type>"), "<req-type>x</req-type>")).reqType)
+        assertEquals("https://kms.b.test", McpttInfo.parse(McpttInfo(privateCallKmsUri = "https://kms.b.test").encode()).privateCallKmsUri)
+    }
+
     @Test
     fun forwardingSequenceNumber() {
         val xml = McpttInfo(sessionType = "private", forwardingSequenceNumber = 0).encode()

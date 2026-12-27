@@ -176,7 +176,33 @@ class IdmsClient(
         return tokens(r.text, current.nonce, current)
     }
 
-    private suspend fun tokens(text: String, nonce: String, previous: Tokens? = null): Tokens {
+    /**
+     * TS 33.180 §5.1.4.2 and annex B.7.2, B.7.3 (RFC 8693): a security token of this IdMS, the user's own, for the
+     * token endpoint [resource] of a partner system's IdMS, for the access token [accessToken].
+     */
+    suspend fun securityToken(accessToken: String, resource: String): String {
+        val body = grant(linkedMapOf("grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange", "client_id" to clientId,
+            "resource" to resource, "subject_token" to accessToken, "subject_token_type" to "urn:ietf:params:oauth:token-type:jwt"))
+        return Json.parseToJsonElement(body).jsonObject.str("access_token") ?: throw IdmsError("no security token")
+    }
+
+    /**
+     * TS 33.180 §5.1.4.2 and annex B.7.4, B.7.5 (RFC 7523): the tokens of this IdMS, a partner system's, for the
+     * security token [securityToken] of the user's own: no sign-in and no password here. Its ID token has no nonce.
+     */
+    suspend fun partnerTokens(securityToken: String): Tokens =
+        tokens(grant(linkedMapOf("grant_type" to "urn:ietf:params:oauth:grant-type:jwt-bearer", "client_id" to clientId,
+            "scope" to scope, "assertion" to securityToken)), nonce = "", partner = true)
+
+    /** A token request of the two migration grants: the answer, or [IdmsRefused] with the status and the error code only. */
+    private suspend fun grant(fields: Map<String, String>): String {
+        val r = http.postForm(endpoint(endpoints.token, "token_endpoint"), fields)
+        if (r.status == 200) return r.text
+        val code = runCatching { Json.parseToJsonElement(r.text).jsonObject.str("error") }.getOrNull()?.let { " $it" } ?: ""
+        throw IdmsRefused("the IdMS refused the token request: HTTP ${r.status}$code")
+    }
+
+    private suspend fun tokens(text: String, nonce: String, previous: Tokens? = null, partner: Boolean = false): Tokens {
         val body = Json.parseToJsonElement(text).jsonObject
         val access = body.str("access_token") ?: throw IdmsError("no access token")
         // RFC 6749 §7.1: "The client MUST NOT use an access token if it does not understand the token type"; TS 33.180
@@ -191,7 +217,7 @@ class IdmsClient(
             return previous.copy(accessToken = access, refreshToken = refreshToken,
                 expiresAt = clock() + (expiresIn ?: throw IdmsError("no expires_in")))
         }
-        val claims = verifyIdToken(id, nonce, refreshed = previous != null)
+        val claims = verifyIdToken(id, nonce, refreshed = previous != null || partner)
         return Tokens(
             accessToken = access, idToken = id,
             expiresAt = expiresIn?.let { clock() + it } ?: (claims["exp"] as? JsonPrimitive)?.longOrNull ?: (clock() + 3600),
@@ -204,7 +230,8 @@ class IdmsClient(
 
     /**
      * Verify the ID token (OIDC Core §3.1.3.7): signature, issuer, audience, nonce and lifetime, and the claims TS 33.180
-     * table B.2.1.2-1 requires (sub, iat). The ID token of a refresh may leave the nonce out (OIDC Core §12.2).
+     * table B.2.1.2-1 requires (sub, iat). The ID token of a refresh may leave the nonce out (OIDC Core §12.2), and so may
+     * a partner system's ([partnerTokens]): no authentication request asked for one.
      */
     private suspend fun verifyIdToken(token: String, nonce: String, refreshed: Boolean = false): JsonObject {
         val jwt = Jwt.parse(token)

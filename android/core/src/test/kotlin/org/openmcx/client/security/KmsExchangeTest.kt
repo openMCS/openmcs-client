@@ -80,6 +80,21 @@ class KmsExchangeTest {
         assertThrows(KeyError::class.java) { KmsDocuments.requestXml(user, "https://kms:8443", request, now, UserTransportKeys(null, null)) }
     }
 
+    /** Clause 5.2.8.3, annexes D.2.5 and D.3.2: the External KMS certificates of the Home KMS's KmsCertCache. */
+    @Test fun externalKmsCertificates() {
+        val certificate = Regex("<KmsCertificate.*</KmsCertificate>", RegexOption.DOT_MATCHES_ALL).find(s("init_xml"))!!.value
+        fun external(uri: String) = certificate.replace("Role=\"Root\"", "Role=\"External\"").replace("<KmsUri>${s("kms_uri")}</KmsUri>", "<KmsUri>$uri</KmsUri>")
+        assertTrue(external("x") != certificate)
+        fun cache(entries: String) = KmsDocuments.parseCertCache(s("init_xml").replace("<KmsInit", "<KmsCertCache").replace("</KmsInit>", "</KmsCertCache>")
+            .replace(certificate, entries), user, s("kms_uri"), s("init_request"), now)
+        assertEquals(emptyList<String>(), cache("").map { it.kmsUri })
+        // Signed or not; a Root certificate, one of the Home KMS and an unusable one are left out.
+        assertEquals(listOf("https://kms.b.test", "https://kms.c.test"), cache(external("https://kms.b.test") +
+            "<SignedKmsCertificate>${external("https://kms.c.test")}</SignedKmsCertificate>" + certificate + external(s("kms_uri")) +
+            external("https://kms.d.test").replace("<UserIdFormat>2<", "<UserIdFormat>1<")).map { it.kmsUri })
+        assertThrows(KeyError::class.java) { KmsDocuments.parseCertCache(s("init_xml"), user, s("kms_uri"), s("init_request"), now) }
+    }
+
     /** XML Schema Part 2 clause 3.2.7 with a time zone, as the shared core's timevalue. */
     @Test fun dateTimeNeedsAZone() {
         val base = KmsDocuments.time("2026-09-28T05:03:38Z")

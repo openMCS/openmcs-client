@@ -160,6 +160,16 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        override fun migrate(domain: String) {
+            runCatching { Engine.migrate(applicationContext, domain) }
+                .onFailure { Toast.makeText(this@MainActivity, "Not migrated: ${it.message}", Toast.LENGTH_LONG).show() }
+        }
+
+        // In the engine's scope: a return goes on when the activity ends.
+        override fun returnHome() {
+            Engine.scope.launch { runCatching { Engine.returnHome(applicationContext) }.onFailure { Engine.log.add("return: ${it.message}") } }
+        }
+
         override fun importProvisioning() = pickProvisioning.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
         override fun scanProvisioning() = withCamera {
             scanProvisioning.launch(com.journeyapps.barcodescanner.ScanOptions()

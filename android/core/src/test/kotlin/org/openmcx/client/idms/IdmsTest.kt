@@ -20,7 +20,8 @@ import java.security.Signature
 import java.security.interfaces.RSAPublicKey
 
 /** A fake IdMS with the lab's endpoints (docs/android/wire/phase1-startup.md §1). */
-private class FakeIdms(var nonceOverride: String? = null, var stateOverride: String? = null) : HttpClient {
+internal class FakeIdms(var nonceOverride: String? = null, var stateOverride: String? = null,
+                        val issuer: String = "https://idms:8443") : HttpClient {
     /** What a refresh answers with: an ID token (with the nonce) and a new refresh token, each optional. */
     var refreshIdToken = true
     var refreshNonce = true
@@ -36,7 +37,10 @@ private class FakeIdms(var nonceOverride: String? = null, var stateOverride: Str
     var cookie: String? = null
     /** The discovery documents fetched. */
     var discoveries = 0
-    val issuer = "https://idms:8443"
+    /** The fields of the token requests of migration (TS 33.180 B.7); [refuseGrants] refuses them. */
+    val grants = mutableListOf<Map<String, String>>()
+    var refuseGrants: String? = null
+    var grantIdToken = true
     private val keys = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     var pending: Map<String, String> = emptyMap()
     private var code: String? = null
@@ -98,6 +102,16 @@ private class FakeIdms(var nonceOverride: String? = null, var stateOverride: Str
             }
             "/token" -> {
                 val form = query(String(body!!))
+                if (form["grant_type"]!!.startsWith("urn:ietf:params:oauth:grant-type:")) {
+                    grants += form
+                    refuseGrants?.let { return HttpResponse(400, emptyMap(), """{"error":"$it","error_description":"secret detail"}""".toByteArray()) }
+                    if (form["grant_type"]!!.endsWith("token-exchange"))
+                        return ok("""{"access_token":"SECURITY","issued_token_type":"urn:ietf:params:oauth:token-type:jwt","token_type":"Bearer","expires_in":60}""")
+                    val now = System.currentTimeMillis() / 1000
+                    val id = jwt("""{"iss":"$issuer","aud":$audience,"sub":"m-1","exp":${now + 3600},"iat":$now,
+                        "mcptt_id":"sip:visitor.mcptt@b.test","sip_uri":"sip:visitor@b.test","client_id":"urn:uuid:1"}""")
+                    return ok("""{"access_token":"PARTNER","expires_in":3600,${if (grantIdToken) "\"id_token\":\"$id\"," else ""}"refresh_token":"RT$refresh","token_type":"Bearer"}""")
+                }
                 if (form["grant_type"] == "refresh_token") {
                     if (form["refresh_token"] != "RT$refresh") return HttpResponse(400, emptyMap(), """{"error":"invalid_grant"}""".toByteArray())
                     if (rotate) refresh++
@@ -152,6 +166,32 @@ class IdmsTest {
             IdmsClient(idms, idms.issuer, "mcx-lab-client", "http://127.0.0.1:8900/callback",
                 endpoints = IdmsEndpoints(token = "http://idms:8443/idms/token"))
         }
+    }
+
+    /** TS 33.180 §5.1.4.2, B.7: the security token of the own IdMS, then the partner's tokens for it, without a password. */
+    @Test
+    fun tokensOfAPartnerSystem() = runTest {
+        val own = FakeIdms()
+        val partner = FakeIdms(issuer = "https://idms.b.test")
+        assertEquals("SECURITY", client(own).securityToken("AT", "https://idms.b.test/token"))
+        assertEquals(mapOf("grant_type" to "urn:ietf:params:oauth:grant-type:token-exchange", "client_id" to "mcx-lab-client",
+            "resource" to "https://idms.b.test/token", "subject_token" to "AT", "subject_token_type" to "urn:ietf:params:oauth:token-type:jwt"),
+            own.grants.single())
+        val there = IdmsClient(partner, partner.issuer, "mcx-lab-client", "http://127.0.0.1:8900/callback", "openid 3gpp:mcptt:ptt_server")
+        val tokens = there.partnerTokens("SECURITY")
+        assertEquals(mapOf("grant_type" to "urn:ietf:params:oauth:grant-type:jwt-bearer", "client_id" to "mcx-lab-client",
+            "scope" to "openid 3gpp:mcptt:ptt_server", "assertion" to "SECURITY"), partner.grants.single())
+        assertEquals("PARTNER", tokens.accessToken)
+        assertEquals("sip:visitor.mcptt@b.test" to "sip:visitor@b.test", tokens.mcpttId to tokens.sipUri)
+        assertEquals("RT0", tokens.refreshToken)
+        // Refused: the status and the error code, nothing else of the answer.
+        partner.refuseGrants = "invalid_grant"
+        val refused = assertThrows(IdmsRefused::class.java) { kotlinx.coroutines.runBlocking { there.partnerTokens("SECURITY") } }
+        assertEquals("the IdMS refused the token request: HTTP 400 invalid_grant", refused.message)
+        // The ID token names the user in the partner system: one is needed.
+        partner.refuseGrants = null
+        partner.grantIdToken = false
+        assertThrows(IdmsError::class.java) { kotlinx.coroutines.runBlocking { there.partnerTokens("SECURITY") } }
     }
 
     @Test

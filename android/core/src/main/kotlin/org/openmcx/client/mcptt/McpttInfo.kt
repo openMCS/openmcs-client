@@ -102,6 +102,20 @@ data class McpttInfo(
      * group call that have not answered, in the controlling function's SIP INFO request (TS 24.379 §6.3.3.3).
      */
     val nonAcknowledgedUsers: List<String> = emptyList(),
+    /**
+     * In `<anyExt>` (annex F.1.3), migration (§7A.2): <selected-user-profile-index> of the REGISTER for migration service
+     * authorisation (§7A.2.1), and the <req-type>, <partner-mcptt-id> and <primary-mcptt-id> of the deauthorisation
+     * notification (§7A.2.3).
+     */
+    val selectedProfileIndex: Int? = null,
+    val reqType: String? = null,
+    val partnerMcpttId: String? = null,
+    val primaryMcpttId: String? = null,
+    /**
+     * In `<anyExt>` (annex F.1.2): the KMS URI of <PrivateCallKMSURI>, the KMS of the target of a private call forwarded
+     * because the called user has migrated (§11.1.1.3.2 step 4a)).
+     */
+    val privateCallKmsUri: String? = null,
     val extra: Map<String, String> = emptyMap(),
 ) {
     fun encode(): String = Xml.document("mcpttinfo", NAMESPACE) {
@@ -125,7 +139,8 @@ data class McpttInfo(
                 callToFunctionalAlias != null || requestType != null || forwardingSequenceNumber != null || releaseReason != null ||
                 preconfiguredGroupId != null || ambientListeningType != null || service.isNotEmpty() ||
                 remotelyInitiatedCallRequest != null || endToEndSecurity != null || forwardingLists != null || emergencyReceived != null ||
-                nonAcknowledgedUsers.isNotEmpty()) element("anyExt") {
+                nonAcknowledgedUsers.isNotEmpty() || selectedProfileIndex != null || reqType != null || partnerMcpttId != null ||
+                primaryMcpttId != null || privateCallKmsUri != null) element("anyExt") {
                 leaf("ambient-listening-type", ambientListeningType)
                 leaf("call-participants-criterias", participantCriteria)
                 leaf("emergency-alert-area-ind", emergencyAlertArea?.toString())
@@ -146,6 +161,15 @@ data class McpttInfo(
                 wrapped("preconfigured-group-id", preconfiguredGroupId, "mcpttURI")
                 remotelyInitiatedCallRequest?.let { wrapped("remotely-initiated-call-request-ind", it.toString(), "mcpttBoolean") }
                 for (user in nonAcknowledgedUsers) wrapped("non-acknowledged-user", user, "mcpttURI")
+                selectedProfileIndex?.let { index ->
+                    element("selected-user-profile-index") { attr("type", "Normal"); leaf("user-profile-index", index.toString()) }
+                }
+                wrapped("req-type", reqType, "mcpttString")
+                wrapped("partner-mcptt-id", partnerMcpttId, "mcpttURI")
+                wrapped("primary-mcptt-id", primaryMcpttId, "mcpttURI")
+                privateCallKmsUri?.let { uri ->
+                    element("PrivateCallKMSURI") { element("PrivateCallKMSURI") { leaf("uri-entry", uri) } }
+                }
                 forwardingLists?.let { lists ->
                     for ((name, entries) in listOf("forwarding-immediate-list" to lists.immediate, "forwarding-other-list" to lists.other))
                         element(name) {
@@ -193,6 +217,9 @@ data class McpttInfo(
             fun inList(e: org.w3c.dom.Node): Boolean = generateSequence(e.parentNode) { it.parentNode }
                 .any { it.localName in ForwardingLists.NAMES }
             fun ext(name: String) = params.child("anyExt")?.descendants(name)?.firstOrNull { !inList(it) }?.text()
+            /** An <anyExt> element of contentType: its value in <mcpttURI> or <mcpttString>. */
+            fun wrappedExt(name: String) = params.child("anyExt")?.child(name)
+                ?.let { it.child("mcpttURI") ?: it.child("mcpttString") ?: it }?.text()?.trim()?.ifEmpty { null }
             fun flag(name: String) = ext(name)?.trim()?.let { it == "true" || it == "1" }
             return McpttInfo(
                 accessToken = value("mcptt-access-token"),
@@ -243,6 +270,13 @@ data class McpttInfo(
                 },
                 nonAcknowledgedUsers = params.child("anyExt")?.descendants("non-acknowledged-user")?.filter { !inList(it) }
                     ?.mapNotNull { (it.child("mcpttURI") ?: it).text().trim().ifEmpty { null } }.orEmpty(),
+                selectedProfileIndex = params.child("anyExt")?.child("selected-user-profile-index")
+                    ?.let { it.child("user-profile-index") ?: it }?.text()?.trim()?.toIntOrNull(),
+                reqType = wrappedExt("req-type"),
+                partnerMcpttId = wrappedExt("partner-mcptt-id"),
+                primaryMcpttId = wrappedExt("primary-mcptt-id"),
+                privateCallKmsUri = params.child("anyExt")?.child("PrivateCallKMSURI")?.child("PrivateCallKMSURI")
+                    ?.childText("uri-entry")?.trim()?.ifEmpty { null },
                 extra = params.children().filter { it.localName !in known }.associate { it.localName to it.text() },
             )
         }

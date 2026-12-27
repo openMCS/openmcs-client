@@ -219,6 +219,10 @@ data class UiState(
     val serverAddress: String? = null,
     val profileServerAddress: String? = null,
     val serverAddressEdited: Boolean = false,
+    /** The partner system the user has migrated to (TS 24.379 §7A), or null; those of the user profile; why a stay ended. */
+    val migratedTo: String? = null,
+    val migratableSystems: List<String> = emptyList(),
+    val migrationNote: String? = null,
     /** Ordinary private calls to this phone ring first (manual answer). */
     val ringFirst: Boolean = false,
     /** The outcome of the last service settings PUBLISH (TS 24.379 §7.2.3), and the answer modes the server notified (§7.2.4). */
@@ -346,6 +350,9 @@ interface UiActions {
     fun scanProvisioning() {}
     /** Reach the servers at [host] instead of the profile's address; null resets it. */
     fun setServerAddress(host: String?) {}
+    /** Migrate to the partner system [domain] of the user profile (TS 24.379 §7A.2), and return to the user's own. */
+    fun migrate(domain: String) {}
+    fun returnHome() {}
     /** Log off every MC service and de-register (TS 24.379 §7.2.1A step 4); [logOn] brings them back. */
     fun logOff() {}
     fun logOn() {}
@@ -615,6 +622,10 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         serverAddress = Engine.serverAddress.current,
         profileServerAddress = Engine.serverAddress.profile,
         serverAddressEdited = Engine.serverAddress.edited,
+        migratedTo = client.migration?.domain,
+        migratableSystems = status.migratableSystems,
+        migrationNote = if (status.migrationDeauthorised) "Your own system ended the stay here: return to it to be in service again."
+            else Engine.migrationError.value.ifEmpty { null }?.let { "The partner system did not admit you: $it" },
         identities = client.config.let { c ->
             listOfNotNull(
                 "SIP identity" to c.sip.publicUserId,

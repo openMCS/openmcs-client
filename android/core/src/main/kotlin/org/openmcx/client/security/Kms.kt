@@ -127,15 +127,33 @@ object KmsDocuments {
 
     fun parseInit(xml: String, user: String, kms: String, request: String, nowNtp: Long, keys: UserTransportKeys? = null): KmsPublic {
         val cert = envelope(xml, user, kms, request, nowNtp, keys).one("KmsInit").one("KmsCertificate")
-        if (cert.getAttribute("Version") != "1.1.0" || cert.getAttribute("Role") != "Root" || cert.field("KmsUri") != kms ||
-            cert.field("UserIdFormat") != "2") throw KeyError("unsupported KMS certificate")
+        if (cert.field("KmsUri") != kms) throw KeyError("unsupported KMS certificate")
+        return certificate(cert, "Root", nowNtp)
+    }
+
+    /** More External KMS certificates than this are not kept, as the shared core. */
+    private const val MAX_EXTERNAL_KMS = 64
+
+    /**
+     * TS 33.180 clause 5.2.8.3, annexes D.2.5 and D.3.2: the External KMS certificates of the KmsCertCache the Home KMS
+     * [kms] distributes. One that cannot be used (another role or format, revoked, outside its validity) is skipped.
+     */
+    fun parseCertCache(xml: String, user: String, kms: String, request: String, nowNtp: Long, keys: UserTransportKeys? = null): List<KmsPublic> =
+        envelope(xml, user, kms, request, nowNtp, keys).one("KmsCertCache").elements().filter { it.namespaceURI == NS }.mapNotNull { e ->
+            when (e.localName) { "KmsCertificate" -> e; "SignedKmsCertificate" -> e.optional("KmsCertificate"); else -> null }
+        }.mapNotNull { runCatching { certificate(it, "External", nowNtp) }.getOrNull() }.filter { it.kmsUri != kms }.take(MAX_EXTERNAL_KMS)
+
+    /** TS 33.180 annex D.3.2 (table D.3.2.2-1) and clause 5.3.5: the public part of a KMS certificate of the given Role. */
+    private fun certificate(cert: Element, role: String, nowNtp: Long): KmsPublic {
+        if (cert.getAttribute("Version") != "1.1.0" || cert.getAttribute("Role") != role || cert.field("UserIdFormat") != "2")
+            throw KeyError("unsupported KMS certificate")
         bounds(cert, nowNtp)
         cert.optional("ParameterSet")?.text()?.let { if (it != "1") throw KeyError("unsupported parameter set") }
         val period = cert.field("UserKeyPeriod").toLongOrNull() ?: throw KeyError("invalid key period")
         val offset = cert.field("UserKeyOffset").toLongOrNull() ?: throw KeyError("invalid key offset")
         if (period <= 0 || period > 0xffffffffL || offset < 0 || offset >= period) throw KeyError("invalid KMS key period")
         return try {
-            KmsPublic(kms, period, offset, Eccsi.P256.decode(unhex(cert.field("PubAuthKey"))), Sakke.E.decode(unhex(cert.field("PubEncKey"))))
+            KmsPublic(cert.field("KmsUri"), period, offset, Eccsi.P256.decode(unhex(cert.field("PubAuthKey"))), Sakke.E.decode(unhex(cert.field("PubEncKey"))))
         } catch (e: IllegalArgumentException) { throw KeyError("invalid KMS public key") }
     }
 
@@ -343,6 +361,9 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
     @Volatile var kms: KmsPublic? = null
         private set
     @Volatile private var keys: IdentityKeys? = null
+    /** TS 33.180 clause 5.2.8.3: the External KMSs whose certificates the Home KMS distributes, by KMS URI. */
+    @Volatile private var externals: Map<String, KmsPublic> = emptyMap()
+    private fun externalKms(uri: String): KmsPublic? = externals[uri]
     @Volatile private var token: String? = null
     private val received = mutableMapOf<String, Long>()
 
@@ -405,6 +426,19 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
         signedExchange = transport != null
         keys = provisioned
         kms = public.copy(uidForm = provisioned.uidForm)
+        // Clause 5.2.8.1.1 ("The partner (external) security domains (KMS URIs) and certificates are typically provisioned
+        // to the UE by the user's Home KMS") and annex D.2.5. A KMS without External KMSs may not serve it: only the Home
+        // KMS is known then. Their keys are taken to be for the UID form of the Home KMS's.
+        externals = try {
+            val cache = fetch("certcache", accountTransport?.let { KmsDocuments.requestXml(account, kmsId, url("certcache"), Mikey.nowNtp(), it) })
+            KmsDocuments.parseCertCache(cache, account, kmsId, url("certcache"), Mikey.nowNtp(), accountTransport)
+                .associate { it.kmsUri to it.copy(uidForm = provisioned.uidForm) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            warn("no External KMS certificates for $identity: ${e.message}")
+            emptyMap()
+        }
     }
 
     /** The keys for now, fetched again when the key period has turned. */
@@ -466,9 +500,11 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
 
     /**
      * TS 33.180 clause 5.2.8.3: whether this client holds the certificate of the KMS [uri] (the KMS URI of its
-     * documents, `kms_id`, or its address): only its own KMS's here, no KMS CertCache of other KMSs being fetched.
+     * documents, `kms_id`, or its address): its own KMS's, or an External KMS's of the KmsCertCache.
      */
-    override fun knowsKms(uri: String): Boolean = uri.trimEnd('/').let { it == kmsId.trimEnd('/') || it == kmsUri || it == kms?.kmsUri?.trimEnd('/') }
+    override fun knowsKms(uri: String): Boolean = isHome(uri) || externalKms(uri) != null
+
+    private fun isHome(uri: String): Boolean = uri.trimEnd('/').let { it == kmsId.trimEnd('/') || it == kmsUri || it == kms?.kmsUri?.trimEnd('/') }
 
     /** The KMS URI this client's documents carry (TS 24.281 §6.2.8.3.9 1) b): the initial configuration's <kms>). */
     override val ownKmsUri: String get() = kmsId
@@ -483,7 +519,8 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
         if (!knowsKms(recipientKmsUri)) throw KeyError("no KMS certificate for $recipientKmsUri")
         val (k, id) = current()
         val key = Mikey.newKey(1, Mikey.nowNtp())
-        val receiver = mislabelled?.let { k.copy(kmsUri = it) } ?: k
+        val receiver = mislabelled?.let { k.copy(kmsUri = it) } ?: if (isHome(recipientKmsUri)) k
+            else externalKms(recipientKmsUri) ?: throw KeyError("no KMS certificate for $recipientKmsUri")
         return key to java.util.Base64.getEncoder().encodeToString(Mikey.create(k, id, recipient, key, recipientKms = receiver))
     }
 
@@ -492,7 +529,7 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
         val message = decode(encoded)
         val (k, id) = current()
         val now = Mikey.nowNtp()
-        val key = Mikey.open(k, id, expected, message, now, profile, skew, warn = warn)
+        val key = Mikey.open(k, id, expected, message, now, profile, skew, ::externalKms, warn)
         // TS 33.180 E.1.2: an I_MESSAGE may carry key parameters (E.6); a PCK's must allow its use now (E.6.4, E.6.9,
         // E.6.10).
         val p = key.properties
@@ -527,7 +564,7 @@ class KeyClient(private val http: HttpClient, kmsUri: String, val identity: Stri
     /** TS 33.180 clause 8.5.5: an Authenticated Payload verified as signed by [sender]. */
     override suspend fun openAuthenticated(sender: String, message: ByteArray): Mikey.AuthenticatedPayload {
         val (k, _) = current()
-        return Mikey.openAuthenticated(k, sender, message, Mikey.nowNtp())
+        return Mikey.openAuthenticated(k, sender, message, Mikey.nowNtp(), ::externalKms)
     }
 
     /** Open the GMK of [group] from the GMS [gms] in a GKTP document (TS 33.180 5.7). */

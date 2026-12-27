@@ -150,6 +150,8 @@ object XmlProtection {
             "location-of-functional-alias-URI", "emergency-ind", "alert-ind", "imminentperil-ind",
             // TS 24.379 clause 4.8: the functional alias is sensitive application data.
             "functional-alias-URI", "called-functional-alias-URI",
+            // TS 24.379 clause 7A.2.1 step 2 c), and the MCPTT IDs of the messages of clause 7A.
+            "selected-user-profile-index", "partner-mcptt-id", "primary-mcptt-id",
             // TS 24.379 annex F.3: the location reported.
             "CurrentServingEcgi", "NeighbouringEcgi", "MbmsSaId", "MbsfnArea", "CL_5GMbsfsaArea", "CurrentServingNcgi",
             "CL_NeighbouringNcgi", "CL_BearingAndSpeed", "longitude", "latitude", "altitude", "horizontalaccuracy",
@@ -158,7 +160,9 @@ object XmlProtection {
             "user" to "entity"))
 
     private val mcvideoProfile = Profile(
-        mcpttProfile.elements.map { if (it.startsWith("mcptt-")) "mcvideo-" + it.substring(6) else it }.toSet(),
+        mcpttProfile.elements.map {
+            if (it.startsWith("mcptt-")) "mcvideo-" + it.substring(6) else it.replace("-mcptt-id", "-mcvideo-id")
+        }.toSet(),
         mcpttProfile.uriAttributes)
 
     /**

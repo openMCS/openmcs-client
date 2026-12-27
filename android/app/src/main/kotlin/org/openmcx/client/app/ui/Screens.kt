@@ -215,6 +215,11 @@ object Tags {
     const val CALL_EMERGENCY = "call-emergency"
     const val CALL_IMMINENT = "call-imminent"
     const val SERVER_ADDRESS = "server-address"
+    const val SYSTEM = "system"
+    const val SYSTEM_NOTE = "system-note"
+    const val RETURN_HOME = "return-home"
+    const val MIGRATE_CONFIRM = "migrate-confirm"
+    fun migrate(domain: String) = "migrate-$domain"
     const val SERVER_ADDRESS_EDIT = "server-address-edit"
     const val LOG_OFF = "log-off"
     const val LOG_OFF_STATE = "log-off-state"
@@ -434,7 +439,9 @@ private fun SettingsScreen(state: UiState, actions: UiActions, close: () -> Unit
             }
             Text("Import the profile file, or scan the QR code your administrator shows: it carries the profile or a one-time link to it.",
                 style = MaterialTheme.typography.bodySmall, color = Mcx.Muted)
-            if (state.provisioned) ServerAddress(state, actions)
+            // Set by the partner system's configuration while the user is in one.
+            if (state.provisioned && state.migratedTo == null) ServerAddress(state, actions)
+            if (state.migratedTo != null || state.migratableSystems.isNotEmpty() || state.migrationNote != null) CurrentSystem(state, actions)
             // A section of its own, like Provisioning: tap the heading to show or hide the profile.
             Row(Modifier.fillMaxWidth().clickable { profile = !profile }.testTag(Tags.PROFILE_INFO), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { Section("Show MCX profile") }
@@ -521,6 +528,42 @@ private fun LogOff(state: UiState, actions: UiActions) {
             colors = ButtonDefaults.buttonColors(containerColor = if (state.loggedOff) Mcx.Ink else Mcx.Stop, contentColor = Color.White)) {
             Text(if (state.loggedOff) "Log on" else "LOG OFF", fontWeight = FontWeight.Bold)
         }
+    }
+}
+
+/**
+ * The MCPTT system the user is in, and the partner systems the user profile lets them migrate to (TS 24.379 §7A.2): the
+ * user picks one, or returns.
+ */
+@Composable
+private fun CurrentSystem(state: UiState, actions: UiActions) {
+    var chosen by remember { mutableStateOf<String?>(null) }
+    chosen?.let { domain ->
+        AlertDialog(
+            onDismissRequest = { chosen = null },
+            title = { Text("Migrate to $domain?") },
+            text = { Text("You log off here and are in service in $domain, for MCPTT calls only: no video and no messages until you return.") },
+            confirmButton = { TextButton(onClick = { chosen = null; actions.migrate(domain) }, modifier = Modifier.testTag(Tags.MIGRATE_CONFIRM)) { Text("Migrate") } },
+            dismissButton = { TextButton(onClick = { chosen = null }) { Text("Cancel") } },
+        )
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("MCPTT system")
+                Text(state.migratedTo?.let { "Partner system $it (calls only)" } ?: "Your own system",
+                    style = MaterialTheme.typography.bodySmall, color = Mcx.Muted, modifier = Modifier.testTag(Tags.SYSTEM))
+            }
+            if (state.migratedTo != null) Button(onClick = actions::returnHome, modifier = Modifier.testTag(Tags.RETURN_HOME)) { Text("Return") }
+        }
+        state.migrationNote?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = Mcx.WarnInk, modifier = Modifier.testTag(Tags.SYSTEM_NOTE))
+        }
+        if (state.migratedTo == null) for (domain in state.migratableSystems)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(domain, Modifier.weight(1f))
+                Button(onClick = { chosen = domain }, enabled = !state.loggedOff, modifier = Modifier.testTag(Tags.migrate(domain))) { Text("Migrate") }
+            }
     }
 }
 

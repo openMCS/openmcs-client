@@ -73,6 +73,12 @@ data class UserProfile(
     val index: Int? = null,
     /** §8.3.2.7: the <LocationUserProfileURI> of <Common>, the location user configuration data document (§7.4.1.2). */
     val locationUserProfileUri: String? = null,
+    /**
+     * §8.3.2.1 item 10 g) xii): the partner systems the user may migrate to; none when the profile cannot be read for
+     * them ([migratablePartnersError]).
+     */
+    val migratablePartners: List<MigratablePartner> = emptyList(),
+    val migratablePartnersError: String? = null,
 ) {
     fun allows(action: String) = action in actions
     /** An MCPTT right (TS 24.484 §8.3.2.1), not granted by the MCData element of the same name. */
@@ -120,6 +126,9 @@ data class UserProfile(
             ).let { profile ->
                 runCatching { ProfileRules.parse(text) }
                     .fold({ profile.copy(locationRules = it) }, { profile.copy(locationRulesError = it.message) })
+            }.let { profile ->
+                runCatching { MigratablePartner.ofProfile(root) }
+                    .fold({ profile.copy(migratablePartners = it) }, { profile.copy(migratablePartnersError = it.message ?: "unreadable") })
             }
         }
 

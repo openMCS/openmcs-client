@@ -62,7 +62,7 @@ P.3.9, P.4.5, P.5.1's location) are bench or suite faults, listed there with the
 | 4b: IP connectivity, enhanced status, message store | partial | IP connectivity to the phone's own IP stack (no `VpnService`/TUN), the implicit target by IP information, IPv6 in the tunnel; message store upload, retrieve, folder copy/move and notification restart; FD by reference to a stored object |
 | 5: pre-established sessions | partial | ICE connectivity checks for MCPTT and MCVideo (host candidates only; MCData does them, over TCP); step 13 of §17.2.2.2.1; FD over the MCData session (TS 24.282 has none) |
 | 6: location rules | done, with limits | MCData group configuration rules (§8.2.6.3, as the Linux client), hysteresis (the MCVideo affiliation rules and the group geographic area notice: done since) |
-| 7: MCVideo remainder and protection | partial | other KMSs' certificates (KMS CertCache); ad hoc participant modification. The p7 suite failures are fixed on `android-q3-mcvideo` (TEST_REPORT.md, "MCVideo suite fixes") |
+| 7: MCVideo remainder and protection | partial | ad hoc participant modification (other KMSs' certificates, the KMS CertCache: done since). The p7 suite failures are fixed on `android-q3-mcvideo` (TEST_REPORT.md, "MCVideo suite fixes") |
 
 Done on branch `android-q2-mcdata` (the MCData suite failures of `android-mcdata-real-p7`): the service configuration's
 `<tx-and-rx-control>` limits (the signalling-plane limit among them), the group transmission control of TS 24.282 §11.1
@@ -251,7 +251,9 @@ Rough total: 10 to 14 weeks of work for one developer. Phases 4 and 5 are half o
 
 The same as for the Linux client:
 - off-network;
-- interconnection and migration.
+- interconnection and migration of MCVideo and MCData.
+
+MCPTT migration to a partner system (TS 24.379 §7A.2), out of scope here at first, is done since ([README.md](../README.md#partner-systems)).
 
 MCVideo pre-established sessions, out of scope here at first, are done since ("Coverage-90").
 

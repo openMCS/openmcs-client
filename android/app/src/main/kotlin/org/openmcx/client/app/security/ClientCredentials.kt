@@ -24,12 +24,15 @@ import javax.net.ssl.X509ExtendedKeyManager
  */
 object ClientCredentials {
     private const val ALIAS = "mcx-client"
+    /** The Keystore entry of the certificate for the partner system [domain] (TS 24.379 §7A). */
+    fun partnerAlias(domain: String) = "$ALIAS:$domain"
     private fun keyStore() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    val installed: Boolean get() = keyStore().containsAlias(ALIAS)
+    val installed: Boolean get() = installed(ALIAS)
+    fun installed(alias: String): Boolean = keyStore().containsAlias(alias)
 
     /** Import the PKCS#8 key and its certificate chain into the Keystore. */
-    fun import(keyPem: String, chainPem: String) {
+    fun import(keyPem: String, chainPem: String, alias: String = ALIAS) {
         val key = Pem.privateKey(keyPem)
         val chain = Pem.certificates(chainPem)
         // TLS 1.3 signs with RSA-PSS, which Conscrypt pads itself and then applies as a raw
@@ -39,13 +42,18 @@ object ClientCredentials {
             .setSignaturePaddings(KeyProperties.SIGNATURE_PADDING_RSA_PKCS1, KeyProperties.SIGNATURE_PADDING_RSA_PSS)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE, KeyProperties.ENCRYPTION_PADDING_RSA_PKCS1)
             .build()
-        keyStore().setEntry(ALIAS, KeyStore.PrivateKeyEntry(key, chain.toTypedArray()), protection)
+        keyStore().setEntry(alias, KeyStore.PrivateKeyEntry(key, chain.toTypedArray()), protection)
     }
 
     fun remove() = keyStore().deleteEntry(ALIAS)
 
+    /** Remove the certificates for partner systems: those of an earlier profile. */
+    fun removePartners() = keyStore().let { store ->
+        store.aliases().toList().filter { it.startsWith("$ALIAS:") }.forEach(store::deleteEntry)
+    }
+
     /** The installed certificate (the leaf of the chain), or null. */
-    fun certificate(): X509Certificate? = runCatching { keyStore().getCertificate(ALIAS) as? X509Certificate }.getOrNull()
+    fun certificate(alias: String = ALIAS): X509Certificate? = runCatching { keyStore().getCertificate(alias) as? X509Certificate }.getOrNull()
 
     /**
      * Make a new EC P-256 key in the Keystore for activation (MCX Admin slice F2): it never
@@ -76,10 +84,10 @@ object ClientCredentials {
      * A TLS context presenting the Keystore key and trusting only [caPem]; with [revocation], the peer's certificates
      * are checked against the CRLs of their distribution points too (TS 33.310 clause 6.3.1, TS 33.180 clause 6.1.1).
      */
-    fun sslContext(caPem: String, revocation: CrlRevocation? = null): SSLContext {
+    fun sslContext(caPem: String, revocation: CrlRevocation? = null, alias: String = ALIAS): SSLContext {
         val store = keyStore()
-        val key = store.getKey(ALIAS, null) as? PrivateKey ?: throw IllegalStateException("no client key installed")
-        val chain = store.getCertificateChain(ALIAS).map { it as X509Certificate }.toTypedArray()
+        val key = store.getKey(alias, null) as? PrivateKey ?: throw IllegalStateException("no client key installed")
+        val chain = store.getCertificateChain(alias).map { it as X509Certificate }.toTypedArray()
         val trust = Pem.trustManagers(Pem.trustStore(Pem.certificates(caPem)), revocation)
         return SSLContext.getInstance("TLS").apply { init(arrayOf(KeyManager(key, chain)), trust, null) }
     }

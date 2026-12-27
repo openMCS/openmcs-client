@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.openmcx.client.mcvideo.CallProtection
@@ -252,6 +253,8 @@ class ServiceCall(
      * target. Over the pre-established session it goes in the REFER's entry (§11.1.1.2.2.1 8) b1)).
      */
     val replaces: String? = null,
+    /** The KMS the called user is keyed by, from a forwarding request's <PrivateCallKMSURI> (§11.1.1.2.1.1 step 11 d)). */
+    val kmsUri: String? = null,
 ) {
     val outcome = CompletableDeferred<Boolean>()
     /** The final non-2xx response that refused the call: its status and Warning header field. */
@@ -389,6 +392,26 @@ class McpttService(
     }
     private var keyRefresh: Job? = null
 
+    // TS 33.180 clause 5.7: a protected group affiliated besides those (monitored, or accepted in a negotiated-mode
+    // request) needs its GMK too: its calls are refused without it.
+    init {
+        if (protectedMedia) scope.launch {
+            client.status.map { it.mcptt.authorised to it.mcptt.affiliations.keys }.distinctUntilChanged().collect { (authorised, _) ->
+                if (authorised) for (group in client.wantedGroups(McService.MCPTT) - wantedKeyGroups().toSet())
+                    scope.launch { withContext(NonCancellable) { obtainGroupKey(regroups.keyGroupOf(group)) } }
+            }
+        }
+    }
+
+    // Without groups in the provisioning (in a partner system, TS 24.379 §7A.2) the first one of the user profile is
+    // selected, which is known once the user is authorised.
+    init {
+        if (config.groups.isEmpty()) scope.launch {
+            client.status.first { it.mcptt.authorised }
+            if (services.state.value.selectedGroup == null) client.baseGroups(McService.MCPTT).firstOrNull()?.let(services::select)
+        }
+    }
+
     // A group selected without its GMK: as the Linux client, which subscribes to the selected group's GMK on selection.
     init {
         scope.launch {
@@ -402,9 +425,9 @@ class McpttService(
      * §17.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one.
      * TS 24.282 §24.1: and those of MCData ad hoc groups, whose payloads they protect (`mcdata.adhoc_security_groups`).
      */
-    private fun wantedKeyGroups(): Collection<String> {
+    internal fun wantedKeyGroups(): Collection<String> {
         val mcdataAdhoc = client.config.mcdata?.takeIf { it.protectPayload }?.adhocSecurityGroups.orEmpty()
-        return AdhocSecurity.keyGroups(config.groups, config.adhocSecurityGroups + mcdataAdhoc)
+        return AdhocSecurity.keyGroups(client.baseGroups(McService.MCPTT), config.adhocSecurityGroups + mcdataAdhoc)
     }
 
     // TS 33.180 clause 5.7 with TS 24.481 §6.3.13.2.1: a user added back to a group needs its GMK, and the subscription
@@ -425,7 +448,7 @@ class McpttService(
         val token = client.tokens?.accessToken ?: return
         val gms = config.gmsSubscriptionPsi ?: run { event("group key subscription: no GMS-URI configured"); return }
         for (group in wantedKeyGroups()) subscribeGroupKey(gms, group, token)
-        config.groups.flatMap { client.groupDocuments[it]?.regroupedInto.orEmpty() }.distinct().forEach { obtainGroupKey(it) }
+        client.baseGroups(McService.MCPTT).flatMap { client.groupDocuments[it]?.regroupedInto.orEmpty() }.distinct().forEach { obtainGroupKey(it) }
     }
 
     /**
@@ -822,9 +845,13 @@ class McpttService(
         org.openmcx.client.security.Mikey.envelope(java.util.Base64.getDecoder().decode(encoded)).initiator
     }
 
-    /** A new PCK for [peer] and its I_MESSAGE (base64), TS 33.180 §7.2.1; replaced in tests. */
-    internal var pckMaker: suspend (peer: String) -> Pair<KeyMessage, String> = { peer ->
-        (client.keysOf(McService.MCPTT) ?: throw CallError("no MCPTT keys for a protected call")).makePck(peer)
+    /**
+     * A new PCK for [peer] and its I_MESSAGE (base64), TS 33.180 §7.2.1; for the KMS [kms] when a forwarding request gave
+     * one (annex E.2 IDRkmsr), else this user's own; replaced in tests.
+     */
+    internal var pckMaker: suspend (peer: String, kms: String?) -> Pair<KeyMessage, String> = { peer, kms ->
+        val keys = client.keysOf(McService.MCPTT) ?: throw CallError("no MCPTT keys for a protected call")
+        if (kms == null) keys.makePck(peer) else keys.makePck(peer, kms)
     }
 
     /** Opens a caller's PCK I_MESSAGE (base64), authenticated as from the caller (TS 33.180 §7.2.1); replaced in tests. */
@@ -1162,7 +1189,7 @@ class McpttService(
         // MCPTT ID, offered in a=key-mgmt; 7.3: a protected group call's media under the group's GMK. A call to a
         // functional alias has no MCPTT ID to key the PCK for yet; an ad hoc group call's GMK is the one of the
         // preconfigured group the 2xx names (§17.2.2.1.1 2xx step 3): its offer is protected ([adhocProtected]).
-        val pck = if (protectedMedia && type == CallType.PRIVATE && !toAlias && !firstToAnswer) pckMaker(peer ?: throw CallError("no one to call")) else null
+        val pck = if (protectedMedia && type == CallType.PRIVATE && !toAlias && !firstToAnswer) pckMaker(peer ?: throw CallError("no one to call"), extra?.kmsUri) else null
         // TS 33.180 §7.3.11, §7.3.12: a call on a regroup under its preconfigured group's GMK.
         // TS 24.380 §13.3.3 2. A): on a constituent of a temporary group, under the temporary group's GMK once held.
         val keyGroup = if (protectedMedia && groupCall) callKeyGroupOf(group ?: throw CallError("no group")) else null

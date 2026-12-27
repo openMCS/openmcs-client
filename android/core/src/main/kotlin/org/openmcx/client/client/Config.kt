@@ -169,7 +169,15 @@ data class ClientConfig(
          * says when it is either.
          */
         val gmsIdentityHiding: Boolean = false,
+        /** The user has migrated to this system from their own (TS 24.379 §7A, `migration`); null in their own system. */
+        val migration: Migration? = null,
     )
+
+    /**
+     * TS 24.379 §7A.2.1: the partner system the user is in ([domain]), their MCPTT ID in their own system and the
+     * "user-profile-index" of the profile selected there ([org.openmcx.client.client.Migration.configuration]).
+     */
+    data class Migration(val domain: String, val primaryId: String, val profileIndex: Int)
 
     data class Mcdata(
         val userId: String, val psi: String, val groups: List<String>,
@@ -331,7 +339,8 @@ data class ClientConfig(
                         (it["floor_priority"] as? JsonPrimitive)?.intOrNull?.takeIf { p -> p in 0..255 },
                         it.strings("adhoc_security_groups").onEach(::sipUri), it.flag("authorise_by_register"),
                         it.bool("conference_auto_subscribe", true), it.bool("group_priority_switch", false),
-                        it.flag("cms_identity_hiding"), it.flag("gms_identity_hiding"))
+                        it.flag("cms_identity_hiding"), it.flag("gms_identity_hiding"),
+                        (it["migration"] as? JsonObject)?.let { m -> Migration(m.str("domain"), m.str("primary_id"), m.int("profile_index")) })
                 },
                 mcdata = (root["mcdata"] as? JsonObject)?.let {
                     Mcdata(it.str("user_id"), it.str("psi"), it.strings("groups"), it.int("max_payload_size_sds_cplane_bytes", 1000),

@@ -17,6 +17,7 @@ import kotlinx.serialization.json.JsonObject
 import org.openmcx.client.security.CrlRevocation
 import org.openmcx.client.security.Pem
 import org.openmcx.client.client.ClientConfig
+import org.openmcx.client.client.Migration
 import org.openmcx.client.client.ServerAddress
 import java.io.File
 import javax.net.ssl.SSLContext
@@ -53,6 +54,32 @@ class Provisioning(context: Context) {
         override fun clear() { file.delete() }
     }
 
+    private val stayFile get() = File(dir, "migration.json")
+
+    /** The user's stay in a partner system (TS 24.379 §7A), encrypted ([SealedFile]); null in the user's own system. */
+    fun stay(): Migration.Stay? = stayFile.takeIf { it.exists() }?.let { file ->
+        runCatching { Migration.Stay.decode(SealedFile.read(file)) }.getOrNull()?.takeIf { it.of(importedConfig()) }
+            ?: null.also { file.delete() }
+    }
+
+    fun saveStay(stay: Migration.Stay) = SealedFile.write(stayFile, stay.encode())
+    fun endStay() { stayFile.delete() }
+
+    /** The sign-in in the partner system of [stay]: kept with the stay, which ends as the user logs off there. */
+    fun partnerSessions(stay: Migration.Stay) = object : org.openmcx.client.idms.SessionStore {
+        override fun load(): String? = stay()?.session
+        override fun save(text: String) = saveStay(stay.copy(session = text))
+        override fun clear() = endStay()
+    }
+
+    /** The provisioning bundle as imported, with `partners.<domain>`, the local values for partner systems ([Migration]). */
+    fun bundle(): JsonObject = Json.parseToJsonElement(SealedFile.read(File(dir, "bundle.json"))).jsonObject
+
+    private fun partnerDir(domain: String): File {
+        require(Migration.validDomain(domain)) { "\"$domain\" is not a domain name" }
+        return File(File(dir, "partners"), domain)
+    }
+
     private val addressFile get() = File(dir, "server-address")
 
     /** The server address the user set in place of the profile's, or null. Importing a profile clears it. */
@@ -71,7 +98,9 @@ class Provisioning(context: Context) {
      * (`{"format": "mcx-provisioning/1", "bundle": {…}, "ca": "…", "cert": "…", "key": "…"}`), as
      * `lab/androidlab.py` writes it for a phone. The key moves into the Keystore on the next start. An optional
      * `"transport_keys"` member carries the users' pre-provisioned TrK and InK ([TransportKeyEntries]); they move into
-     * the Keystore on the next start too ([transportKeys]), and a profile without them removes any earlier ones.
+     * the Keystore on the next start too ([transportKeys]), and a profile without them removes any earlier ones. An
+     * optional `"partners": {"<domain>": {"ca": "…", "cert": "…", "key": "…"}}` member has the PEM material for partner
+     * systems ([partnerSslContext]): "ca" alone, "cert" and "key" alone, or all three.
      */
     fun import(text: String): ClientConfig {
         val root = Json.parseToJsonElement(text).jsonObject
@@ -84,9 +113,23 @@ class Provisioning(context: Context) {
             (it as? JsonObject ?: throw IllegalArgumentException("transport_keys must be an object"))
                 .also { keys -> TransportKeyEntries.parse(keys).forEach { e -> e.clear() } }
         }
+        val partners = root["partners"]?.jsonObject.orEmpty().mapValues { (domain, value) ->
+            require(Migration.validDomain(domain)) { "\"$domain\" is not a domain name" }
+            val given = value.jsonObject.mapValues { it.value.jsonPrimitive.content }
+            require(given.keys.all { it in setOf("ca", "cert", "key") } && ("cert" in given) == ("key" in given)) { "partners.$domain: ca, or cert and key" }
+            given["ca"]?.let(Pem::certificates); given["cert"]?.let(Pem::certificates); given["key"]?.let(Pem::privateKey)
+            given
+        }
         dir.deleteRecursively()
         TransportKeyStore.clearKeystore()
+        ClientCredentials.removePartners()
         dir.mkdirs()
+        for ((domain, given) in partners) {
+            val at = partnerDir(domain).also { it.mkdirs() }
+            given["ca"]?.let { File(at, "ca.crt").writeText(it) }
+            given["cert"]?.let { File(at, "client.crt").writeText(it) }
+            given["key"]?.let { SealedFile.write(File(at, "client.key"), it) }
+        }
         transport?.let { SealedFile.write(File(dir, PENDING_TRANSPORT_KEYS), it.toString()) }
         SealedFile.write(File(dir, "bundle.json"), bundle.toString())
         File(dir, "ca.crt").writeText(pem("ca"))
@@ -103,6 +146,7 @@ class Provisioning(context: Context) {
         dir.deleteRecursively()
         // MCX Admin holds no keys: an activation carries no TrK or InK, and earlier ones go.
         TransportKeyStore.clearKeystore()
+        ClientCredentials.removePartners()
         dir.mkdirs()
         SealedFile.write(File(dir, "bundle.json"), result.bundle.toString())
         File(dir, "ca.crt").writeText(result.caPem)
@@ -113,14 +157,41 @@ class Provisioning(context: Context) {
      * of the peers' distribution points check their certificates (TS 33.310 clause 6.3.1).
      */
     fun sslContext(revocation: CrlRevocation? = null): SSLContext {
-        val key = File(dir, "client.key")
-        val cert = File(dir, "client.crt")
-        if (key.exists() && cert.exists()) {
-            ClientCredentials.import(SealedFile.read(key), cert.readText())
-            key.delete()
-        }
+        importKey(dir)
         return ClientCredentials.sslContext(File(dir, "ca.crt").readText(), revocation)
     }
+
+    private fun importKey(from: File, alias: String? = null) {
+        val key = File(from, "client.key")
+        val cert = File(from, "client.crt")
+        if (!key.exists() || !cert.exists()) return
+        if (alias == null) ClientCredentials.import(SealedFile.read(key), cert.readText())
+        else ClientCredentials.import(SealedFile.read(key), cert.readText(), alias)
+        key.delete()
+    }
+
+    /** The CA of the partner system [domain]: its own, else the profile's. */
+    private fun partnerCa(domain: String) =
+        (File(partnerDir(domain), "ca.crt").takeIf { it.exists() } ?: File(dir, "ca.crt")).readText()
+
+    /** The Keystore entry of the certificate for the partner system [domain], if it has one of its own. */
+    private fun partnerAlias(domain: String): String? {
+        val alias = ClientCredentials.partnerAlias(domain)
+        importKey(partnerDir(domain), alias)
+        return alias.takeIf { File(partnerDir(domain), "client.crt").exists() && ClientCredentials.installed(it) }
+    }
+
+    /** [sslContext] for the partner system [domain]: with its own CA and certificate, each the profile's when it has none. */
+    fun partnerSslContext(domain: String, revocation: CrlRevocation? = null): SSLContext {
+        val alias = partnerAlias(domain)
+        if (alias != null) return ClientCredentials.sslContext(partnerCa(domain), revocation, alias)
+        importKey(dir)
+        return ClientCredentials.sslContext(partnerCa(domain), revocation)
+    }
+
+    /** [idmsSslContext] for the IdMS of the partner system [domain]. */
+    fun partnerIdmsSslContext(domain: String, revocation: CrlRevocation? = null): SSLContext =
+        Pem.sslContextWithSystem(Pem.certificates(partnerCa(domain)), revocation)
 
     private val transportStore get() = TransportKeyStore(File(dir, "transport-keys.meta.json"))
 
