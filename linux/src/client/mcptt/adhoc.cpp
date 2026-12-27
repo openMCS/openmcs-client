@@ -145,14 +145,7 @@ void Client::adhoc_call(const std::string &arguments) {
                 preconfigured = answer.preconfigured_group_id;
               }
             remember_session(response.headers);
-            // 2xx step 3: the security related information of the <preconfigured-group-id>; without it (or its GMK)
-            // the protected call cannot be keyed and ends.
-            if (protected_media() && !use_adhoc_security(preconfigured)) {
-              call_failure(preconfigured.empty() ? "no preconfigured group for the end-to-end security of the ad hoc call"
-                                                 : "no GMK of the ad hoc call's preconfigured group " + preconfigured,
-                           {{"group", call_group_}, {"command", "adhoc"}});
-              stop_protected_call("ad hoc group call without its group key");
-            }
+            adhoc_answer_key(preconfigured); // 2xx step 3
           } else if (response.status_code >= 300) {
             status_["last_call_failure"] = {{"status", response.status_code},
                                             {"warning", std::string(get_header(response.headers, "Warning"))}};
@@ -165,6 +158,17 @@ void Client::adhoc_call(const std::string &arguments) {
   });
   status_["call_state"] = "calling";
   event("adhoc_call_requested", {{"targets", targets}, {"priority", priority}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 17.2.2.1.1, 2xx step 3 (clause 17.2.5.1.1, the rejoin, follows it): the security related information
+// of the <preconfigured-group-id> of the answer; without it (or its GMK) the protected call cannot be keyed and ends.
+void Client::adhoc_answer_key(const std::string &preconfigured) {
+  if (!protected_media() || use_adhoc_security(preconfigured)) return;
+  call_failure(preconfigured.empty() ? "no preconfigured group for the end-to-end security of the ad hoc call"
+                                     : "no GMK of the ad hoc call's preconfigured group " + preconfigured,
+               {{"group", call_group_}, {"command", "adhoc"}});
+  stop_protected_call("ad hoc group call without its group key");
 }
 
 //------------------------------------------------------------------------------

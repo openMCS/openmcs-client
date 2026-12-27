@@ -118,9 +118,12 @@ SipResponse Client::incoming_clear_message(const SipMessage &message) {
     // Step 2) is unconditional: the request comes from the trusted core (incoming_clear), whatever its From.
     SipResponse response;
     response.status_code = 200;
+    // Clause 17.4.2.1.1, on a 302 of the invited user's system, step 2: the inviting user is told with
+    // <forwarding-target-id> the ID in the partner system and <mcptt-request-uri> the one invited first.
+    const auto target = info.service.find("forwarding-target-id");
     Json entry{{"group", info.calling_group},
-               {"partner_id", info.partner_mcvideo_id},
-               {"primary_id", info.primary_mcvideo_id},
+               {"partner_id", target != info.service.end() ? target->second : info.partner_mcvideo_id},
+               {"primary_id", target != info.service.end() ? info.request_uri : info.primary_mcvideo_id},
                {"in_call", call_type_ == "adhoc" && call_group_ == info.calling_group}};
     adhoc_redirections_.push_back(entry);
     event("adhoc_call_redirected", entry);

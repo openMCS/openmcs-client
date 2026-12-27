@@ -14,6 +14,20 @@ object GroupCallRules {
     const val NOT_SELECTED = "not selected for call"
     const val PCK_FAILED = "authentication of the MIKEY-SAKE I_MESSAGE failed"
 
+    /** An ad hoc group call's user who has migrated: the ID before and the one in the partner system. */
+    data class AdhocRedirection(val group: String?, val primaryId: String?, val partnerId: String?)
+
+    /**
+     * TS 24.379 §6.2.0.1: the "SIP MESSAGE request with notification of ad hoc group call redirection", of a member
+     * (§6.3.3.1.26) or of a user this one invited (§17.4.2.1.1, on a 302, step 2); null for any other information.
+     */
+    fun adhocRedirection(info: McpttInfo): AdhocRedirection? = when {
+        info.service["forwarding-reason"] != "migrated" || "request-type" in info.service -> null
+        info.service["forwarding-target-id"] != null ->
+            AdhocRedirection(info.callingGroupId, info.requestUri, info.service["forwarding-target-id"])
+        else -> AdhocRedirection(info.callingGroupId, info.primaryMcpttId, info.partnerMcpttId)
+    }
+
     /**
      * TS 24.379 §11.1.1.1: "For a first-to-answer call, the MCPTT client shall initiate the call to a list of two or more
      * MCPTT users" (step 10 a)), never the caller itself. The targets in order, without repeats.

@@ -1101,6 +1101,19 @@ class McpttService(
         private set
 
     /**
+     * §17.2.7.1: a "SIP MESSAGE request with notification of ad hoc group call redirection" (<forwarding-reason>
+     * "migrated"): a member of the call has migrated (§6.3.3.1.26, <primary-mcptt-id> and <partner-mcptt-id>), or a user
+     * this one invited had (§17.4.2.1.1, on a 302, step 2: <mcptt-request-uri> and <forwarding-target-id>). The user is
+     * told (step 1) and the MESSAGE answered 200 (OK) (step 2). False for any other MESSAGE.
+     */
+    private suspend fun redirected(tx: ServerTransaction): Boolean {
+        val redirection = GroupCallRules.adhocRedirection(infoOf(tx.request) ?: return false) ?: return false
+        tx.respond(200)
+        event("ad hoc group call ${redirection.group ?: ""} redirected: ${redirection.primaryId} migrated, now ${redirection.partnerId}")
+        return true
+    }
+
+    /**
      * Rejoin the ad hoc call left (§17.2.5.1.1): §17.2.2.1.1 with the Request-URI the MCPTT session identity; over the
      * pre-established session (§17.2.5.2.1) the REFER's Refer-To names it. A call left in the emergency state is
      * rejoined as an emergency call (§17.2.2.1.1 10), §17.2.2.2.1 10): "the MCPTT emergency state is already set",
@@ -1625,6 +1638,7 @@ class McpttService(
                 if (call == null && request.method == "MESSAGE" && regroups.handle(tx)) return true
                 // §10.1.5.2.2, §11.1.5.2.2, §11.1.7.2.2, §11.1.8.2, §11.1.9.2: a private call service request or response.
                 if (call == null && request.method == "MESSAGE" && services.handle(tx)) return true
+                if (request.method == "MESSAGE" && redirected(tx)) return true
                 if (call == null) return false
                 val info = infoOf(request)
                 // §11.1.6.2.2.4: an INFO (g.3gpp.mcptt-info package) with a <release-reason> releasing the ambient

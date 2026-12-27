@@ -787,7 +787,7 @@ void Client::invite_group_call(const std::string &cmd, bool chat, McpttInfo &inf
   invite_with_implicit(implicit.requested, true, [&] {
     dialog_ = sip_.invite(
         cmd == "rejoin" ? session_uri_ : service(), offer_media(), with_talking_location(parts, implicit.requested),
-        [this, emergency_request, imminent_request, remotely_initiated,
+        [this, emergency_request, imminent_request, remotely_initiated, adhoc_rejoin,
          group = info.request_uri](const SipResponse &response) {
           // TS 24.379 clauses 6.2.8.1.4 and 6.2.8.1.5: the alert sent with the call is initiated ("MEA 3") on a 2xx,
           // and back to "MEA 1: no-alert" on a refusal.
@@ -805,6 +805,12 @@ void Client::invite_group_call(const std::string &cmd, bool chat, McpttInfo &inf
           }
           if (response.status_code >= 200 && response.status_code < 300) {
             remember_session(response.headers);
+            if (adhoc_rejoin) {
+              std::string preconfigured;
+              for (const auto &part : response.parts)
+                if (part.content_type == mcptt_mime) preconfigured = parse_mcptt_info(part.body).preconfigured_group_id;
+              adhoc_answer_key(preconfigured);
+            }
             // TS 24.379 clause 6.3.3.3 step 1 a) ii): a 2xx with warning "111 group call proceeded without all
             // required group members" (table 4.4.2-2: the required members "did not respond within the acknowledged
             // call time, but the call still went ahead"): shown to the user; the members that have not answered follow

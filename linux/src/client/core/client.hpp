@@ -3832,6 +3832,7 @@ private:
   // "hangup": release the call.
   void hangup_command();
   void adhoc_release();
+  void adhoc_answer_key(const std::string &preconfigured);
   void adhoc_alert_modify(const std::string &arguments);
   // "deaffiliate": end the call and withdraw the affiliation (TS 24.379 clause 9.2.1.2).
   void deaffiliate_command();
