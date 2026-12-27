@@ -140,7 +140,10 @@ void Client::finish_log_off() {
       if (response.status_code < 200) return;
       status_["deregistered"] = response.status_code;
       event("sip_deregistered", {{"status", response.status_code}});
+      leave_when_logged_off();
     });
+  } else {
+    leave_when_logged_off();
   }
   event("logged_off", {{"services", status_["log_off"]}});
 }

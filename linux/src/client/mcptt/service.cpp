@@ -209,7 +209,9 @@ void Client::authorize() {
       // TS 24.379 clause 7.2.2: not authorised. RFC 3903 section 5: after a 412 to a refresh, an initial
       // publication; a refusal that can be transient is published again later (authorization_lost). A 412 to an
       // initial publication, which has no entity-tag, is final.
-      if (refresh || response.status_code != 412)
+      if (migrating() && !authorized_ && !refresh)
+        return_command("service authorization: " + std::to_string(response.status_code));
+      else if (refresh || response.status_code != 412)
         authorization_lost("service authorization", response);
       else
         failure("service authorization: " + std::to_string(response.status_code));

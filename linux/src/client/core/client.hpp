@@ -1205,6 +1205,19 @@ class Client {
   void access_ended();
   void finish_log_off();
   void log_on_command();
+  // Migration (TS 24.379 clause 7A.2, core/migration.cpp): the partner systems the user profile names, the
+  // configuration of the system the client goes on in after this run, and that change waiting for the log-off.
+  std::vector<MigratablePartner> migratable_;
+  std::optional<Json> next_system_, leaving_for_;
+  void take_migratable_partners(const std::string &profile);
+  [[nodiscard]] Json partner_configuration(const MigratablePartner &partner, const Json &tokens) const;
+  void migrate_command(const std::string &domain);
+  void return_command(const std::string &reason);
+  void leave_for(Json next);
+  void leave_when_logged_off();
+  [[nodiscard]] bool migrating() const { return cfg_.at("mcptt").contains("migration"); }
+  void register_for_migration();
+  SipResponse migration_deauthorized(const SipMessage &message, const McpttInfo &info);
   // RFC 3261 section 10.2 and TS 24.379 clause 7.2.2: SIP registration, then the service authorisation.
   void register_and_authorize();
   void registration_answered(const SipResponse &response);
@@ -3890,7 +3903,7 @@ public:
     unsigned refusals = 0;
     std::int64_t expires = 0;
     Json tokens;
-    enum class Kind { none, refresh, browser, password } kind = Kind::none;
+    enum class Kind { none, refresh, browser, password, partner } kind = Kind::none;
     bool authorization_used = false, refresh_cleared = false;
     std::exception_ptr error;
   };
@@ -3916,6 +3929,7 @@ public:
   // clients: it is destroyed (and its job waited for) first.
   Handoff handoff_;
   BackgroundJob token_job_{handoff_};
+  BackgroundJob migration_job_{handoff_};
 
   // The renewal planned last: an earlier one no longer runs.
   unsigned token_renewal_plan_ = 0;
@@ -3930,5 +3944,7 @@ public:
 
   // ---- The run loop (core/client.cpp) ----
   void run();
+  // After run(): the configuration of the system the user goes on in; none when the client ends.
+  [[nodiscard]] std::optional<Json> next_system() { return std::move(next_system_); }
 };
 } // namespace mcx

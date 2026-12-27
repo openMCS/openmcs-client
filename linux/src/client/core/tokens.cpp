@@ -18,6 +18,12 @@ namespace mcx {
 // Helper: read the kept refresh token and nonce (TS 33.180 annex B.5) from the configured file, if any.
 void Client::load_refresh_state() {
   refresh_loaded_ = true;
+  // A client that goes on in another system (core/migration.cpp) was given the tokens it holds there.
+  if (const auto session = cfg_.at("oauth").find("session"); session != cfg_.at("oauth").end()) {
+    refresh_token_ = session->value("refresh_token", std::string{});
+    auth_nonce_ = session->value("nonce", std::string{});
+    return;
+  }
   const auto path = cfg_.at("oauth").value("refresh_token_file", std::string{});
   if (path.empty()) return;
   std::ifstream in(path);
@@ -63,6 +69,12 @@ void Client::keep_refresh_state(const Json &tokens) {
 // tries again. The outcome, an error included, is in the returned grant; the run loop takes it (take_token_grant).
 Client::TokenGrant Client::grant_tokens(const HttpClient &idms, TokenGrant grant) {
   try {
+    if (const auto session = grant.oauth.find("session");
+        session != grant.oauth.end() && session->contains("access_token")) {
+      grant.tokens = *session;
+      grant.kind = TokenGrant::Kind::partner;
+      return grant;
+    }
     const bool has_password = !grant.oauth.value("password", std::string{}).empty();
     // A user at a terminal is asked instead (TS 24.482 clause 6.2.1); not a dispatcher position (forget_password),
     // whose session a refused refresh token ends.
@@ -123,6 +135,7 @@ void Client::take_token_grant(const TokenGrant &grant) {
   }
   if (grant.authorization_used) cfg_["oauth"].erase("authorization");
   if (grant.error) std::rethrow_exception(grant.error);
+  cfg_["oauth"].erase("session");
   keep_refresh_state(grant.tokens);
   if (grant.kind == TokenGrant::Kind::refresh) ++token_refreshes_;
   if (grant.kind == TokenGrant::Kind::browser) ++browser_logins_;

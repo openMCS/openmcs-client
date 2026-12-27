@@ -96,6 +96,7 @@ void Client::command(const std::string &command_line) {
 //   config-fetch <document> <node selector>: an element or attribute of a configuration document (TS 24.484 clauses
 //     6.3.8.2.2, 6.3.11.2.2);
 //   log-off, log-on: log off every MC service (clause 7.2.1A step 4 and NOTE 3) and de-register, then back;
+//   migrate <domain>, return: to a partner system of the user profile, and back (clause 7A.2, core/migration.cpp);
 //   quit; the other words go to the private call service, ad hoc, functional alias, MCData, MCVideo, SEAL, location,
 //   profile and group management commands.
 void Client::run_command(const std::string &cmd) {
@@ -341,6 +342,10 @@ void Client::run_command(const std::string &cmd) {
     log_off_command();
   } else if (cmd == "log-on") {
     log_on_command();
+  } else if (cmd.starts_with("migrate ")) {
+    migrate_command(cmd.substr(8));
+  } else if (cmd == "return") {
+    return_command("command");
   } else if (cmd == "quit")
     stopping = 1;
   else

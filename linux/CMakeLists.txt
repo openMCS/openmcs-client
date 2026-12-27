@@ -26,6 +26,7 @@ add_executable(mcx-client
     src/client/core/group_selection.cpp
     src/client/core/location.cpp
     src/client/core/log_off.cpp
+    src/client/core/migration.cpp
     src/client/core/reg_event.cpp
     src/client/core/main.cpp
     src/client/core/protected_call.cpp

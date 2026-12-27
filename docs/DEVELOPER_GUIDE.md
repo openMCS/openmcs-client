@@ -277,6 +277,16 @@ the GMKs; TS 33.180) and de-registers (`SipEngine::unregister_account`). The tok
 authorises a service again until `log-on`, which registers again and authorises with new CSKs. The status file shows
 `logged_off`, the servers' answers in `log_off` and the de-REGISTER's in `deregistered`.
 
+The `migrate <domain>` command (`core/migration.cpp`, TS 24.379 clause 7A.2) takes the MCPTT user to a partner system
+that the user profile names (status `migratable_systems`). The client first gets the partner IdMS's tokens with a
+security token of its own IdMS (TS 33.180 clause 5.1.4.2), so that a refusal leaves the user in service here; then it
+logs off, and `main` runs another `Client` with the configuration for the partner system
+(`Client::partner_configuration`): the addresses from the profile's UE initial configuration, the identities from the ID
+token, and from `partners.<domain>` in the configuration, a JSON merge patch, what no document gives: the SIP core's
+address and credential, the certificates, the client's own address there. That client registers for migration (clause
+7A.2.1) before its service authorisation. `return`, or a refusal there (status `migration_error`), runs the user's own
+configuration again, whose refresh token was kept. The status `migrated_to` names the partner system.
+
 ### 2.4 Incoming request pipeline
 
 The SIP engine hands each incoming request to `Client::incoming` (`core/sip_dispatch.cpp`). The XML body filters

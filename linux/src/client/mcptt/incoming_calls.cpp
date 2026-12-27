@@ -106,6 +106,9 @@ SipResponse Client::incoming_clear_message(const SipMessage &message) {
   // terminating client".
   if (info.service.contains("req-type") && info.service.at("req-type") == "emergency-remote-floor-request-trigger")
     return remote_floor_received(message, info);
+  // TS 24.379 clause 7A.2.3.
+  if (info.service.contains("req-type") && info.service.at("req-type") == "migration-service-deauthorization-notification")
+    return migration_deauthorized(message, info);
   // TS 24.379 clause 17.2.7.1: a "SIP MESSAGE request with notification of ad hoc group call redirection" (clause
   // 6.2.0.1: <forwarding-reason> "migrated"; clause 6.3.3.1.26: the ad hoc group in <mcptt-calling-group-id>, the
   // migrated user's <partner-mcptt-id> and <primary-mcptt-id>): 1) the user is notified (event adhoc_call_redirected,

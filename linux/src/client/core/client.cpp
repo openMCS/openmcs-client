@@ -667,10 +667,14 @@ void Client::run() {
       [this](const SipTransmission &transmission, std::vector<BodyPart> parts) {
         return protect_incoming(transmission, std::move(parts));
       });
+  // The system the user is in: that of a migration, or empty for the user's own (core/migration.cpp).
+  status_["migrated_to"] = migrating() ? cfg_["mcptt"]["migration"]["domain"] : Json("");
+  if (cfg_.contains("migration_error")) status_["migration_error"] = cfg_["migration_error"];
+  cfg_.erase("migration_error");
   sip_.start();
   register_and_authorize();
   schedule([this] { sign_in(); });
-  while (!stopping) run_once();
+  while (!stopping && !next_system_) run_once();
   release();
   if (!dialog_.empty()) sip_.bye(dialog_);
   if (pre_session_) sip_.bye(pre_session_->dialog);
@@ -762,7 +766,7 @@ void Client::provision_for_protection() {
 // 6.6.2.3.1); TS 37.579-2 table 5.1.3.2-1 runs the publication and both subscriptions in parallel, and TS 37.579-1
 // table 5.3.2.5.1-1 NOTE 1 sends the PUBLISH after the documents are read. configuration_notified() goes on.
 void Client::start_authorization() {
-  if (!awaiting_mcptt_configuration_) return authorize();
+  if (!awaiting_mcptt_configuration_) return migrating() && !authorized_ ? register_for_migration() : authorize();
   if (config_subscription_.empty()) return subscribe_configuration();
   // A later attempt (sign_in_failed) while the subscription stands: its refresh, which the CMS answers with a NOTIFY
   // of the documents' state (RFC 6665 clause 4.2.2).
@@ -916,7 +920,8 @@ void Client::load_user_documents() {
   const auto retrieve = [this](const std::string &base, const std::string &resource) {
     auto response = http_.request("GET", base + resource, {}, {{"Authorization", bearer()}});
     if (response.status != 200 || response.body.empty() || !response.headers.contains("etag"))
-      throw std::runtime_error("MCPTT profile or group retrieval failed");
+      throw std::runtime_error("MCPTT profile or group retrieval failed: " + base + resource + ": HTTP " +
+                               std::to_string(response.status));
     event("document_retrieved", {{"resource", resource}, {"bytes", response.body.size()}});
     return response;
   };

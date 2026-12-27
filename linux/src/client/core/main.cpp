@@ -40,8 +40,13 @@ int main(int argc, char **argv) {
     if (args.disable_tls) mcx::event("debug_clear_sip", {{"transport", "tcp"}, {"tls", false}});
     std::signal(SIGINT, mcx::stop_signal);
     std::signal(SIGTERM, mcx::stop_signal);
-    mcx::Client client(std::move(cfg), args.disable_tls);
-    client.run();
+    // A user who migrates to a partner system, or comes back, goes on as another client with the configuration for that
+    // system (TS 24.379 clause 7A.2, core/migration.cpp).
+    for (std::optional<mcx::Json> next = std::move(cfg); next;) {
+      mcx::Client client(std::move(*next), args.disable_tls);
+      client.run();
+      next = client.next_system();
+    }
     return 0;
   } catch (const std::exception &error) {
     std::cerr << "mcx-client: " << error.what() << '\n';

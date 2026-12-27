@@ -76,6 +76,8 @@ headless MC UE in a container, driven by commands. This page is a map, not a con
   under the floor key when floor control is protected; an RTP header with a payload type the session does not use),
   from which a server that latches (openmcs-server `media.latching`, RFC 4961) learns its address.
   `media.server_source` `port` accepts the server's packets from a rewritten address.
+- **Migration** (MCPTT, TS 24.379 clause 7A.2): `migrate <domain>` takes the user to a partner system that the user
+  profile names, `return` back. The client works in one system at a time.
 - **Location** (TS 24.379 clause 13, TS 24.282 clause 17, TS 24.281 clause 18): configurations, triggers, reports and
   requests, for each service.
 - **Key management** (TS 33.180): the KMS, key material and group keys from the GMS. Each MCPTT, MCVideo and MCData
@@ -294,7 +296,7 @@ has it: the lab scenarios run each server feature through this client.
 ## What is not supported
 
 - Off-network (ProSe) operation
-- Interconnection between MC systems and migration to a partner system: the client works in one MC system
+- Migration for MCVideo and MCData, and from one partner system straight to another
 - MCVideo pre-established sessions (and ambient viewing over them)
 - A jitter buffer with a playout delay, decoder-based loss concealment (the lost speech is silence), and reordering
   or concealment for multi-talker mixing, live audio (`media.live`) and video
