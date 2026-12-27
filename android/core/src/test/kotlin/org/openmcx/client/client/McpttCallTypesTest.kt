@@ -138,10 +138,11 @@ class McpttCallTypesTest {
     private fun start(floorPriority: String = "", adhoc: Boolean = true, onAnswer: (SipResponse) -> Unit = {}, security: String = "",
                       groups: String = "", log: EventLog = EventLog(),
                       statusFor: (SipRequest) -> Int? = { null }, headersFor: (SipRequest) -> List<Pair<String, String>> = { emptyList() },
+                      refusal: (SipRequest) -> Pair<String, ByteArray>? = { null },
                       answer: (SipRequest) -> Pair<String, ByteArray>? = { null }): Lab {
         val cores = CopyOnWriteArrayList<FakeSipCore>()
         val client = McxClient(CoroutineScope(SupervisorJob() + Dispatchers.Default), config(floorPriority, security, groups), cms(adhoc),
-            connector = { _, _ -> FakeSipCore(bodyFor = answer, onAnswer = onAnswer, statusFor = statusFor, headersFor = { r ->
+            connector = { _, _ -> FakeSipCore(bodyFor = answer, refusalBodyFor = refusal, onAnswer = onAnswer, statusFor = statusFor, headersFor = { r ->
                 // The MCPTT session identity in the 200 (OK)'s Contact (§17.2.5.1.1).
                 (if (r.method == "INVITE" && r.to.tag == null) listOf("Contact" to "<sip:mcptt@127.0.0.1:5061;transport=tls;isfocus>") else emptyList()) +
                     headersFor(r) }).also { cores += it } }, log = log)
@@ -396,6 +397,60 @@ class McpttCallTypesTest {
         val bye = lab.core.requests.last { it.method == "BYE" }
         assertEquals(GroupCallRules.PCK_FAILED, McpttInfo.parse(String(bye.body)).releaseReason)
         assertTrue(lab.service.calls.value.isEmpty())
+        lab.client.stop()
+    }
+
+    /**
+     * TS 33.180 §5.2.8.2.5: a 488 with a KMS Redirect Response has the call placed again, once, its PCK for the first KMS
+     * listed that this client knows (a user of a partner system); the second redirect and an unknown KMS end the call.
+     */
+    @Test
+    fun aKmsRedirectResponseIsFollowedOnce() = runBlocking {
+        fun krr(receivers: String) = "application/vnd.3gpp.kmsredirectresponse+xml" to
+            ("<KmsRedirectResponse xmlns=\"urn:3gpp:ns:mcsecKMSKRR:1.0\" Version=\"1.0.0\"><KRRCreatorUri>sip:mcptt@mcx.test</KRRCreatorUri>" +
+                "<InitiatorUri>sip:alice.mcptt@mcx.test</InitiatorUri><InitiatorKmsUri>kms.a</InitiatorKmsUri><ReceiverUri>$bob</ReceiverUri>" +
+                "<ReceiverKmsUri>kms.a</ReceiverKmsUri><InitiatorKmsList><ANY/></InitiatorKmsList>" +
+                "<ReceiverKmsList>$receivers</ReceiverKmsList></KmsRedirectResponse>").toByteArray()
+        val pck = org.openmcx.client.security.KeyMessage(ByteArray(16) { 3 }, ByteArray(16) { 4 }, 0x10000051, org.openmcx.client.security.Mikey.nowNtp())
+        var redirects = 1
+        var receivers = "<KmsUri>kms.unknown</KmsUri><KmsUri>kms.b</KmsUri>"
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+            statusFor = { r -> if (r.method == "INVITE" && r.to.tag == null && redirects-- > 0) 488 else null },
+            refusal = { krr(receivers) },
+            answer = { r ->
+                if (r.method != "INVITE") null else Multipart.encode(listOf(
+                    Part("application/sdp", McpttSdp.answer(McpttSdp.remote(part(r, "application/sdp")!!),
+                        LocalMedia("127.0.0.1", 4002, 5002, 777, protected = true)).toByteArray()),
+                    Part(McpttInfo.CONTENT_TYPE, McpttInfo(sessionType = "private").encode().toByteArray())))
+            })
+        val keyedFor = mutableListOf<String?>()
+        lab.service.pckMaker = { _, kms -> keyedFor += kms; pck to java.util.Base64.getEncoder().encodeToString(byteArrayOf(7)) }
+        lab.service.knownKms = { it == "kms.b" }
+        val call = lab.service.privateCall(bob)
+        assertEquals("established", call.state)
+        assertEquals(listOf(null, "kms.b"), keyedFor)
+        lab.service.hangup(call)
+        for ((times, listed, keys) in listOf(Triple(2, receivers, listOf(null, "kms.b")), Triple(1, "<KmsUri>kms.unknown</KmsUri>", listOf(null)))) {
+            redirects = times; receivers = listed; keyedFor.clear()
+            val failure = runCatching { lab.service.privateCall(bob) }.exceptionOrNull()
+            assertEquals(488, (failure as CallError).status)
+            assertEquals(keys, keyedFor)
+        }
+        lab.client.stop()
+    }
+
+    /** §11.1.1.2.1.1 steps 10 a), 14c) and 15): a first-to-answer call to a functional alias names the alias alone. */
+    @Test
+    fun firstToAnswerToAnAlias() = runBlocking {
+        val lab = start(answer = { r -> ok(r, McpttInfo(sessionType = "first-to-answer", calledPartyId = carol)) })
+        val call = lab.service.firstToAnswerCallToAlias("sip:patrol.alias@mcx.test")
+        val invite = lab.core.requests.last { it.method == "INVITE" }
+        assertEquals("first-to-answer", info(invite).sessionType)
+        assertEquals(true, info(invite).callToFunctionalAlias)
+        assertEquals(listOf("sip:patrol.alias@mcx.test"), ResourceLists.parse(part(invite, ResourceLists.CONTENT_TYPE)!!))
+        assertEquals(carol, call.peer)
+        assertTrue(call.invitees.isEmpty()) // whoever has the alias may answer
+        lab.service.hangup(call)
         lab.client.stop()
     }
 

@@ -622,6 +622,7 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
                 // §11.1.1.2.2.1 (480 "175") 1), 2): a forwarding request is awaited.
                 if (PrivateServiceRules.forwardedBy175(response.status, warning)) c.peer?.let { svc.services.awaitForwardingRequest(it) }
             }
+            svc.kmsRedirected(c, response)?.let { throw it }
             throw CallError("REFER: ${response.status} ${response.reason}" + (response.headers["Warning"]?.let { " (${it})" } ?: ""), response.status)
         }
         control.referAccepted()

@@ -4,12 +4,12 @@
 #
 
 """The scenarios of the server's lab of two interconnected systems (openmcs-server tools/interconnect-lab.py) with this
-app as alice of system a, who asks for the regroups and temporary groups. The other clients are Linux clients.
+app as alice of system a, who asks for most of the calls, regroups and temporary groups. The other clients are Linux clients.
 
   python3 ../openmcs-server/tools/interconnect-lab.py prepare --directory DIR --project NAME --private-call ...
   tests/interconnect.py install --directory DIR     alice's client becomes a redroid container (before the lab's up)
   python3 ../openmcs-server/tools/interconnect-lab.py up --directory DIR
-  tests/interconnect.py run --directory DIR --scenario regroup|temporary
+  tests/interconnect.py run --directory DIR --scenario adhoc|alias|regroup|regroup_aid|temporary
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server.
 """
@@ -17,11 +17,15 @@ MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-serve
 import argparse
 import importlib
 from pathlib import Path
+import re
+import subprocess
 import sys
+import threading
 
 import migration
+from migration import androidlab
 
-SCENARIOS = {name: f'interconnect_{name}_scenario' for name in ('regroup', 'temporary')}
+SCENARIOS = {name: f'interconnect_{name}_scenario' for name in ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary')}
 
 
 # ------------------------------------------------------------------------------
@@ -34,6 +38,29 @@ class AndroidLab(migration.AndroidLab):
         super().__init__(name, description)
         self.group = 'sip:operations@a.test'
         self.result, self.xcap = None, dict(seq=0)
+        self.failure, self.started = '', self.start()
+
+    # ------------------------------------------------------------------------------
+    def start(self):
+        """When alice's container started."""
+        return subprocess.run(['docker', 'inspect', '-f', '{{.State.StartedAt}}', self.device.container], check=True,
+                              capture_output=True, text=True).stdout  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def booted(self):
+        """Commands can be run in alice's container."""
+        return not subprocess.run(['docker', 'exec', self.device.container, 'true'], capture_output=True).returncode
+
+    # ------------------------------------------------------------------------------
+    def ready(self):
+        """As InterconnectLab.ready. A scenario may have restarted the clients: the app is started again then."""
+        if self.start() != self.started:
+            self.started, self.group = self.start(), 'sip:operations@a.test'
+            # The container answers nothing for the first moments.
+            self.wait('alice\'s container is back', self.booted, 60)
+            self.device.connect()
+            self.device.adb('shell', 'am', 'start', '-W', '-n', f'{androidlab.PACKAGE}/.app.MainActivity')
+        super().ready()
 
     # ------------------------------------------------------------------------------
     def status(self, user):
@@ -41,9 +68,26 @@ class AndroidLab(migration.AndroidLab):
         status = super().status(user)
         if user != 'alice' or not status:
             return status
-        talker, regroups = self.talker(), self.regroups()
+        talker, regroups, alerts = self.talker(), self.regroups(), self.app('alerts')
+        aliases = self.app('status').get('functional_aliases') or {}
+        code = re.search(r'\b[3-6]\d\d\b', self.failure)
         return status | dict(affiliated=status['affiliated'] or self.group in regroups, regroups=regroups, regroup_result=self.result,
-                             xcap_last=self.xcap, talkers=[talker] if talker else [])  # fmt: skip
+                             xcap_last=self.xcap, talkers=[talker] if talker else [],
+                             last_error=self.failure, last_call_failure=dict(status=int(code[0]) if code else 0, warning=self.failure),
+                             active_functional_aliases=aliases.get('active') or [],
+                             last_fa_result=dict(action=aliases.get('last_action'), status=aliases.get('last_status'),
+                                                 outcomes=aliases.get('last_outcomes') or {}),
+                             adhoc_alert_state=alerts.get('adhoc_alert_state') or '',
+                             adhoc_alert_group=((alerts.get('adhoc') or {}).get('mcptt') or {}).get('group'),
+                             received_adhoc_alerts={one['group']: one for one in alerts.get('received') or [] if one['adhoc']})  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def place(self, name, args):
+        """A call, which the app answers for once it is set up or has failed."""
+        try:
+            self.app(name, *args)
+        except RuntimeError as error:
+            self.failure = str(error)
 
     # ------------------------------------------------------------------------------
     def regroups(self):
@@ -68,6 +112,16 @@ class AndroidLab(migration.AndroidLab):
             self.group = args[0]
             if self.group not in self.regroups():
                 self.app('monitor', self.group)
+        elif name in ('adhoc', 'chat', 'private', 'private-fa', 'first-to-answer-fa'):
+            self.failure = ''
+            args = args or [self.group]
+            threading.Thread(target=self.place, args=(name, args), daemon=True).start()
+        elif name == 'adhoc-alert':
+            # An alert needs a location, which the container has not.
+            self.app('location-position', '48.2', '16.37')
+            self.app(name, *args)
+        elif name == 'answer-mode':
+            self.app(name, 'automatic' if args[0] == 'auto' else args[0])
         elif name == 'regroup':
             self.result = {key: value or '' for key, value in self.app(name, *args).items()}
         elif name in ('temporary-create', 'temporary-delete'):

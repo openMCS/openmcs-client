@@ -47,6 +47,7 @@ import java.net.InetAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import org.openmcx.client.mcvideo.KmsRedirect
 
 open class CallError(message: String, val status: Int? = null) : Exception(message)
 
@@ -121,6 +122,8 @@ class Call internal constructor(
     @Volatile var grantedOffered: Boolean = false
     /** A first-to-answer call (§11.1.1.2.1.1 step 15, §11.1.1.2.1.2 step 8): [invitees] the users it was made to. */
     @Volatile var firstToAnswer: Boolean = false
+    /** The KMS the PCK is for after a KMS Redirect Response (TS 33.180 §5.2.8.2.5). */
+    @Volatile internal var redirectedKms: String? = null
     @Volatile var invitees: List<String> = emptyList()
     /** A broadcast group call (TS 24.379 §6.2.8.2, `<broadcast-ind>`): only its initiator talks (TS 24.380 bit B). */
     @Volatile var broadcast: Boolean = false
@@ -1053,6 +1056,17 @@ class McpttService(
             implicit = implicit, firstToAnswer = true)
     }
 
+    /**
+     * A first-to-answer call to a functional alias (§11.1.1.2.1.1 steps 10 a), 14c) and 15): the list names the alias alone,
+     * with <call-to-functional-alias-ind>, and the server rings every user who has it (§11.1.1.4.2 step 12a).
+     */
+    suspend fun firstToAnswerCallToAlias(alias: String, floorControl: Boolean = true): Call {
+        val profile = client.profile
+        if (!GroupCallRules.mayRequestFirstToAnswer(profile != null, profile?.allows("allow-request-first-to-answer-call") == true))
+            throw CallError("the user profile does not allow first-to-answer calls")
+        return originate(CallType.PRIVATE, null, null, listOf(alias), null, floorControl, toAlias = true, firstToAnswer = true)
+    }
+
     /** The highest floor priority to offer in group calls (TS 24.380 §14.3.3); the user's choice over the configured one. */
     @Volatile var floorPriority: Int? = null
 
@@ -1188,12 +1202,44 @@ class McpttService(
         return outcome
     }
 
+    /** A 488 (Not Acceptable Here) with a KMS Redirect Response: the call is placed again, its PCK for the KMS [kms]. */
+    internal class KmsRedirected(val kms: String) : CallError("KMS redirect to $kms", 488)
+
+    /**
+     * TS 33.180 §5.2.8.2.5, as the Linux client's private_call_kms_redirect: what a refusal of [call] that carries a KMS
+     * Redirect Response asks for, once for a call: its PCK keyed to the first receiver KMS listed whose certificate this
+     * client holds (a user of a partner system has that system's KMS). Null: the call fails.
+     */
+    internal fun kmsRedirected(call: Call, response: SipResponse): KmsRedirected? {
+        if (response.status != 488 || call.redirectedKms != null) return null
+        val krr = KmsRedirect.of(response.contentType, response.body) ?: return null
+        val chosen = if (krr.receiver == call.peer && krr.initiator == config.userId) krr.choose(knownKms) else null
+        event("call ${call.id}: KMS Redirect Response from ${krr.creator}: receiver KMSs ${krr.receiverList}, chosen $chosen")
+        return chosen?.let(::KmsRedirected)
+    }
+
+    /** Whether this client holds the certificate of a KMS; replaced in tests. */
+    internal var knownKms: (String) -> Boolean = { client.keysOf(McService.MCPTT)?.knowsKms(it) == true }
+
     private suspend fun originate(type: CallType, peer: String?, group: String?, targets: List<String>, commencement: Commencement?,
                                   floorControl: Boolean = true, priority: String = "normal", toAlias: Boolean = false,
                                   calledAlias: String? = null, implicit: Implicit? = null, broadcast: Boolean = false,
                                   firstToAnswer: Boolean = false, criteria: String? = null, requestUriOverride: String? = null,
                                   extra: ServiceCall? = null, ambientType: String? = null, rejoined: Call? = null,
                                   privateAlert: Boolean = false, alertGroup: Boolean = false): Call {
+        val place: suspend (String?) -> Call = { kms ->
+            place(type, peer, group, targets, commencement, floorControl, priority, toAlias, calledAlias, implicit, broadcast,
+                firstToAnswer, criteria, requestUriOverride, extra, ambientType, rejoined, privateAlert, alertGroup, kms)
+        }
+        return try { place(null) } catch (e: KmsRedirected) { place(e.kms) }
+    }
+
+    /** [originate], with the PCK for the KMS [redirectedKms] when the server asked for that. */
+    private suspend fun place(type: CallType, peer: String?, group: String?, targets: List<String>, commencement: Commencement?,
+                              floorControl: Boolean, priority: String, toAlias: Boolean, calledAlias: String?, implicit: Implicit?,
+                              broadcast: Boolean, firstToAnswer: Boolean, criteria: String?, requestUriOverride: String?,
+                              extra: ServiceCall?, ambientType: String?, rejoined: Call?, privateAlert: Boolean, alertGroup: Boolean,
+                              redirectedKms: String?): Call {
         if (active != null && extra?.alongside != true) throw CallError("already in a call")
         // TS 23.379 §10.14.3.3: a call request of the listened-to user ends a hidden ambient listening call; the server
         // releases it before setting up the new call.
@@ -1227,7 +1273,7 @@ class McpttService(
         // MCPTT ID, offered in a=key-mgmt; 7.3: a protected group call's media under the group's GMK. A call to a
         // functional alias has no MCPTT ID to key the PCK for yet; an ad hoc group call's GMK is the one of the
         // preconfigured group the 2xx names (§17.2.2.1.1 2xx step 3): its offer is protected ([adhocProtected]).
-        val pck = if (protectedMedia && type == CallType.PRIVATE && !toAlias && !firstToAnswer) pckMaker(peer ?: throw CallError("no one to call"), extra?.kmsUri) else null
+        val pck = if (protectedMedia && type == CallType.PRIVATE && !toAlias && !firstToAnswer) pckMaker(peer ?: throw CallError("no one to call"), redirectedKms ?: extra?.kmsUri) else null
         // TS 33.180 §7.3.11, §7.3.12: a call on a regroup under its preconfigured group's GMK.
         // TS 24.380 §13.3.3 2. A): on a constituent of a temporary group, under the temporary group's GMK once held.
         val keyGroup = if (protectedMedia && groupCall) callKeyGroupOf(group ?: throw CallError("no group")) else null
@@ -1236,8 +1282,9 @@ class McpttService(
         val call = Call(ids.incrementAndGet(), type, true, peer, group).also {
             if (type == CallType.ADHOC) it.adhocParticipants = rejoined?.adhocParticipants ?: targets
             it.securityGroup = rejoined?.securityGroup ?: keyGroup?.takeIf { k -> k != group }
+            it.redirectedKms = redirectedKms
             it.floorControl = floorControl; it.priority = priority; it.broadcast = broadcast; it.firstToAnswer = firstToAnswer
-            it.invitees = if (firstToAnswer) targets else emptyList(); it.criteria = criteria; it.associatedGroup = associated
+            it.invitees = if (firstToAnswer && !toAlias) targets else emptyList(); it.criteria = criteria; it.associatedGroup = associated
             it.ambientType = ambientType
             it.ambientRole = when (ambientType) { "remote-init" -> "listening"; "local-init" -> "listened-to"; else -> null }
             it.service = extra?.kind
@@ -1348,7 +1395,7 @@ class McpttService(
             // has no item for it). Then the call to an alias, and the alias called once the server selected its MCPTT ID.
             val presented = FunctionalAliasRules.presented(client.aliases.value, ambientType)
             call.callingAlias = presented
-            call.calledAlias = calledAlias ?: peer.takeIf { toAlias }
+            call.calledAlias = calledAlias ?: targets.firstOrNull().takeIf { toAlias }
             // §11.1.1.2.1.1 14B) a): a private call the user initiates has <forwarding-sequence-number> 0; 14C) a1): a
             // forwarded one the forwarded call's, incremented; a transferred or remotely initiated one none.
             // §11.1.1.2.1.1 step 15 a): a first-to-answer call's session type; 14B a) is for private calls only.
@@ -1462,6 +1509,7 @@ class McpttService(
             }
             if (!response.isSuccess) {
                 val warning = response.headers["Warning"]?.let { " ($it)" } ?: ""
+                kmsRedirected(call, response)?.let { throw it }
                 extra?.refusal = response.status to response.headers["Warning"]
                 // 480 with warning 175 or 191: the call is forwarded, the origination a success (§11.1.9.2.2).
                 extra?.outcome?.complete(PrivateServiceRules.forwarded(response.status, response.headers["Warning"]))
@@ -1545,7 +1593,7 @@ class McpttService(
             conference.auto(call)
             return call
         } catch (e: Exception) {
-            extra?.outcome?.complete(false)
+            if (e !is KmsRedirected) extra?.outcome?.complete(false)
             release(call, e.message ?: "failed")
             throw e
         }

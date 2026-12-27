@@ -178,6 +178,11 @@ the user who migrates: 87 checks passed on 2026-12-27 over TLS with media, floor
 protection, and in clear SIP; 124 checks of the longer scenario (ad hoc calls, the Reason of a call left) the same day in
 clear SIP only. The deauthorisation notification of §7A.2.3 is checked by the unit test only.
 
+`tests/interconnect.py` runs the scenarios of calls between the two systems with the app as one of the users: ad hoc
+calls, functional aliases, regroups, temporary groups, and what the systems refuse each other. Each passed on 2026-12-27
+in clear SIP and with media, floor, confidentiality and integrity protection. A protected private call to a user of the
+partner system follows the server's KMS Redirect Response (TS 33.180 §5.2.8.2.5; `McpttService.kmsRedirected`).
+
 | Requirement | Clause | Code | Evidence |
 |---|---|---|---|
 | The partner systems of the MCPTT user profile, each with its UE initial configuration | TS 24.484 §8.3.2.1 item 10 g) xii), §7.2.2.7 | `MigratablePartner` | `UeConfigurationDocumentsTest.thePartnerSystemsOfTheUserProfile` |

@@ -193,6 +193,8 @@ class DebugControl(private val context: Context) {
         // first-to-answer <MCPTT ID> <MCPTT ID>... [emergency] [no-floor] [implicit|explicit] (§11.1.1.2.1.1 steps 10, 15)
         "first-to-answer" -> call { it.firstToAnswerCall(args.filter { a -> a.startsWith("sip:") }, emergency = "emergency" in args,
             floorControl = "no-floor" !in args, implicit = implicitChoice(args)) }
+        // first-to-answer-fa <alias> [no-floor]: a first-to-answer call to whoever has a functional alias (§11.1.1.2.1.1 14c)
+        "first-to-answer-fa" -> call { it.firstToAnswerCallToAlias(args[0], floorControl = "no-floor" !in args) }
         // floor-priority <0..255>|none: the floor priority offered in group calls (TS 24.380 §14.3.3)
         "floor-priority" -> { mcptt().floorPriority = args.single().takeIf { it != "none" }?.toInt()?.also { require(it in 0..255) { "0..255" } }
             JSONObject().put("floor_priority", mcptt().floorPriority ?: JSONObject.NULL) }

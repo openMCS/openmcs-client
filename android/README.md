@@ -218,8 +218,8 @@ values those of the user's own system are used. The certificates are files: `pro
 otherwise. The key moves into the Android Keystore at its first use.
 
 `tests/migration.py` runs the server's migration scenario with the app as the user who migrates, and
-`tests/interconnect.py` those of regroups and temporary groups of two systems with the app as the user who asks for
-them; their docstrings have the commands.
+`tests/interconnect.py` those of ad hoc calls, functional aliases, regroups and temporary groups of two systems with the
+app as one of the users; their docstrings have the commands.
 
 Signalling protection follows each service's service configuration document, as the Linux client: XML confidentiality
 and integrity under the service's CSK (uploaded with the service authorisation) when its `<confidentiality-protection>`
