@@ -26,6 +26,9 @@ when the server changes them. The action `.github/actions/image-cache` hands the
 for it: a `run` step does not have them, and without them buildx skips the cache silently. A cache that cannot be
 written does not fail the run.
 
+The Android runtime the screenshot tests run on (200 MB, from Maven Central) is pinned in
+`tools/ci/android-runtime.sha256`, fetched with retries before the tests and kept in GitHub's cache.
+
 When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request. GitHub starts that
 workflow from `main` only.
 

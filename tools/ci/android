@@ -11,7 +11,35 @@
 # CI_LINT_ENFORCE=1 its errors fail. The reports are in android/{core,app}/build/reports/. OpenMCS build tooling,
 # no 3GPP behaviour.
 set -uo pipefail
-cd "$(dirname "$0")/../../android" || exit 1
+cd "$(dirname "$0")/../.." || exit 1
+
+# The Android runtime of the screenshot tests (200 MB). Robolectric would fetch it while the tests run, without a retry,
+# and Maven Central refuses a shared runner now and then (429). So it is fetched here into .cache/ci/android-runtime,
+# when it is missing or its SHA-256 differs, and put where Robolectric looks for it (android/app/build.gradle.kts).
+lock=$PWD/tools/ci/android-runtime.sha256
+runtime=$PWD/.cache/ci/android-runtime
+while read -r sum file; do
+  [[ -z $sum || $sum == \#* ]] && continue
+  echo "$sum  $runtime/$file" | sha256sum --check --status > /dev/null 2>&1 && continue
+  mkdir -p "$(dirname "$runtime/$file")"
+  url=https://repo1.maven.org/maven2/$file
+  if ! curl -sSfL --retry 8 --retry-all-errors --retry-max-time 600 -o "$runtime/$file.part" "$url"; then
+    echo "android: could not download $url"
+    exit 1
+  fi
+  if ! echo "$sum  $runtime/$file.part" | sha256sum --check --status > /dev/null 2>&1; then
+    echo "android: $url does not have the SHA-256 of tools/ci/android-runtime.sha256"
+    rm -f "$runtime/$file.part"
+    exit 1
+  fi
+  mv "$runtime/$file.part" "$runtime/$file"
+done < "$lock"
+
+cd android || exit 1
+tools/gradle-docker.sh --version > /dev/null || exit 1   # the build image and the Gradle volume exist after this
+docker run --rm -u "$(id -u):$(id -g)" -v mcx-android-gradle:/gradle -v "$runtime:/runtime:ro" \
+  "${MCX_ANDROID_BUILD_IMAGE:-mcx-android-build:jdk17-sdk37}" \
+  sh -c 'mkdir -p /gradle/robolectric-home/.m2/repository && cp -R /runtime/. /gradle/robolectric-home/.m2/repository/' || exit 1
 tools/gradle-docker.sh :core:test :app:testDebugUnitTest :app:assembleDebug --continue || exit 1
 python3 - <<'PY' || exit 1
 import glob
