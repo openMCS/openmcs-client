@@ -68,13 +68,14 @@ LOCATION = ["--location", "--functional-alias", "--location-rules", "--priority"
 PROTECTED = ["--protected", "--xml-protection", "--integrity-protection", "--priority", "--mcvideo"] + MCVIDEO_PRIORITY
 
 
-def unit(name, tags, options, run, also=()):
+def unit(name, tags, options, run, also=(), early=False):
     """One unit: a lab made with options, the scenarios run on it in order (run), and of those the ones whose home
-    is another unit (also). A unit whose run starts with S1 keeps S1 first whatever --scenarios selects."""
+    is another unit (also). A unit whose run starts with S1 keeps S1 first whatever --scenarios selects. early: its
+    few scenarios take minutes, so its lab starts before the others and does not lengthen the run's end."""
     also = list(also)
     return dict(name=name, tags=set(tags) | {name}, options=list(options), run=list(run), also=also,
                 home=[s for s in run if s not in also], warmup=run[:1] == ["S1"],
-                peer="--reference-client" in options)
+                peer="--reference-client" in options, early=early)
 
 
 def keys(prefix, *numbers):
@@ -105,13 +106,16 @@ UNITS = [
          ["--mcvideo", "--monitor-group", "--protected", "--xml-protection", "--integrity-protection",
           "--fixture-arg=--register-auth"], ["S1", "S93", "S4", "S6"], also=["S1", "S93", "S4", "S6"]),
     # Negotiated-mode remote affiliation (TS 24.379 clause 9.2.1.4) needs the fixture's rights; with them S23 has
-    # 17 checks (12 without). S19's third-party deregistration runs here too.
-    unit("remote-affiliation", ["mcptt", "mcvideo", "affiliation"],
-         ["--mcvideo", "--priority", "--monitor-group", "--fixture-arg=--remote-affiliation"],
-         ["S1", "S16", "S19", "S23", "V6"], also=["S1", "S16"]),
+    # 17 checks (12 without). S19's third-party deregistration runs here too, and MCVideo functional alias
+    # binding, remote group selection and pre-established sessions (V7-V10: --mcvideo-pre-established).
+    unit("remote-affiliation", ["mcptt", "mcvideo", "affiliation", "pre-established", "video-services"],
+         ["--mcvideo", "--priority", "--monitor-group", "--mcvideo-pre-established", "--fixture-arg=--remote-affiliation"],
+         ["S1", "S16", "S19", "S23"] + keys("V", (6, 10)), also=["S1", "S16"]),
     # Acknowledged group calls (TS 24.379 clause 6.3.3.3): the fixture's groups with bob as required member, alice the
     # originator told of warning 111, the <non-acknowledged-user> list of the SIP INFO request, and warning 112.
-    unit("acknowledged", ["mcptt", "failure"], ["--fixture-arg=--acknowledged-groups"], ["S1", "S120"], also=["S1"]),
+    # Queued floor requests (S18: --floor-queue) run on the same lab.
+    unit("acknowledged", ["mcptt", "failure", "floor-queue"], ["--floor-queue", "--fixture-arg=--acknowledged-groups"],
+         ["S1", "S18", "S120"], also=["S1"]),
     # MCData media plane, IP connectivity, enhanced status, message store and functional aliases; S67 talks to the
     # Linux reference client as client-d (--peer-image); S68 has the MCData server connect to the phone (its lab hook
     # msrp-active, --mcdata-lab-hooks), S69 the same and the server's listener over TLS (msrps), S89 the server connect
@@ -140,25 +144,26 @@ UNITS = [
     # Protected calls over an MCPTT pre-established session: offered by Connect (S107: a group call keyed with the GMK, a
     # private call with the caller's PCK of its PCK I_MESSAGE); originated over it, a first-to-answer call keyed by the
     # key re-INVITE, and a private call offered by re-INVITE (S108).
-    unit("pre-established-protected", ["mcptt", "pre-established", "protected"], PM + ["--protected"], ["S1", "S107", "S108"],
-         also=["S1"]),
+    # End-to-end security of MCData ad hoc group communications (TS 24.282 clause 24.1, TS 33.180 clause 8.4; the
+    # fixture's --mcdata-adhoc-security names the preconfigured group whose GMK protects them) between the phones and the
+    # Linux reference client client-d both ways, and one-to-one SDS to a functional alias protected for the user the
+    # server's 300 selects (S109); S84 again with the ad hoc groups protected.
+    unit("pre-established-protected", ["mcptt", "mcdata", "pre-established", "protected", "peer", "mcdata-adhoc-security"],
+         PM + ["--protected", "--fixture-arg=--mcdata-adhoc-security"], ["S1", "S107", "S108", "S109", "S84"],
+         also=["S1", "S84"]),
     # Emergency calls, first-to-answer, chat, broadcast, floor priority and the ad hoc priority states (S88).
     unit("call-types", ["mcptt", "priority"], ["--priority", "--chat", "--broadcast"],
          keys("S", 1, 16, (25, 27), 29, 88), also=["S1"]),
     # Regroups and temporary groups. The regroup fixture affiliates nobody to operations, so S1 and S18 fail here by
-    # design: no S1, and S18 is in floor-queue.
+    # design: no S1, and S18 is in acknowledged.
     unit("regroup", ["mcptt", "regroup"], ["--regroup", "--floor-queue"], ["S30", "S31"]),
     # A protected regroup call (TS 33.180 §7.3.11): keyed with the preconfigured group's GMK, the speech decrypted.
     unit("regroup-protected", ["mcptt"], ["--regroup", "--floor-queue", "--protected"], ["S30"],
          also=["S30"]),
-    unit("floor-queue", ["mcptt"], ["--floor-queue"], ["S1", "S18"], also=["S1"]),
     # Location, location-based functional aliases, rules based affiliation, areas, SEAL location, and the MCVideo
     # signalling scenarios (V1-V4; V6, homed in remote-affiliation, as in every regression).
     unit("location", ["mcptt", "mcdata", "mcvideo", "location"], LOCATION,
          ["S1"] + keys("V", (1, 4), 6) + keys("S", 13, 14, 17, (40, 45)), also=["S1", "V6"]),
-    # MCVideo functional alias binding, remote group selection and pre-established sessions (V7-V10).
-    unit("video-services", ["mcvideo", "pre-established"], ["--mcvideo", "--priority", "--mcvideo-pre-established"],
-         ["S1"] + keys("V", (7, 10)), also=["S1"]),
     # Private call services: ambient listening, call-back, remote calls, transfer, forwarding; the out-of-call imminent
     # peril state cancel (S86: client-c must lack <allow-cancel-imminent-peril>, which --chat grants it), the
     # emergency alert of an emergency private call (S87), and the announced transfer to a user already in a call (S90)
@@ -178,16 +183,10 @@ UNITS = [
     unit("protected", ["mcptt", "mcdata", "mcvideo", "protected"], PROTECTED,
          keys("S", (1, 6), 12, 16) + keys("V", (1, 6), 11) + keys("S", (60, 66), 80, 81, 83, 84, 106),
          also=keys("S", (1, 6), 12, 16) + keys("V", 1, 2, 3, 4, 6) + keys("S", (60, 66), 80, 81, 84)),
-    # End-to-end security of MCData ad hoc group communications (TS 24.282 clause 24.1, TS 33.180 clause 8.4; the
-    # fixture's --mcdata-adhoc-security names the preconfigured group whose GMK protects them) between the phones and the
-    # Linux reference client client-d both ways, and one-to-one SDS to a functional alias protected for the user the
-    # server's 300 selects (S109); S84 again with the ad hoc groups protected.
-    unit("mcdata-adhoc-security", ["mcdata", "protected", "peer"],
-         ["--protected", "--functional-alias", "--reference-client", "client-d", "--fixture-arg=--mcdata-adhoc-security"],
-         ["S1", "S109", "S84"], also=["S1", "S84"]),
-    # The same with the Linux reference client as client-c, a participant that may send (--peer-image), and the two
-    # phones alice and bob: the ad hoc group determination (mcdata-adhoc-determine), an ad hoc group SDS and the replies,
-    # and an SDS session in which every participant sends (S94).
+    # MCData ad hoc group security (as pre-established-protected) with the Linux reference client as client-c, a
+    # participant that may send (--peer-image), and the two phones alice and bob: the ad hoc group determination
+    # (mcdata-adhoc-determine), an ad hoc group SDS and the replies, and an SDS session in which every participant
+    # sends (S94).
     unit("mcdata-adhoc-protected", ["mcdata", "peer"],
          ["--protected", "--xml-protection", "--integrity-protection", "--reference-client", "client-c",
           "--fixture-arg=--mcdata-adhoc-security"], ["S1", "S94"], also=["S1"]),
@@ -197,10 +196,10 @@ UNITS = [
     # each renewed service authorisation (TS 24.379 clause 7.2.2 step 3).
     unit("csk-renewal", ["mcptt", "csk"],
          ["--protected", "--xml-protection", "--mcvideo", "--fixture-arg=--kms-key-period=120"], ["S1", "S92"],
-         also=["S1"]),
+         also=["S1"], early=True),
     unit("csk-renewal-integrity", ["mcptt", "csk"],
          ["--protected", "--integrity-protection", "--mcvideo", "--fixture-arg=--kms-key-period=120"], ["S1", "S92"],
-         also=["S1", "S92"]),
+         also=["S1", "S92"], early=True),
 ]
 
 EXCLUDED = {
@@ -258,6 +257,11 @@ def narrow(units, scenarios):
             run = ["S1"] + run
         out.append(dict(u, run=run))
     return out
+
+
+def start_order(units):
+    """The units in the order their labs start: the early ones, then those with the most scenarios."""
+    return sorted(units, key=lambda u: (not u["early"], -len(u["run"])))
 
 
 def coverage(units, scenarios, excluded=EXCLUDED):
@@ -679,8 +683,7 @@ def main(argv=None):
     # Also when started in the background, where the shell leaves SIGINT ignored.
     signal.signal(signal.SIGINT, signal.default_int_handler)
     firsts, reruns, interrupted = {}, {}, False
-    # The units with the most scenarios first.
-    plan = sorted(units, key=lambda u: -len(u["run"]))
+    plan = start_order(units)
     pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
     firsts_of, reruns_of = {}, {}
     try:

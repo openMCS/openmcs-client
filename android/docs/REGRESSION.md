@@ -26,7 +26,7 @@ tools/regress.py --server-image openmcx-all:<tag> --peer-image openmcx-client:<t
   `androidlab.py` as `MCX_ANDROID_APK`). The summary records its sha256, the tree's commit and whether it was dirty.
 - **Labs:** named `rg<stamp>-<unit>` (re-runs `-r`), so a run touches only its own. `--jobs` labs at once (default 1);
   labs start one after the other, each when `MemAvailable` is at least `--min-available` GB (default 8; a lab takes
-  about 3.5 GB). Every lab is brought down after its last scenario, also on Ctrl-C, SIGTERM or an error, and anything
+  about 3.5 GB). Units marked `early` (few but slow scenarios) start first, then those with the most scenarios. Every lab is brought down after its last scenario, also on Ctrl-C, SIGTERM or an error, and anything
   left of its Compose project is removed. `--keep` keeps `lab/run/<lab>` (fixture, provisioning).
 - **Re-runs:** a failed scenario runs once more on a fresh lab of its unit (after S1): passing then is a **flake**,
   failing again a **failure**. `--no-rerun` skips this. A scenario with no checks that printed `[SKIP]` is skipped. After an interrupt, the scenarios not run are `stopped` (and the

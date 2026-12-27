@@ -51,6 +51,11 @@ class Table(unittest.TestCase):
 
 
 class Selection(unittest.TestCase):
+    def test_start_order(self):
+        order = [u["name"] for u in regress.start_order(regress.UNITS)]
+        self.assertEqual(order[:3], ["csk-renewal", "csk-renewal-integrity", "protected"])
+        self.assertEqual(sorted(order), sorted(u["name"] for u in regress.UNITS))
+
     def test_tags_names_and_exact(self):
         self.assertEqual({u["name"] for u in regress.select("protected")}, {"protected"})
         mcvideo = {u["name"] for u in regress.select("mcvideo")}
