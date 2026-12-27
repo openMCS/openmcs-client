@@ -19,7 +19,7 @@ namespace mcx {
 // "take-over-possible" (clause 9A.2.1.2 step 6 d) and NOTE 4); the others are asked for as activations and taken over
 // once offered. Command:
 //   fa activate|takeover|deactivate <alias>...   fa use <alias>|none   fa bind|unbind <alias> <group>[,<group>...]
-//   fa follow <alias> [fetch]   fa unfollow <alias>
+//   fa follow <alias> [fetch]   fa unfollow <alias>   fa watch <MCPTT ID> [fetch]   fa unwatch <MCPTT ID>
 // Test aid: "fa publish 0|4294967295 [<alias>...]" sends exactly the aliases and the Expires given, as another
 // client would, so that the server's handling of the whole set (clause 9A.2.2.2.3 steps 12 and 13) can be exercised.
 void Client::functional_alias_command(const std::string &arguments) {
@@ -40,6 +40,8 @@ void Client::functional_alias_command(const std::string &arguments) {
   // TS 24.379 clause 9A.2.1.3 step 2a: "fa follow <alias> [fetch]" subscribes to the users of an alias, "fa unfollow
   // <alias>" ends it.
   if (action == "follow" || action == "unfollow") return alias_users_command(action, aliases);
+  // Clause 9A.2.1.3, "which another MCPTT user has activated": "fa watch <MCPTT ID> [fetch]" and "fa unwatch".
+  if (action == "watch" || action == "unwatch") return user_aliases_command(action, aliases);
   if (action == "bind" || action == "unbind") {
     if (aliases.size() != 2 || !authorized_)
       throw std::runtime_error("usage: fa bind|unbind <alias> <group>[,<group>...]");
@@ -338,6 +340,79 @@ SipResponse Client::alias_users_notify(const SipMessage &message) {
   }
   if (get_header(message.headers, "Subscription-State").starts_with("terminated"))
     alias_user_dialogs_.erase(message.dialog_id);
+  return response;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clause 9A.2.1.3 step 2: the functional aliases another MCPTT user has activated: an initial SUBSCRIBE with
+// that user in <mcptt-request-uri> and <request-type> "functional-alias-status-determination", Expires 4294967295 or,
+// with fetch, 0; "unwatch" sends the in-dialog de-subscription. The last answer is kept in user_aliases_result
+// ({user, status}). Without step 2b, as alias_users_command.
+void Client::user_aliases_command(const std::string &action, const std::vector<std::string> &arguments) {
+  if (!authorized_) throw std::runtime_error("functional alias status determination requires MCPTT authorisation");
+  if (arguments.empty() || arguments.size() > 2 || (arguments.size() == 2 && arguments[1] != "fetch"))
+    throw std::runtime_error("usage: fa watch <MCPTT ID> [fetch] | fa unwatch <MCPTT ID>");
+  const auto target = arguments.front();
+  const auto answered = [this, target](const SipResponse &response) {
+    if (response.status_code < 200) return;
+    status_["user_aliases_result"] = {{"user", target}, {"status", response.status_code}};
+    if (response.status_code >= 300)
+      std::erase_if(user_alias_dialogs_, [&](const auto &entry) { return entry.second == target; });
+  };
+  if (action == "unwatch") {
+    const auto found = std::find_if(user_alias_dialogs_.begin(), user_alias_dialogs_.end(),
+                                    [&](const auto &entry) { return entry.second == target; });
+    if (found == user_alias_dialogs_.end()) throw std::runtime_error("not watching " + target);
+    sip_.request_in_dialog(found->first, "SUBSCRIBE", "", "",
+                           {{"Event", "presence"}, {"Accept", "application/pidf+xml"}, {"Expires", "0"}}, answered);
+    return;
+  }
+  const bool fetch = arguments.size() == 2;
+  McpttInfo info;
+  info.request_uri = target;
+  info.client_id = client_id();
+  info.service["request-type"] = "functional-alias-status-determination";
+  const auto part = info_parts(info).front();
+  const auto dialog =
+      sip_.subscribe(service(), "presence", fetch ? 0u : 4294967295u,
+                     {{"P-Preferred-Service", mcptt_icsi}, {"Accept", "application/pidf+xml"}}, answered,
+                     part.content_type, part.body);
+  user_alias_dialogs_[dialog] = target;
+  event("user_aliases_requested", {{"user", target}, {"fetch", fetch}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clauses 9A.2.1.3 and 9A.3.1.2: the NOTIFY with the per-user alias status of another user: the aliases with
+// their status; Subscription-State terminated ends the subscription.
+SipResponse Client::user_aliases_notify(const SipMessage &message) {
+  SipResponse response;
+  response.status_code = 200;
+  if (asserted_identity(message) != service()) {
+    response.status_code = 403;
+    return response;
+  }
+  const auto target = user_alias_dialogs_.at(message.dialog_id);
+  for (const auto &part :
+       message.parts.empty() ? std::vector<BodyPart>{{message.content_type, message.body}} : message.parts) {
+    if (part.content_type != "application/pidf+xml") continue;
+    FunctionalAliasStatus notified;
+    try {
+      notified = parse_functional_alias_status(part.body);
+    } catch (const std::exception &) {
+      response.status_code = 400;
+      return response;
+    }
+    if (notified.mcdata || notified.mcvideo || notified.per_alias || notified.entity != target) {
+      response.status_code = 400;
+      return response;
+    }
+    auto aliases = Json::object();
+    for (const auto &entry : notified.entries) aliases[entry.alias] = entry.status;
+    event("user_aliases_notified", {{"user", target}, {"aliases", aliases}});
+    user_aliases_[target] = std::move(aliases);
+  }
+  if (get_header(message.headers, "Subscription-State").starts_with("terminated"))
+    user_alias_dialogs_.erase(message.dialog_id);
   return response;
 }
 

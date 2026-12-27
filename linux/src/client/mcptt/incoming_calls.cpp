@@ -564,6 +564,8 @@ SipResponse Client::incoming_clear_notify(const SipMessage &message) {
   // TS 24.379 clause 9A.2.1.3 step 2a: the users of a functional alias.
   if (!message.dialog_id.empty() && alias_user_dialogs_.contains(message.dialog_id))
     return alias_users_notify(message);
+  if (!message.dialog_id.empty() && user_alias_dialogs_.contains(message.dialog_id))
+    return user_aliases_notify(message); // the aliases of another user
   if (get_header(message.headers, "Event") == "conference") return conference_notify(message);
 
   // TS 24.282 clause 22.2.1.3: this user's MCData functional alias status.

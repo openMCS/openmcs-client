@@ -140,7 +140,8 @@ has it: the lab scenarios run each server feature through this client.
   transfer whose announcing call came over the client's own session, the client refuses the transferred user's
   INVITE with Replaces naming the session (486)
 - Functional aliases (activation, takeover, calls to an alias, the users of an alias followed with `fa follow <alias>
-  [fetch]` and `fa unfollow <alias>`, TS 24.379 clause 9A.2.1.3 step 2a, status `alias_users`); regroups and temporary
+  [fetch]` and `fa unfollow <alias>`, TS 24.379 clause 9A.2.1.3 step 2a, status `alias_users`, and the aliases of a user
+  with `fa watch <MCPTT ID> [fetch]` and `fa unwatch <MCPTT ID>`, status `user_aliases`); regroups and temporary
   groups
 - Pre-established sessions (TS 24.379 clause 8, TS 24.380 clause 9): `pre-establish`, `pre-session-modify`,
   `pre-session-release`, with ICE; group, broadcast, chat (emergency, imminent peril, functional alias), private,

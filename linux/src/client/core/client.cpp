@@ -423,6 +423,7 @@ void Client::floor_and_priority_status() {
   status_["functional_alias_subscription"] = alias_status_dialog_.empty() ? "none" : "active"; // group -> MIG state (TS 24.379 clause 10.1.6.2) // the selected group (TS 24.379 clauses 9.2.1.2, 10.1.4.2.2 step 2)
   // TS 24.379 clause 9A.2.1.3 step 2a: the users of each followed alias, from its last per-functional alias NOTIFY.
   status_["alias_users"] = alias_users_;
+  status_["user_aliases"] = user_aliases_;
   // TS 24.379 clause 10.1.4.2: "sent", this user's last remote group selection request and its outcome
   // ({target, group, status, warning, outcome, request[, from]}); "received", the last request received
   // ({from, group, affiliation_required, outcome}).

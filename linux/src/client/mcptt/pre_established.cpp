@@ -574,10 +574,17 @@ std::string Client::pre_session_refer_call(const std::vector<std::string> &targe
                        std::string_view::npos;
                  // TS 24.380 clause 9.2.2.3.5: 'U: Pre-established session in use'; the Connect follows.
                  pre_session_->control->call_refer_accepted();
+                 krr_retries_ = 0;
                  event("pre_session_refer_accepted", {{"status", response.status_code}});
                  // TS 24.379 clause 11.1.8.2.3 step 2 b): a call announcing a transfer over the session.
                  if (!called.empty()) announced_target_answered(called, response);
+               } else if (response.status_code == 488 && !called.empty() && krr_retries_ == 0 && keys_ &&
+                          krr_body(response)) {
+                 // TS 33.180 clause 5.2.8.2.5: the call goes on with another REFER, whose answer is the request's.
+                 clear_call_state();
+                 private_call_kms_redirect(called, response);
                } else if (response.status_code >= 300) {
+                 krr_retries_ = 0;
                  status_["last_call_failure"] = {{"status", response.status_code},
                                                  {"warning", std::string(get_header(response.headers, "Warning"))}};
                  failure("call setup over the pre-established session: " + std::to_string(response.status_code));

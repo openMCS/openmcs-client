@@ -629,6 +629,9 @@ class Client {
   // users each alias's last NOTIFY listed (status alias_users; the last answer in alias_follow_result).
   std::map<std::string, std::string> alias_user_dialogs_;
   Json alias_users_ = Json::object();
+  // The aliases other users have activated ("fa watch"): the subscriptions by dialog, and each user's aliases.
+  std::map<std::string, std::string> user_alias_dialogs_;
+  Json user_aliases_ = Json::object();
   // TS 24.379 clauses 9A.4.2.1.2 and 9A.4.2.1.3: the binding requests sent (status alias_binding_result).
   unsigned alias_binding_requests_ = 0;
 
@@ -1777,6 +1780,8 @@ private:
   SipResponse alias_status_notify(const SipMessage &message);
   void alias_users_command(const std::string &action, const std::vector<std::string> &arguments);
   SipResponse alias_users_notify(const SipMessage &message);
+  void user_aliases_command(const std::string &action, const std::vector<std::string> &arguments);
+  SipResponse user_aliases_notify(const SipMessage &message);
 
   void send_service_message(const std::string &target, McpttInfo info,
                             std::function<void(const SipResponse &)> done = {});

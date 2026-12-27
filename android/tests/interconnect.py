@@ -9,7 +9,8 @@ app as alice of system a, who asks for most of the calls, regroups and temporary
   python3 ../openmcs-server/tools/interconnect-lab.py prepare --directory DIR --project NAME --private-call ...
   tests/interconnect.py install --directory DIR     alice's client becomes a redroid container (before the lab's up)
   python3 ../openmcs-server/tools/interconnect-lab.py up --directory DIR
-  tests/interconnect.py run --directory DIR --scenario adhoc|alias|regroup|regroup_aid|temporary
+  tests/interconnect.py run --directory DIR --scenario adhoc|alias|regroup|regroup_aid|temporary|
+                                                     chat|regroup_calls (this one with prepare --priority)
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server.
 """
@@ -25,7 +26,8 @@ import threading
 import migration
 from migration import androidlab
 
-SCENARIOS = {name: f'interconnect_{name}_scenario' for name in ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary')}
+SCENARIOS = {name: f'interconnect_{name}_scenario' for name in
+             ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls')}  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -33,6 +35,7 @@ class AndroidLab(migration.AndroidLab):
     """The lab of tests/migration.py, with alice's commands and status for these scenarios."""
 
     all_groups = False
+    one_talker = True  # the app has no multi-talker floor control (docs/coverage-90/MCPTT_AUDIT.md, X2)
 
     def __init__(self, name, description):
         super().__init__(name, description)
@@ -69,10 +72,13 @@ class AndroidLab(migration.AndroidLab):
         if user != 'alice' or not status:
             return status
         talker, regroups, alerts = self.talker(), self.regroups(), self.app('alerts')
+        call = (self.app('status').get('calls') or [{}])[-1]
         aliases = self.app('status').get('functional_aliases') or {}
         code = re.search(r'\b[3-6]\d\d\b', self.failure)
         return status | dict(affiliated=status['affiliated'] or self.group in regroups, regroups=regroups, regroup_result=self.result,
                              xcap_last=self.xcap, talkers=[talker] if talker else [],
+                             priority=call.get('priority') or 'normal',
+                             conference_participants=list((call.get('conference') or {}).get('participants') or {}),
                              last_error=self.failure, last_call_failure=dict(status=int(code[0]) if code else 0, warning=self.failure),
                              active_functional_aliases=aliases.get('active') or [],
                              last_fa_result=dict(action=aliases.get('last_action'), status=aliases.get('last_status'),
@@ -112,8 +118,15 @@ class AndroidLab(migration.AndroidLab):
             self.group = args[0]
             if self.group not in self.regroups():
                 self.app('monitor', self.group)
+        elif name == 'call' and args:
+            self.failure = ''
+            threading.Thread(target=self.place, args=('group', [self.group, *args]), daemon=True).start()
+        elif name in ('emergency', 'imminent'):
+            self.app('priority', name, *args)
         elif name in ('adhoc', 'chat', 'private', 'private-fa', 'first-to-answer-fa'):
             self.failure = ''
+            if name == 'chat':
+                args = [self.group, *args]
             args = args or [self.group]
             threading.Thread(target=self.place, args=(name, args), daemon=True).start()
         elif name == 'adhoc-alert':
