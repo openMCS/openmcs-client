@@ -1,0 +1,79 @@
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# The result of a CI run as a comment on its pull request (docs/CI.md): a table of the jobs with their results and
+# times, and a link to the run. One comment per pull request, updated by each run.
+#
+# A workflow of its own, started when CI has finished (workflow_run): a pull request from a fork gets a read-only
+# token in CI, so CI cannot comment itself. This workflow runs in this repository with the right to comment, and for
+# that reason it checks out no code of the pull request and runs none: it reads only the run's job list.
+name: CI comment
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  pull-requests: write
+
+jobs:
+  comment:
+    name: Comment on the pull request
+    if: github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Post or update the comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_URL: ${{ github.event.workflow_run.html_url }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          set -euo pipefail
+          # The pull request: listed in the event for a branch of this repository; found by its head commit for a fork.
+          pr=$(gh api "repos/$REPO/actions/runs/$RUN_ID" --jq '.pull_requests[0].number // empty')
+          [ -n "$pr" ] || pr=$(gh pr list -R "$REPO" --state open --search "$HEAD_SHA" --json number --jq '.[0].number // empty')
+          [ -n "$pr" ] || { echo "no open pull request for $HEAD_SHA"; exit 0; }
+
+          # The jobs: name, result, minutes and seconds.
+          gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" --jq '.jobs[]
+            | select(.name | test("^[0-9]+ · "))
+            | [.name, (.conclusion // .status),
+               (if .started_at and .completed_at
+                then ((.completed_at | fromdate) - (.started_at | fromdate)) else 0 end | tostring)]
+            | @tsv' | sort -n > jobs.tsv
+
+          duration() { printf '%dm %02ds' $(($1 / 60)) $(($1 % 60)); }
+
+          case "$CONCLUSION" in success) head='✅ CI passed' ;; *) head="❌ CI: $CONCLUSION" ;; esac
+          {
+            echo '<!-- openmcs-ci-comment -->'
+            echo "### $head for ${HEAD_SHA:0:7}"
+            echo
+            echo '| Job | Result | Time |'
+            echo '|---|---|---|'
+            while IFS=$'\t' read -r name result seconds; do
+              case "$result" in success) mark='✅' ;; failure) mark='❌' ;; *) mark='⚪' ;; esac
+              echo "| $name | $mark $result | $(duration "$seconds") |"
+            done < jobs.tsv
+            echo
+            echo "[The run]($RUN_URL). The regressions run on the lab machine."
+          } > comment.md
+
+          # One comment per pull request: the earlier one, found by its marker, is updated.
+          id=$(gh api --paginate "repos/$REPO/issues/$pr/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- openmcs-ci-comment -->"))) | .id' | head -1)
+          if [ -n "$id" ]; then
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
+            echo "updated the comment on #$pr"
+          else
+            gh api "repos/$REPO/issues/$pr/comments" -F body=@comment.md > /dev/null
+            echo "commented on #$pr"
+          fi

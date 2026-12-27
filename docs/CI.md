@@ -1,0 +1,43 @@
+# Continuous integration
+
+`.github/workflows/ci.yml` runs the light checks of every pull request into `main`, and of every push to `main`, on
+GitHub-hosted runners, as [openmcs-server's CI](https://github.com/openMCS/openmcs-server/blob/main/docs/CI.md) does. The
+regressions need the lab machine (Android emulators, `binder_linux`, phones) and are not part of it: run them as
+[CONTRIBUTING](CONTRIBUTING.md#4-tests) says and report the result in the pull request.
+
+## 1. Stages
+
+| Stage | Job | What it checks | Fails the run |
+|---|---|---|---|
+| 1 | Basic Checks | the contributor licence agreement of the pull request's author and every commit's author; the licence lines of the source files the pull request adds; the Ubuntu base image of `linux/docker/Dockerfile` is the one openmcs-server pins; secrets in the commits (gitleaks); commits without `Signed-off-by` | yes, except the sign-off, which is a warning |
+| 2 | Code Style and Lint | the changed files, at the pull request and at its base: clang-format, gofmt and ruff format; clang-tidy, ruff and the naming check | a file that is not formatted and was formatted at the base (or is new); lint findings are warnings |
+| 3 | Linux Client (Ubuntu 24.04) | the C++ unit tests (`ctest`), then the client image | yes |
+| 4 | Linux Client (Ubuntu 26.04) | the same on the default release, and the dispatcher and agent images, whose builds run `go vet` and `go test` | yes |
+| 5 | Android Client | the unit tests of `core` and `app`, the debug APK; Android lint | tests and build; lint is reported only |
+| 6 | Lab Tooling Tests | the Python tests of the Android lab and its regression runner; every Python file compiles | yes |
+| 7 | Summary | one table, one row per job | if a job failed |
+
+The clients are built against openmcs-server's `main`, checked out by the workflow, so a change of the server can make
+the clients' CI fail. The list of signed contributor licence agreements is openmcs-server's
+`.github/cla/signers.json`, for both repositories.
+
+When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request. GitHub starts that
+workflow from `main` only.
+
+## 2. The same checks by hand
+
+With openmcs-server checked out beside this repository, or `OPENMCS_SERVER` set to its path:
+
+```bash
+tools/ci/gate origin/main              # licence lines, base image, sign-off
+tools/ci/server-tool cla origin/main   # contributor licence agreements
+tools/ci/secret-scan origin/main       # gitleaks on the commits since origin/main
+tools/ci/tool-image lint               # once: openmcx-lint:0.3
+tools/ci/static origin/main            # formatting and lint of what you changed; details in artifacts/ci/static/
+tools/ci/tool-image dev                # once: openmcx-dev:0.7 (dev 24.04: openmcx-dev:0.7-ubuntu24.04)
+tools/ci/linux                         # C++ and Go unit tests, the three images with the tag ci (24.04: the client only)
+tools/ci/android                       # Android unit tests, debug APK, lint
+tools/ci/lab-tooling                   # the Python tests
+```
+
+The run keeps the lists of lint findings and the Android test and lint reports for 14 days; it uploads no APK.

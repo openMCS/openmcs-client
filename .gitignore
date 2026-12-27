@@ -13,4 +13,9 @@ android/lab/run/
 *.jks
 google-services.json
 __pycache__/
+
+# CI: tool output, pinned downloads, the openmcs-server checkout of the workflow
+/artifacts/
+/.cache/
+/openmcs-server/
 *.pyc

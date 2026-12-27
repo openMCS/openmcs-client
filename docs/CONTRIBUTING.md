@@ -54,6 +54,8 @@ For a change to the Android app, add `--android <this checkout>` to run the Andr
 `--select smoke` or `--select =<lab>` runs a part of the matrix; run the full regression before you open the pull
 request. For a new procedure, add a scenario in openmcs-server that covers it, including the negative case.
 
+Every pull request also runs the light checks of the [CI](CI.md): unit tests, builds, style. They run by hand too.
+
 ## 5. Style
 
 - Follow the OpenMCS coding style (openmcs-server `docs/CODING_STYLE.md`) with the same `.clang-format`, `.clang-tidy`

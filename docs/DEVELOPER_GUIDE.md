@@ -855,7 +855,7 @@ the lab health check ([Dockerfile](../linux/docker/Dockerfile)).
 
 The repository follows the OpenMCS coding style of openmcs-server (`docs/CODING_STYLE.md` there), with the same
 `.clang-format`, `.clang-tidy` and `ruff.toml` ([linux/docs/CODING_STYLE.md](../linux/docs/CODING_STYLE.md)).
-`linux/tools/format [--check]` and `linux/tools/lint [--strict] [cpp|py]` run in the `openmcx-lint:0.1` image;
+`linux/tools/format [--check]` and `linux/tools/lint [--strict] [cpp|py]` run in the `openmcx-lint:0.3` image;
 `tools/check-names.py` reports single-letter Python names.
 
 What the code shows in practice:

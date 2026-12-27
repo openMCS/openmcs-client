@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI stages 3 and 4, the Linux client (docs/CI.md): its C++ unit tests, then its image; on Ubuntu 26.04 also the images of
+# the dispatcher and the agent, whose builds run go vet and go test.
+#
+#   tools/ci/linux [26.04|24.04] [TAG]      images openmcx-{client,dispatcher,agent}:TAG (default: ci)
+#
+# Needs the development image (tools/ci/tool-image dev). OPENMCS_SERVER: the openmcs-server checkout (default:
+# ../openmcs-server beside this repository); JOBS: compile jobs of the tests (default: every core). OpenMCS build tooling, no 3GPP behaviour.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+release=${1:-26.04}; tag=${2:-ci}
+server=$(cd "${OPENMCS_SERVER:-../openmcs-server}" && pwd)
+case "$release" in
+  26.04) dev=openmcx-dev:0.7 ;;
+  24.04) dev=openmcx-dev:0.7-ubuntu24.04 ;;
+  *) echo "usage: tools/ci/linux [26.04|24.04] [TAG]" >&2; exit 2 ;;
+esac
+base=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["base_images"][sys.argv[2]])' "$server/dependencies/lock.json" "$release")
+
+# Only the tests' targets: the client itself is compiled, and checked by test_binary.py, in its image build below.
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e JOBS -v "$PWD/linux:/client:ro" -v "$server:/openmcx-server:ro" "$dev" bash -c '
+set -euo pipefail
+cmake -S /client -B /tmp/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENMCX_SERVER_DIR=/openmcx-server > /tmp/cmake.log || { cat /tmp/cmake.log; exit 1; }
+mapfile -t targets < <(cmake --build /tmp/build --target help | grep -oE "\btest_[a-z0-9_]+\b" | sort -u)
+[ ${#targets[@]} -gt 0 ] || { echo "no test targets found" >&2; exit 1; }
+cmake --build /tmp/build -j"${JOBS:-$(nproc)}" --target "${targets[@]}"
+ctest --test-dir /tmp/build -j"${JOBS:-$(nproc)}" --output-on-failure
+'
+linux/tools/build-image -t "openmcx-client:$tag" --server "$server" --build-arg "DEV_IMAGE=$dev" \
+  --build-arg "RUNTIME_BASE=$base" --build-arg "UBUNTU=$release"
+[ "$release" = 26.04 ] || exit 0
+for image in dispatcher agent; do
+  docker build -t "openmcx-$image:$tag" --build-arg "CLIENT_IMAGE=openmcx-client:$tag" "$image"
+done

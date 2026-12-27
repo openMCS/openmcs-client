@@ -1,0 +1,233 @@
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI of the OpenMCS clients (docs/CI.md): the light checks of a pull request on GitHub-hosted runners.
+#   1 Basic checks             sign-off (warning) and contributor licence agreement, licence lines, pinned base image,
+#                              secret leaks (gitleaks)
+#   2 Code Style and Lint      formatting (fails) and lint (reported) of the changed files, against the base
+#   3 Linux Client             C++ unit tests and the client image on Ubuntu 24.04
+#   4 Linux Client             the same on Ubuntu 26.04, the default, with the dispatcher and the agent (Go tests)
+#   5 Android Client           unit tests, debug APK, Android lint (reported)
+#   6 Lab Tooling              the Python tests of the Android lab and its regression runner
+#   7 Summary                  one table of the run, one row per job
+# The clients build against openmcs-server: its main is checked out beside them (./openmcs-server). The regressions,
+# with Android emulators and phones, run on the lab machine.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request cancels its older run; on main every push keeps its own result.
+  group: ci-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The commits under test start after BASE: the pull request's base; for a push, main before it (see the Base
+  # commit steps); by hand, origin/main.
+  BASE: ${{ github.event.pull_request.base.sha || github.event.before || 'origin/main' }}
+  OPENMCS_SERVER: ${{ github.workspace }}/openmcs-server
+
+jobs:
+  gate:
+    name: '1 · Basic Checks: Sign-off/CLA, Licence, Dependencies, Secret Leaks'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: openmcs-server (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openMCS/openmcs-server
+          ref: main
+          path: openmcs-server
+          persist-credentials: false
+      - name: Base commit
+        if: github.event_name == 'push'
+        run: tools/ci/server-tool push-base "$BASE" >> "$GITHUB_ENV"
+      - name: Sign-off, licence lines, pinned base image
+        run: |
+          set -o pipefail
+          tools/ci/gate "$BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Contributor licence agreement
+        env:
+          PR_AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          PR_AUTHOR_LOGIN: ${{ github.event.pull_request.user.login }}
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD: ${{ github.event.pull_request.head.sha || 'HEAD' }}
+        run: |
+          set -o pipefail
+          tools/ci/server-tool cla "$BASE" "$HEAD" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Secret scan (gitleaks)
+        run: tools/ci/secret-scan "$BASE"
+
+  static:
+    name: 2 · Code Style and Lint
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: openmcs-server (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openMCS/openmcs-server
+          ref: main
+          path: openmcs-server
+          persist-credentials: false
+      - name: Base commit
+        if: github.event_name == 'push'
+        run: tools/ci/server-tool push-base "$BASE" >> "$GITHUB_ENV"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Lint image (openmcx-lint:0.3, cached)
+        run: tools/ci/tool-image lint
+      - name: Formatting and lint of the changed files
+        run: |
+          set +e
+          start=$SECONDS
+          tools/ci/static "$BASE" 2>&1 | tee stage.txt
+          status=${PIPESTATUS[0]}
+          { echo '### 2 · Code Style and Lint'; echo '```'; grep -v '^::' stage.txt; echo '```';
+            echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload the findings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: static-findings
+          path: artifacts/ci/static/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  linux:
+    name: ${{ matrix.stage }} · Linux Client, Build and Unit Tests (Ubuntu ${{ matrix.ubuntu }})
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stage: 3
+            ubuntu: '24.04'
+          - stage: 4
+            ubuntu: '26.04'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: openmcs-server (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openMCS/openmcs-server
+          ref: main
+          path: openmcs-server
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          # The image builds start from the local development image, which only the Docker daemon's own builder sees.
+          use: false
+          name: ci
+      - name: Development image (cached)
+        run: BUILDX_BUILDER=ci tools/ci/tool-image dev ${{ matrix.ubuntu }}
+      - name: Unit tests and images
+        run: |
+          set +e
+          start=$SECONDS
+          tools/ci/linux ${{ matrix.ubuntu }} 2>&1 | tee stage.txt
+          status=${PIPESTATUS[0]}
+          { echo '### ${{ matrix.stage }} · Linux Client, Ubuntu ${{ matrix.ubuntu }}'; echo '```'; grep -E 'tests passed|Failed' stage.txt; docker image ls --format '{{.Repository}}:{{.Tag}}  {{.Size}}' | grep ':ci ' | sort; echo '```';
+            echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  android:
+    name: 5 · Android Client, Build and Unit Tests
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Unit tests, debug APK, Android lint
+        run: |
+          set +e
+          start=$SECONDS
+          tools/ci/android 2>&1 | tee stage.txt
+          status=${PIPESTATUS[0]}
+          { echo '### 5 · Android Client'; echo '```'; grep -E '^(unit tests|Android lint)|FAILED$' stage.txt; echo '```';
+            echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: android-reports
+          path: |
+            android/core/build/reports/
+            android/app/build/reports/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  lab-tooling:
+    name: 6 · Lab Tooling Tests
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Python tests
+        run: |
+          set +e
+          start=$SECONDS
+          tools/ci/lab-tooling 2>&1 | tee stage.txt
+          status=${PIPESTATUS[0]}
+          { echo '### 6 · Lab Tooling Tests'; echo '```'; cat stage.txt; echo '```';
+            echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+  report:
+    name: 7 · Summary
+    needs: [gate, static, linux, android, lab-tooling]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Summary of the run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # One row per job, from the run's own job list: each matrix build has its own result (needs.<job>.result is
+          # one result for the whole matrix).
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
+            --jq '.jobs[] | select(.name | test("^[0-9]+ · ")) | select(.name | startswith("7 · ") | not)
+                  | "\(.name)\t\(.conclusion // .status)"' | sort -n > jobs.tsv
+          {
+            echo '### OpenMCS clients CI'
+            echo '| Job | Result |'
+            echo '|---|---|'
+            while IFS=$'\t' read -r name result; do echo "| $name | $result |"; done < jobs.tsv
+            echo
+            echo 'The regressions run on the lab machine (docs/CI.md).'
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat jobs.tsv
+          # All six jobs listed, and every one a success.
+          [ "$(wc -l < jobs.tsv)" -eq 6 ] && ! cut -f2 jobs.tsv | grep -qv '^success$'

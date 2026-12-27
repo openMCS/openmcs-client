@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI stage 1, the basic checks (docs/CI.md): cheap checks of a pull request before anything is built.
+#
+#   tools/ci/gate BASE [HEAD]      BASE: the commit the pull request is based on; HEAD defaults to HEAD
+#
+#   licence      every source file the pull request adds starts with the licence lines; a third-party file with its own
+#                SPDX-License-Identifier is accepted and named
+#   dependencies the Ubuntu base image of linux/docker/Dockerfile is the one openmcs-server pins
+#                (dependencies/lock.json), for the same release
+#   sign-off     commits without a Signed-off-by line are listed; a warning only, not a failure
+#
+# OPENMCS_SERVER: the openmcs-server checkout (default: ../openmcs-server beside this repository). Prints one line per
+# check and exits 1 if a check failed. OpenMCS build tooling, no 3GPP behaviour.
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+base=${1:?usage: tools/ci/gate BASE [HEAD]}
+head=${2:-HEAD}
+server=${OPENMCS_SERVER:-../openmcs-server}
+status=0
+git rev-parse --verify -q "$base^{commit}" > /dev/null || { echo "no commit $base" >&2; exit 2; }
+annotate() { # level file message: a GitHub annotation in a workflow, a plain line elsewhere
+  if [ -z "${GITHUB_ACTIONS:-}" ]; then echo "$1: ${2:+$2: }$3"
+  elif [ -n "$2" ]; then echo "::$1 file=$2::$3"
+  else echo "::$1::$3"; fi
+}
+
+missing=0
+while read -r file; do
+  case "$file" in
+    *.cpp|*.hpp|*.go|*.py|*.sh|*.kt|*.kts|*/Dockerfile*) ;;
+    tools/*.*|*/tools/*.*) continue ;;
+    tools/*|*/tools/*) ;;
+    *) continue ;;
+  esac
+  [ -f "$file" ] || continue
+  top=$(head -5 "$file")
+  grep -q 'OpenMCS Licence Information : AGPL-3.0-or-later' <<< "$top" && continue
+  spdx=$(grep -o 'SPDX-License-Identifier: *[^ ]*' <<< "$top" | head -1 | sed 's/.*: *//')
+  if [ -n "$spdx" ] && ! grep -qi '^AGPL' <<< "$spdx"; then
+    annotate notice "$file" "third-party file under its own licence ($spdx): kept as it is"
+    continue
+  fi
+  annotate error "$file" 'no licence lines at the top (OpenMCS Licence Information : AGPL-3.0-or-later)'
+  missing=$((missing + 1))
+done < <(git diff --name-only --diff-filter=A "$base" "$head")
+if [ "$missing" -eq 0 ]; then echo "licence: ok"; else echo "licence: $missing added file(s) without the licence lines"; status=1; fi
+
+if python3 - "$server/dependencies/lock.json" linux/docker/Dockerfile <<'PY'
+import json
+import re
+import sys
+
+lock = json.load(open(sys.argv[1]))["base_images"]
+args = dict(re.findall(r"^ARG (\w+)=(\S+)$", open(sys.argv[2]).read(), re.M))
+release, base = args.get("UBUNTU"), args.get("RUNTIME_BASE")
+if base != lock.get(release):
+    sys.exit(f"dependencies: linux/docker/Dockerfile has {base} for Ubuntu {release}, openmcs-server pins {lock.get(release)}")
+print(f"dependencies: ok (Ubuntu {release}, the image openmcs-server pins)")
+PY
+then :; else status=1; fi
+
+unsigned=0
+while read -r commit; do
+  if [ -z "$(git log -1 --format='%(trailers:key=Signed-off-by,valueonly)' "$commit")" ]; then
+    annotate warning "" "commit $(git log -1 --format='%h %s' "$commit") has no Signed-off-by line"
+    unsigned=$((unsigned + 1))
+  fi
+done < <(git rev-list --no-merges "$base..$head")
+echo "sign-off: $unsigned commit(s) without Signed-off-by (warning only)"
+exit $status
