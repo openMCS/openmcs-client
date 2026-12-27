@@ -21,6 +21,11 @@ The clients are built against openmcs-server's `main`, checked out by the workfl
 the clients' CI fail. The list of signed contributor licence agreements is openmcs-server's
 `.github/cla/signers.json`, for both repositories.
 
+openmcs-server's development and lint images are built with their layers in GitHub's cache, so they are built again only
+when the server changes them. The action `.github/actions/image-cache` hands the build step the variables buildx needs
+for it: a `run` step does not have them, and without them buildx skips the cache silently. A cache that cannot be
+written does not fail the run.
+
 When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request. GitHub starts that
 workflow from `main` only.
 

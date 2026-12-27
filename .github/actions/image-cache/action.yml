@@ -1,0 +1,31 @@
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# What docker buildx needs to keep image layers in GitHub's cache (type=gha; docs/CI.md). GitHub gives these variables
+# to actions only, not to run steps, and without them buildx skips the cache and says nothing. They are outputs, so
+# that only the step that builds an image gets the token.
+name: Image cache access
+description: The variables docker buildx needs for its type=gha cache, as outputs
+outputs:
+  token:
+    description: ACTIONS_RUNTIME_TOKEN
+    value: ${{ steps.read.outputs.ACTIONS_RUNTIME_TOKEN }}
+  url:
+    description: ACTIONS_RESULTS_URL
+    value: ${{ steps.read.outputs.ACTIONS_RESULTS_URL }}
+  v2:
+    description: ACTIONS_CACHE_SERVICE_V2
+    value: ${{ steps.read.outputs.ACTIONS_CACHE_SERVICE_V2 }}
+runs:
+  using: composite
+  steps:
+    - id: read
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          core.setSecret(process.env.ACTIONS_RUNTIME_TOKEN || 'none');
+          for (const name of ['ACTIONS_RUNTIME_TOKEN', 'ACTIONS_RESULTS_URL', 'ACTIONS_CACHE_SERVICE_V2']) {
+            if (!process.env[name]) core.warning(`${name} is not set: the images are built without the layer cache`);
+            core.setOutput(name, process.env[name] || '');
+          }
