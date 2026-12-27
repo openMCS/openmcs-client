@@ -15,8 +15,9 @@ a headless Linux MC UE that the server's lab scenarios drive. All three speak **
 talk), **MCData** (mission-critical data) and **MCVideo** (mission-critical video) on-network, written from the
 3GPP Release 19 specifications. Off-network (ProSe) operation is outside this build.
 
-This is the **standalone edition**: the clients work in one MC system. Interconnection between MC systems and
-migration to a partner system are not part of it. The servers are in
+This is the **standalone edition**: the clients work in one MC system. For MCPTT, their users can call and be in
+groups with the users of partner systems and can migrate to one; for MCVideo and MCData that is not part of it. The
+servers are in
 [openmcs-server](https://github.com/openMCS/openmcs-server) and MCX Admin, which provisions and activates the
 clients, in [openmcs-admin](https://github.com/openMCS/openmcs-admin).
 
