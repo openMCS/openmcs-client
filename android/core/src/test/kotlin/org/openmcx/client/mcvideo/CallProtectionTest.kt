@@ -295,6 +295,30 @@ class CallProtectionTest {
         assertEquals(old.csbId, behind.gmkId)
     }
 
+    /**
+     * The call of a constituent group becomes part of a regroup and leaves it (TS 24.380 §13.3.3): sent under the GMK of the
+     * other group at once, although that one is older, and received under both; a new GMK of the group left is not sent under.
+     */
+    @Test fun aRegroupedCallChangesToTheOtherGroupsGmk() {
+        fun of(group: String, id: Long, seed: Int, activation: Long) = gmkAt(id, seed, activation).let {
+            KeyMessage(it.key, it.random, id, 0, KeyProperties(0, 1, activation, 0, groups = listOf(group))) }
+        val alice = "sip:alice@mcx.test"
+        val own = of("sip:g@x", 0x01000001, 64, 500)
+        val other = of("sip:pre@x", 0x01000002, 96, 100)
+        val sender = CallProtection.Group(null, own, alice, { 1_000L }, mcvideo = false) { emptyList() }
+        val receiver = CallProtection.Group(null, own, "sip:bob@mcx.test", { 1_000L }, mcvideo = false) { listOf(alice) }
+        val before = sender.protectRtp(seq(1))!!
+        sender.useGroupKey(other)
+        receiver.useGroupKey(other)
+        assertEquals(other.csbId, mkiGmk(sender.protectRtp(seq(2))!!))
+        assertArrayEquals(seq(1), receiver.unprotectRtp(before))
+        assertArrayEquals(seq(3), receiver.unprotectRtp(sender.protectRtp(seq(3))!!))
+        sender.addGroupKey(of("sip:g@x", 0x01000003, 32, 900))
+        assertEquals(other.csbId, sender.gmkId)
+        sender.useGroupKey(own)
+        assertEquals(0x01000003L, sender.gmkId)
+    }
+
     /** The same GMK-ID with other key material is refused; a revoked or expired GMK is no longer sent under. */
     @Test fun gmkChangesAreChecked() {
         var now = 1_000L

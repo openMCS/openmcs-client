@@ -37,6 +37,13 @@ THERE = 'b.test'
 
 
 # ------------------------------------------------------------------------------
+def own_networks(service):
+    """The networks of a service of the lab, {name: settings}; a list of names has none."""
+    networks = service.get('networks') or ['mcx']
+    return networks if isinstance(networks, dict) else dict.fromkeys(networks)
+
+
+# ------------------------------------------------------------------------------
 def install(directory):
     """Replace alice's client in the prepared lab by a redroid container, and write the app's provisioning."""
     home, there = directory / 'a', directory / 'b'
@@ -48,23 +55,26 @@ def install(directory):
     bundle = directory / 'android/client-a'
     config = androidlab.provisioning(ref, site, 'client-a', clear)
     # What no document gives of the partner system (README, "Partner systems").
-    sip = ref['partners'][THERE]['sip']
-    config['partners'] = {THERE: dict(sip=dict(
-        proxy=f'sip-core.{THERE}', proxy_port=5060 if clear else 5061, private_user_id=sip['username'],
-        password=sip['password']))}  # fmt: skip
-    if 'security' in ref['partners'][THERE]:
-        # The GMS as it names itself in its key messages; the user profile gives its address behind the HTTP proxy.
-        config['partners'][THERE]['security'] = dict(gms_uri=ref['partners'][THERE]['security']['gms_uri'])
-    partner = bundle / 'partners' / THERE
-    partner.mkdir(parents=True)
+    certificates = [(home, 'client-a', bundle)]
+    if THERE in ref.get('partners', {}):
+        sip = ref['partners'][THERE]['sip']
+        config['partners'] = {THERE: dict(sip=dict(
+            proxy=f'sip-core.{THERE}', proxy_port=5060 if clear else 5061, private_user_id=sip['username'],
+            password=sip['password']))}  # fmt: skip
+        if 'security' in ref['partners'][THERE]:
+            # The GMS as it names itself in its key messages; the user profile gives its address behind the HTTP proxy.
+            config['partners'][THERE]['security'] = dict(gms_uri=ref['partners'][THERE]['security']['gms_uri'])
+        certificates.append((there, 'client-d', bundle / 'partners' / THERE))
+    for _, _, target in certificates:
+        target.mkdir(parents=True)
     (bundle / 'bundle.json').write_text(json.dumps(config, indent=2) + '\n')
-    for system, role, target in ((home, 'client-a', bundle), (there, 'client-d', partner)):
+    for system, role, target in certificates:
         for source, name in (('ca.crt', 'ca.crt'), (f'{role}.crt', 'client.crt'), (f'{role}.key', 'client.key')):
             shutil.copyfile(system / 'generated/tls' / source, target / name)
     # Redroid takes its address, gateway and DNS server from eth0; Android manages every ethN, and would take the
     # address of the other one away.
-    networks = {name: dict(one, interface_name='eth0' if name == 'mcx' else 'partner0', priority=int(name == 'mcx'))
-                for name, one in old['networks'].items()}  # fmt: skip
+    networks = {name: dict(one or {}, interface_name='eth0' if name == 'mcx' else 'partner0', priority=int(name == 'mcx'))
+                for name, one in own_networks(old).items()}  # fmt: skip
     compose['services']['client-a'] = dict(
         image=androidlab.REDROID, hostname='client-a', privileged=True, networks=networks,
         depends_on=old['depends_on'], tmpfs=['/sys/class/power_supply'],
@@ -102,10 +112,11 @@ class Device(androidlab.Device):
             time.sleep(1)
         shown = self.shell('ip -4 addr show eth0')
         first = next(address for address in self.addresses if address.split('/')[0] + '/' in shown)
-        other = next(address for address in self.addresses if address != first)
-        subnet = ipaddress.ip_interface(other)
-        self.shell(f'ip addr replace {other} dev partner0; ip link set partner0 up; '
-                   f'ip route replace {subnet.network} dev partner0 src {subnet.ip} table eth0')  # fmt: skip
+        for other in self.addresses:
+            if other != first:
+                subnet = ipaddress.ip_interface(other)
+                self.shell(f'ip addr replace {other} dev partner0; ip link set partner0 up; '
+                           f'ip route replace {subnet.network} dev partner0 src {subnet.ip} table eth0')  # fmt: skip
         self.serial = f'{first.split("/")[0]}:5555'
         super().connect(timeout)
 

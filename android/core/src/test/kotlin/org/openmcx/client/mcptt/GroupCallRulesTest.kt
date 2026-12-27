@@ -196,6 +196,11 @@ class GroupCallRulesTest {
         assertEquals("sip:g@x", Regroup.callKeyGroup("sip:g@x", none, emptyList()) { true })
         val regroup = mapOf("sip:rg@x" to Regroup("create", "sip:rg@x", "sip:pre@x", listOf("sip:g@x")))
         assertEquals("sip:pre@x", Regroup.callKeyGroup("sip:rg@x", regroup, listOf("sip:t@x")) { true })
+        // A constituent of a regroup using a preconfigured group: that group's GMK once held (TS 33.180 §7.3.11).
+        val known = mapOf("sip:rg@x" to Regroup("create", "sip:rg@x", "sip:pre@x", groups = listOf("sip:g@x", "sip:h@x")))
+        assertEquals("sip:pre@x", Regroup.callKeyGroup("sip:g@x", known, emptyList()) { true })
+        assertEquals("sip:g@x", Regroup.callKeyGroup("sip:g@x", known, emptyList()) { false })
+        assertEquals("sip:i@x", Regroup.callKeyGroup("sip:i@x", known, emptyList()) { true })
     }
 
     /** TS 24.379 §11.1.1.2.1.1 (200 (OK)) step 2 a), TS 33.180 §7.2.4.2: the PCK of a first-to-answer call comes from an invitee. */

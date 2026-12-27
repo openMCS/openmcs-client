@@ -313,7 +313,9 @@ class McpttService(
         r.created = { regroup ->
             val keyGroup = Regroup.keyGroup(regroup.uri, mapOf(regroup.uri to regroup))
             if (protectedMedia) scope.launch { withContext(NonCancellable) { obtainGroupKey(keyGroup) } }
+            switchCallKeys()
         }
+        r.removed = { switchCallKeys() }
     }
 
     /** The pre-established session (TS 24.379 §8): calls go over it while it is usable (McpttPreSession.kt). */
@@ -589,6 +591,7 @@ class McpttService(
         tx.respond(200)
         event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
         rekeyCalls(group, key)
+        switchCallKeys()
         if (document != null) documentKeys(keys, gms, group, document)
     }
 
@@ -667,6 +670,28 @@ class McpttService(
                 if (keys.addGroupKey(key)) event("call ${call.id}: re-keyed with the GMK %08x of $group".format(key.csbId))
             } catch (e: Exception) {
                 event("call ${call.id}: GMK %08x of $group not taken: ${e.message}".format(key.csbId))
+            }
+        }
+    }
+
+    /**
+     * TS 24.380 §13.3.3 1. A) and 2. A): a call of a constituent group becomes part of a regroup's call, or leaves it, and
+     * sends under the GMK of its key group now ([callKeyGroupOf]); it still opens media under the earlier one.
+     */
+    private fun switchCallKeys() {
+        for (call in _calls.value) {
+            val group = call.groupId ?: continue
+            if (call.state == "released" || call.type == CallType.ADHOC) continue
+            val keys = call.media?.protection as? CallProtection.Group ?: continue
+            val keyGroup = callKeyGroupOf(group)
+            if (keyGroup == (call.securityGroup ?: group)) continue
+            val key = groupKeys.active(keyGroup) ?: continue
+            try {
+                keys.useGroupKey(key)
+                call.securityGroup = keyGroup.takeIf { it != group }
+                event("call ${call.id}: sends under the GMK %08x of $keyGroup now".format(key.csbId))
+            } catch (e: Exception) {
+                event("call ${call.id}: GMK %08x of $keyGroup not taken: ${e.message}".format(key.csbId))
             }
         }
     }

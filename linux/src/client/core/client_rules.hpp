@@ -698,6 +698,17 @@ template <class Lookup> std::string key_group(const std::string &group, Lookup p
 }
 
 //------------------------------------------------------------------------------
+// TS 24.380 clause 13.3.3 item 2. A) with TS 33.180 clause 7.3.11: the group whose GMK keys a call of a constituent
+// group that is part of a regroup using a preconfigured group: that preconfigured group. regroups: the preconfigured
+// group and the constituent groups of each regroup this client was told of. Empty for a group in none.
+using RegroupKeys = std::vector<std::pair<std::string, std::vector<std::string>>>;
+inline std::string regrouped_key_group(const std::string &group, const RegroupKeys &regroups) {
+  for (const auto &[preconfigured, groups] : regroups)
+    if (std::find(groups.begin(), groups.end(), group) != groups.end()) return preconfigured;
+  return {};
+}
+
+//------------------------------------------------------------------------------
 // TS 24.281 clauses 22.2.2.1.1 (2xx step 3) and 22.2.2.1.2 step 8 (TS 24.379 clauses 17.2.2.1.1 and 17.2.2.1.2 step
 // 7) with TS 33.180 clause 5.7: "if the <preconfigured-group-id> element received [...], shall use the security
 // related information from the group configuration associated with the received preconfigured group identity". The

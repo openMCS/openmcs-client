@@ -16,6 +16,8 @@ namespace mcx {
 void Client::regroup_notified(const Regroup &regroup) {
   // TS 24.379 clause 16.2.1.3 step 3: a notice naming users is a user regroup (clause 16.3.1.3), and
   // step 4: the client is affiliated with the regroup either way.
+  const auto in_call = call_group_.empty() ? group() : call_group_;
+  const auto keyed_before = call_key_group_of(in_call);
   if (regroup.action == "create") {
     // The count records repeated notices, such as the copy of TS 24.379 clause 10.1.2.4.1 step
     // 4c-ii sent when a call is attempted on a constituent group.
@@ -35,6 +37,12 @@ void Client::regroup_notified(const Regroup &regroup) {
   status_["regroups"] = regroups_;
   // TS 33.180 clauses 7.3.11 and 7.3.12: the GMK of the regroup's preconfigured group is obtained for its calls.
   update_key_subscriptions();
+  // A call of a constituent group becomes part of the regroup's call, or leaves it, and changes its key (TS 24.380 clause
+  // 13.3.3 items 1. A) and 2. A)); a GMK received later is taken by group_key_notify. Received media is opened under
+  // the earlier key as well (ProtectedCall::set_group).
+  if (protected_media() && !dialog_.empty() && call_type_ != "adhoc" && !private_media() &&
+      call_key_group_of(in_call) != keyed_before)
+    (void)select_call_key(in_call);
   event("regroup_notification", {{"regroup", regroup.regroup_uri},
                                  {"action", regroup.action},
                                  {"groups", regroup.groups},

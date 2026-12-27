@@ -227,17 +227,26 @@ std::string Client::key_group_of(const std::string &call_group) const {
 // TS 24.380 clause 13.3.3: item 1. A) "in an on-network group call of an MCPTT group which is not a constituent MCPTT
 // group of a temporary MCPTT group" the group's GMK; item 2. A) "which is a constituent MCPTT group of a temporary
 // MCPTT group": "the GMK and GMK-ID of the temporary MCPTT group", once received. Until it is, the constituent's own.
+// A regroup using a preconfigured group is keyed with that group's GMK (TS 33.180 clause 7.3.11), also for a call of a
+// constituent group that is part of it.
 std::string Client::call_key_group_of(const std::string &call_group) const {
   const auto key_group = key_group_of(call_group);
   if (key_group != call_group) return key_group; // a regroup using a preconfigured group (TS 33.180 7.3.11, 7.3.12)
-  const auto temporary = mcptt_temporary_of_.find(call_group);
-  if (temporary == mcptt_temporary_of_.end()) return key_group;
-  try {
-    (void)gmk_for(temporary->second);
-    return temporary->second;
-  } catch (const std::exception &) {
-    return key_group;
-  }
+  std::vector<std::string> candidates;
+  if (const auto temporary = mcptt_temporary_of_.find(call_group); temporary != mcptt_temporary_of_.end())
+    candidates.push_back(temporary->second);
+  client_rules::RegroupKeys regroups;
+  for (const auto &[tgi, regroup] : regroups_.items())
+    regroups.emplace_back(regroup.value("preconfigured", std::string{}), regroup.value("groups", std::vector<std::string>{}));
+  if (const auto preconfigured = client_rules::regrouped_key_group(call_group, regroups); !preconfigured.empty())
+    candidates.push_back(preconfigured);
+  for (const auto &candidate : candidates) try {
+      (void)gmk_for(candidate);
+      return candidate;
+    } catch (const std::exception &) {
+      // not received yet
+    }
+  return key_group;
 }
 
 //------------------------------------------------------------------------------

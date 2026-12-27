@@ -210,6 +210,15 @@ open class CallProtection(
         /** The GMK-ID media is sent under now. */
         val gmkId get() = sending().key.csbId
 
+        /** The groups of the GMKs to send under ([useGroupKey]); null while the call has had GMKs of one group only. */
+        private var groups: List<String>? = null
+
+        /** The call changes to the GMK [key] of another group: it sends under that group's GMKs only from now on. */
+        fun useGroupKey(key: KeyMessage) = synchronized(epochs) {
+            addGroupKey(key)
+            groups = key.properties?.groups
+        }
+
         /** The GMK-IDs held for the call. */
         val gmkIds: List<Long> get() = synchronized(epochs) { epochs.keys.toList() }
 
@@ -219,7 +228,8 @@ open class CallProtection(
          */
         private fun sending(): Epoch = synchronized(epochs) {
             val at = now()
-            epochs.values.filter { it.activation <= at && inUse(it.key) }.maxByOrNull { it.activation } ?: epochs.getValue(gmk.csbId)
+            epochs.values.filter { it.activation <= at && inUse(it.key) && (groups == null || it.key.properties?.groups == groups) }
+                .maxByOrNull { it.activation } ?: epochs.getValue(gmk.csbId)
         }
 
         /**

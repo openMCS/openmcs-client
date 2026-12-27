@@ -70,10 +70,12 @@ data class Regroup(val action: String, val uri: String, val preconfigured: Strin
         /**
          * TS 24.380 §13.3.3: 1. A) a call on a group that is no constituent of a temporary group under the group's own GMK
          * ([keyGroup]); 2. A) on a constituent of one ([temporary], its document's <on-network-regrouped>), under the
-         * temporary group's GMK once received ([held]), until then the constituent's own.
+         * temporary group's GMK once received ([held]), until then the constituent's own. A regroup using a preconfigured
+         * group is keyed with that group's GMK (TS 33.180 §7.3.11), also for a call of a constituent that is part of it.
          */
         fun callKeyGroup(group: String, regroups: Map<String, Regroup>, temporary: List<String>, held: (String) -> Boolean): String =
-            keyGroup(group, regroups).takeIf { it != group } ?: temporary.firstOrNull(held) ?: group
+            keyGroup(group, regroups).takeIf { it != group }
+                ?: (temporary + regroups.values.filter { group in it.groups }.map { keyGroup(it.uri, regroups) }).firstOrNull(held) ?: group
 
         fun parse(text: String): Regroup {
             val root = Xml.parse(text)
@@ -163,6 +165,9 @@ class Regroups(private val client: McxClient) {
      */
     @Volatile var created: (Regroup) -> Unit = {}
 
+    /** A regroup notified removed (§16.2.1.4): the calls of its constituent groups go back to their own GMK. */
+    @Volatile var removed: () -> Unit = {}
+
     /** §16.2.1.1 (create, groups), §16.3.1.1 (create, users) and §16.2.1.2 (remove: only the identity and the action). */
     suspend fun request(action: String, uri: String, preconfigured: String? = null, groups: List<String> = emptyList(),
                         users: List<String> = emptyList()): ProcedureResult {
@@ -214,7 +219,7 @@ class Regroups(private val client: McxClient) {
         if (regroup.action == "create") regroup.preconfigured?.takeIf { it !in client.groupDocuments }?.let { group ->
             client.scope.launch { runCatching { client.refreshGroupDocument(group) } }
         }
-        if (regroup.action == "create") created(regroup) else client.temporaryGroupRemoved(regroup.uri)
+        if (regroup.action == "create") created(regroup) else { client.temporaryGroupRemoved(regroup.uri); removed() }
         return true
     }
 

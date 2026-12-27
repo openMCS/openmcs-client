@@ -563,6 +563,11 @@ void test_call_key_group() {
   };
   check(key_group("sip:regroup@x", preconfigured) == "sip:pre@x", "a regroup is keyed with its preconfigured group");
   check(key_group("sip:monitored@x", preconfigured) == "sip:monitored@x", "a monitored group with its own GMK");
+  using mcx::client_rules::regrouped_key_group;
+  const mcx::client_rules::RegroupKeys regroups = {{"sip:other@x", {}}, {"sip:pre@x", {"sip:n@x", "sip:s@x"}}};
+  check(regrouped_key_group("sip:s@x", regroups) == "sip:pre@x", "13.3.3 2. A): a constituent group of a regroup");
+  check(regrouped_key_group("sip:e@x", regroups).empty(), "13.3.3 1. A): a group in no regroup");
+  check(regrouped_key_group("sip:s@x", {}).empty(), "13.3.3 1. A): the regroup removed");
   check(key_group("sip:broadcast@x", preconfigured) == "sip:broadcast@x", "a broadcast group with its own GMK");
   struct Key {
     std::string group;
