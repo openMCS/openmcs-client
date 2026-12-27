@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI stage 2, code style and lint (docs/CI.md): formatting and lint of the files a pull request changes, measured
+# against its base, so that the existing backlog does not fail every pull request.
+#
+#   tools/ci/static BASE      on a checkout of the pull request; needs the openmcx-lint:0.3 image (tools/ci/tool-image lint)
+#
+# The changed files are those of the working tree against BASE (uncommitted changes count too, for a run by hand).
+#
+#   format   clang-format (linux/src), gofmt (dispatcher, agent) and ruff format (Python): fails on a file the pull
+#            request adds unformatted, or one that was formatted at BASE and no longer is
+#   lint     clang-tidy (linux/src), ruff and linux/tools/check-names.py (Python), at the pull request and at BASE, compared
+#            by openmcs-server's tools/ci/compare-findings.py: new findings are warnings; with CI_LINT_ENFORCE=1 they fail
+#
+# OPENMCS_SERVER: the openmcs-server checkout (default: ../openmcs-server beside this repository). Output in
+# artifacts/ci/static/. OpenMCS build tooling, no 3GPP behaviour.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+base=${1:?usage: tools/ci/static BASE}
+server=$(cd "${OPENMCS_SERVER:-../openmcs-server}" && pwd)
+out=$PWD/artifacts/ci/static
+rm -rf "$out"; mkdir -p "$out/head" "$out/base"
+status=0
+
+{ git diff --name-only --diff-filter=AMR "$base"; git ls-files --others --exclude-standard; } | sort -u > "$out/changed.list"
+echo "changed files: $(wc -l < "$out/changed.list")"
+
+# The base in a temporary worktree.
+basedir=$PWD/artifacts/ci/base-tree
+rm -rf "$basedir"; git worktree prune
+trap 'git worktree remove --force "$basedir" >/dev/null 2>&1 || true' EXIT
+git worktree add --detach --quiet "$basedir" "$base"
+
+check() { # tree, output directory: the checks of the changed files as they are in that tree
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$1:/src:ro" -v "$PWD/linux:/config:ro" -v "$server:/openmcx-server:ro" \
+    -v "$out/changed.list:/changed.list:ro" -v "$2:/out" -w /src openmcx-lint:0.3 bash -c '
+set -uo pipefail
+list() { grep -E "$1" /changed.list | while read -r f; do [ ! -f "$f" ] || echo "$f"; done; }
+mapfile -t cpp < <(list "^linux/src/.*\.(cpp|hpp)$"); mapfile -t tidy < <(list "^linux/src/.*\.cpp$")
+mapfile -t go < <(list "^(dispatcher|agent)/.*\.go$"); mapfile -t py < <(list "\.py$")
+: > /out/format.txt; : > /out/cpp.txt; : > /out/py.txt; : > /out/py-names.txt
+if [ ${#cpp[@]} -gt 0 ]; then
+  clang-format --dry-run --Werror "${cpp[@]}" 2>&1 | grep clang-format-violations | cut -d: -f1 >> /out/format.txt
+fi
+[ ${#go[@]} -eq 0 ] || gofmt -l "${go[@]}" >> /out/format.txt
+if [ ${#py[@]} -gt 0 ]; then
+  ruff format --no-cache --config /config/ruff.toml --check --output-format concise "${py[@]}" 2>/dev/null \
+    | sed -n "s/:[0-9]*:[0-9]*: unformatted:.*//p" >> /out/format.txt
+  ruff check --no-cache --config /config/ruff.toml --quiet --output-format concise "${py[@]}" > /out/py.txt 2>&1
+  [ $? -le 1 ] || { cat /out/py.txt; exit 2; }
+  python3 /config/tools/check-names.py "${py[@]}" > /out/py-names.txt
+fi
+if [ ${#tidy[@]} -gt 0 ]; then
+  cmake -S linux -B /tmp/lint-build -DOPENMCX_SERVER_DIR=/openmcx-server -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+    -DCMAKE_BUILD_TYPE=Debug > /out/cmake.log 2>&1 || { tail -20 /out/cmake.log; exit 2; }
+  # In linux/, where run-clang-tidy finds .clang-tidy; it exits 1 on findings too, so a run that checked nothing is told
+  # by its message.
+  (cd linux && run-clang-tidy -quiet -p /tmp/lint-build "${tidy[@]#linux/}") > /out/cpp.txt 2> /out/tidy.log
+  ! grep -hE "No checks enabled|Unable to run clang-tidy" /out/cpp.txt /out/tidy.log || exit 2
+fi
+LC_ALL=C sort -u -o /out/format.txt /out/format.txt
+'
+}
+check "$PWD" "$out/head"
+check "$basedir" "$out/base"
+
+LC_ALL=C comm -23 "$out/head/format.txt" "$out/base/format.txt" > "$out/format-new.txt"
+if [ -s "$out/format-new.txt" ]; then
+  while read -r file; do
+    if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error file=$file::not formatted (docs/CI.md)"; else echo "not formatted: $file"; fi
+  done < "$out/format-new.txt"
+  echo "format: $(wc -l < "$out/format-new.txt") file(s) not formatted"
+  status=1
+else
+  echo "format: ok ($(wc -l < "$out/head/format.txt") changed file(s) were already unformatted at the base)"
+fi
+
+enforce=(--warn-only); [ "${CI_LINT_ENFORCE:-0}" != 1 ] || enforce=()
+python3 "$server/tools/ci/compare-findings.py" "${enforce[@]}" "$out/head" "$out/base" > "$out/lint.txt" || status=1
+grep -v '^Go ' "$out/lint.txt" | head -80
+exit $status

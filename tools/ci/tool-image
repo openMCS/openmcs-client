@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# Build an image the CI works in, from openmcs-server's docker/bake.hcl with the base image it pins (docs/CI.md).
+#
+#   tools/ci/tool-image dev [26.04|24.04]      openmcx-dev:0.7, or openmcx-dev:0.7-ubuntu24.04
+#   tools/ci/tool-image lint                   openmcx-lint:0.3
+#
+# In a GitHub workflow the layers are kept in GitHub's cache. OPENMCS_SERVER: the openmcs-server checkout (default:
+# ../openmcs-server beside this repository). OpenMCS build tooling, no 3GPP behaviour.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+cd "${OPENMCS_SERVER:-../openmcs-server}"
+target=${1:-}; release=${2:-26.04}
+case "$target:$release" in
+  dev:26.04|lint:26.04) tag=openmcx-dev:0.7 ;;
+  dev:24.04) tag=openmcx-dev:0.7-ubuntu24.04 ;;
+  *) echo "usage: tools/ci/tool-image dev [26.04|24.04] | lint" >&2; exit 2 ;;
+esac
+base=$(python3 -c 'import json, sys; print(json.load(open("dependencies/lock.json"))["base_images"][sys.argv[1]])' "$release")
+options=(--set "*.args.BASE_IMAGE=$base" --set "dev.args.UBUNTU=$release" --set "dev.tags=$tag")
+if [ -n "${GITHUB_ACTIONS:-}" ]; then
+  options+=(--set "*.cache-from=type=gha,scope=dev-$release" --set "dev.cache-to=type=gha,scope=dev-$release,mode=max")
+  [ "$target" != lint ] || options+=(--set "lint.cache-from=type=gha,scope=lint" --set "lint.cache-to=type=gha,scope=lint,mode=max")
+fi
+docker buildx bake -f docker/bake.hcl "$target" --load "${options[@]}"
+[ -z "${GITHUB_ACTIONS:-}" ] || docker buildx prune --all --force > /dev/null

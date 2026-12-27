@@ -13,7 +13,7 @@ mode=${1:-write}
 mkdir -p artifacts/lint
 git ls-files 'src/*.cpp' 'src/*.hpp' > artifacts/lint/cpp.list
 git ls-files '*.py' > artifacts/lint/py.list
-docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src openmcx-lint:0.1 bash -c '
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/src" -w /src openmcx-lint:0.3 bash -c '
 set -euo pipefail
 cpp=$(cat artifacts/lint/cpp.list); py=$(cat artifacts/lint/py.list)
 if [ "$1" = --check ]; then

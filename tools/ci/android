@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI stage 5, the Android client (docs/CI.md): the unit tests of core and app and the debug APK, then Android lint.
+#
+#   tools/ci/android
+#
+# A failing test or build fails the stage. Android lint is reported only, while it has a backlog; with
+# CI_LINT_ENFORCE=1 its errors fail. The reports are in android/{core,app}/build/reports/. OpenMCS build tooling,
+# no 3GPP behaviour.
+set -uo pipefail
+cd "$(dirname "$0")/../../android" || exit 1
+tools/gradle-docker.sh :core:test :app:testDebugUnitTest :app:assembleDebug --continue || exit 1
+python3 - <<'PY' || exit 1
+import glob
+import sys
+import xml.etree.ElementTree as ET
+
+for module in ("core", "app"):
+    suites = [ET.parse(path).getroot() for path in glob.glob(f"{module}/build/test-results/*/*.xml")]
+    tests, failed, skipped = (sum(int(s.get(k, 0)) for s in suites for k in keys)
+                              for keys in (("tests",), ("failures", "errors"), ("skipped",)))
+    print(f"unit tests {module}: {tests} run, {failed} failed, {skipped} skipped")
+    if not tests:
+        sys.exit(f"no test results of {module}")
+PY
+lint=0
+tools/gradle-docker.sh :app:lintDebug > /tmp/android-lint.log 2>&1 || lint=1
+report=app/build/reports/lint-results-debug.xml
+[ -f "$report" ] || { tail -40 /tmp/android-lint.log; echo "Android lint did not run"; exit 1; }
+python3 - "$report" <<'PY'
+import collections
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+issues = ET.parse(sys.argv[1]).getroot().findall("issue")
+print("Android lint:", ", ".join(f"{n} {s}" for s, n in collections.Counter(i.get("severity") for i in issues).items()) or "ok")
+for issue in issues:
+    if issue.get("severity") in ("Error", "Fatal"):
+        place = issue.find("location")
+        file, line = "android/" + place.get("file").split("/android/")[-1], place.get("line", "1")
+        text = f"{issue.get('id')}: {issue.get('message')}"
+        print(f"::warning file={file},line={line}::{text}" if os.environ.get("GITHUB_ACTIONS") else f"  {file}:{line}: {text}")
+PY
+[ "$lint" -eq 0 ] || [ "${CI_LINT_ENFORCE:-0}" != 1 ]

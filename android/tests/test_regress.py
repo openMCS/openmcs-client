@@ -38,7 +38,7 @@ class Table(unittest.TestCase):
         names = [u["name"] for u in regress.UNITS]
         self.assertEqual(len(names), len(set(names)))
         for name in names:
-            self.assertRegex(name, r"^[a-z0-9-]{1,24}$")
+            self.assertRegex(name, r"^[a-z0-9-]{1,32}$")
 
     def test_service_tags(self):
         for u in regress.UNITS:
@@ -57,7 +57,8 @@ class Selection(unittest.TestCase):
         self.assertEqual(sorted(order), sorted(u["name"] for u in regress.UNITS))
 
     def test_tags_names_and_exact(self):
-        self.assertEqual({u["name"] for u in regress.select("protected")}, {"protected"})
+        self.assertEqual({u["name"] for u in regress.select("protected")}, {"protected", "pre-established-protected"})
+        self.assertEqual([u["name"] for u in regress.select("=protected")], ["protected"])
         mcvideo = {u["name"] for u in regress.select("mcvideo")}
         self.assertEqual(mcvideo, {u["name"] for u in regress.UNITS if "mcvideo" in u["tags"]})
         # "mcdata" is a tag and a unit: =mcdata selects the unit alone.

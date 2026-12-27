@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI stage 6, the lab tooling (docs/CI.md): the Python tests of the Android lab and its regression runner, the runner's
+# unit table, and every Python file of the repository compiled. No lab is started.
+#
+#   tools/ci/lab-tooling
+#
+# OpenMCS build tooling, no 3GPP behaviour.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+export PYTHONDONTWRITEBYTECODE=1
+git ls-files -z '*.py' | xargs -0 python3 -c '
+import sys
+for path in sys.argv[1:]:
+    compile(open(path, encoding="utf-8").read(), path, "exec")
+print(f"compiled: {len(sys.argv) - 1} Python files")'
+(cd android && python3 -m unittest tests/test_*.py)
+echo "regression units: $(android/tools/regress.py --list | grep -c ' run: ')"

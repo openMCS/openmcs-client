@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# Run a git check of openmcs-server's tools/ci on this repository's commits (docs/CI.md), so that both repositories use
+# one contributor licence agreement list and one copy of the check.
+#
+#   tools/ci/server-tool cla BASE [HEAD]       every contributor covered by a contributor licence agreement
+#   tools/ci/server-tool push-base BEFORE      the base of a push to main
+#
+# OPENMCS_SERVER: the openmcs-server checkout (default: ../openmcs-server beside this repository). The scripts change to
+# their own repository, so GIT_DIR points their git commands at this one. OpenMCS build tooling, no 3GPP behaviour.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+server=$(cd "${OPENMCS_SERVER:-../openmcs-server}" && pwd)
+case "${1:-}" in
+  cla|push-base) tool=$1; shift ;;
+  *) echo "usage: tools/ci/server-tool cla BASE [HEAD] | push-base BEFORE" >&2; exit 2 ;;
+esac
+GIT_DIR=$(git rev-parse --absolute-git-dir)
+export GIT_DIR
+exec "$server/tools/ci/$tool" "$@"
