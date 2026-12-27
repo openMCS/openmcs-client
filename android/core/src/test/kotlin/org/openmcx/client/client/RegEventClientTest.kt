@@ -191,4 +191,27 @@ class RegEventClientTest {
         assertTrue(client.status.value.regSubscribed)
         client.stop()
     }
+
+    /**
+     * A flow that closes while a request waits for its answer: the start-up ends then, not at the request's transaction
+     * timeout (32 s), and the client is on a new flow at once.
+     */
+    @Test
+    fun aRequestUnansweredWhenTheFlowClosesDoesNotDelayTheNextFlow() = runBlocking {
+        val cores = CopyOnWriteArrayList<Core>()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val client = McxClient(scope, config(), noHttp, connector = { _, _ ->
+            val first = cores.isEmpty()
+            val unanswered = { request: SipRequest -> first && request.method == "PUBLISH" }
+            Core(statusFor = { if (unanswered(it)) 500 else null }, holdFor = unanswered).also { cores += it }
+        })
+        client.tokens = tokens()
+        client.serviceProtection = mapOf("mcptt" to (false to false))
+        client.start()
+        waitFor("PUBLISH unanswered") { cores.isNotEmpty() && cores[0].requests.any { it.method == "PUBLISH" } }
+        client.reconnect("test")
+        waitFor("a new flow", 5) { cores.size >= 2 }
+        waitFor("ready on the new flow") { client.status.value.phase == "ready" }
+        client.stop()
+    }
 }

@@ -7,6 +7,7 @@ package org.openmcx.client.sip
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
@@ -331,11 +332,24 @@ class UserAgent(
                 credentialed(made)
                 flow.send(wire)
             }
-            return withTimeout(transactionTimeoutMs) { tx.final.await() }
+            return finalResponse(tx, flow)
         } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
             throw SipTimeout("${request.method} ${request.uri}: no final response")
         } finally {
             clients.remove(key)
+        }
+    }
+
+    /**
+     * The final response to [tx], sent on [flow]. A closed flow brings none any more: the transaction fails then (RFC
+     * 3261 §17.1.4, a transport error), not at its timeout, so that a client that lost its flow starts again at once.
+     */
+    private suspend fun finalResponse(tx: ClientTx, flow: SipFlow): SipResponse = withTimeout(transactionTimeoutMs) {
+        select {
+            tx.final.onAwait { it }
+            flow.closed.onAwait { cause ->
+                throw SipFlow.FlowClosed("${tx.request.method} ${tx.request.uri}: flow closed: ${cause?.message ?: "locally"}")
+            }
         }
     }
 
@@ -353,7 +367,7 @@ class UserAgent(
         clients[key] = tx
         try {
             flow.send(cancel)
-            withTimeout(transactionTimeoutMs) { tx.final.await() }
+            finalResponse(tx, flow)
         } catch (_: Exception) {
         } finally {
             clients.remove(key)
