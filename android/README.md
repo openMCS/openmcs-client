@@ -196,6 +196,10 @@ brings it back with the sign-in kept. A stay lasts over a restart of the app: it
 in `provisioning/migration.json`, encrypted as `bundle.json`, until the return, a log-off or a new profile. After a
 log-off in the partner system and a restart of the app the user signs in again in their own system.
 
+**Limitation:** the app does not use IMS AKA in a partner system. It registers there by SIP digest, which it does not use
+on mobile data, so migration needs Wi-Fi or Ethernet, also for a user whose card registers by IMS AKA at home (that case
+is not tested).
+
 The addresses come from the user profile and the identities from the ID token. What no document gives is in the
 bundle's `partners.<domain>`, a JSON merge patch (RFC 7396) on the configuration derived for that system:
 
