@@ -175,6 +175,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Android runtime of the screenshot tests (pinned, cached)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/ci/android-runtime
+          key: android-runtime-${{ hashFiles('tools/ci/android-runtime.sha256') }}
       - name: Unit tests, debug APK, Android lint
         run: |
           set +e

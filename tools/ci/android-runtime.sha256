@@ -1,0 +1,7 @@
+# The Android runtime the app's screenshot tests run on (Robolectric, ShowcaseShots.kt), as tools/ci/android fetches it from
+# Maven Central: SHA-256 and path. It follows from the Robolectric version (android/gradle/libs.versions.toml) and the
+# SDK of the tests; after a change of either, list the files under robolectric-home in the volume mcx-android-gradle.
+06c4c8602d6db7486266a982bc55834ed6dfebd62a0b88daca204139ecf142cb  org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.jar
+8ce6b7116310dfe1244569cb2fe78dac33cc30b22e3fc17bc60274058bbd4336  org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.jar.sha512
+b51e5e8fe3fc690b677d8468fd5defdf4bdaf0e71641572a55ff94dde8cb92e3  org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.pom
+7717d30f9b6d848a301388623b53a9c51da90494ebad28fa22d009d9a5a22d71  org/robolectric/android-all-instrumented/15-robolectric-13954326-i7/android-all-instrumented-15-robolectric-13954326-i7.pom.sha512
