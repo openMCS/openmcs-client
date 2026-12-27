@@ -213,6 +213,20 @@ class McpttPreSessionTest {
         assertTrue(lab.service.preSession.usable)
     }
 
+    /** §6.2.4.2 step 9): a user who migrates leaves the call by a REFER "BYE" that says so. */
+    @Test fun theCallLeftToMigrate() = runBlocking {
+        val lab = established()
+        val call = async(Dispatchers.Default) { lab.service.groupCall(group) }
+        waitFor("REFER") { lab.core.requests.any { it.method == "REFER" } }
+        sendControl(lab, connect(McpcSessionType.PREARRANGED, group = group))
+        call.await()
+        lab.client.logOff(migrating = true)
+        val leave = lab.core.requests.last { it.method == "REFER" }
+        assertEquals("<$callIdentity;method=BYE>", leave.headers["Refer-To"])
+        assertEquals("SIP;cause=200;text=\"User migration\"", leave.headers["Reason"])
+        lab.client.stop()
+    }
+
     @Test fun aGroupCallGoesByReferAndIsConfirmedByConnect() = runBlocking {
         val lab = established()
         val call = async(Dispatchers.Default) { lab.service.groupCall(group) }

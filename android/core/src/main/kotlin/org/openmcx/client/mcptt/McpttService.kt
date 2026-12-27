@@ -2320,6 +2320,7 @@ class McpttService(
                 call.media?.releaseCall() // TS 24.380 §6.2.4.7.2
                 val bye = ua.inDialog(dialog, "BYE")
                 if (call.type == CallType.ADHOC && call.outgoing && releaseAll) bye.headers.add("Reason", "SIP;cause=200;text=\"User requested release\"")
+                else if (client.leavingToMigrate) bye.headers.add("Reason", USER_MIGRATION) // §6.2.4.1 step 4)
                 runCatching { withTimeoutOrNull(5_000) { ua.send(bye, dialog) } }
                 release(call, "released")
             }
@@ -2446,12 +2447,15 @@ class McpttService(
 
     /** The user logs off: every call is left (BYE, or CANCEL while calling), as by hang-up. */
     override suspend fun logOff() {
-        _calls.value.forEach { call -> runCatching { hangup(call) }.onFailure { release(call, "logged off") } }
+        // A migrating user leaves an ad hoc group call; it goes on for the others.
+        _calls.value.forEach { call -> runCatching { hangup(call, releaseAll = !client.leavingToMigrate) }.onFailure { release(call, "logged off") } }
         preSession.logOff()
         endGroupKeySubscriptions()
     }
 
     companion object {
+        /** TS 24.379 §6.2.4.1 step 4), §6.2.4.2 step 9): the Reason (RFC 3326) of a user who leaves a call to migrate. */
+        const val USER_MIGRATION = "SIP;cause=200;text=\"User migration\""
         /** How often the duration of a private call without floor control is checked against its limit. */
         const val DURATION_CHECK_MS = 250L
         /** How often a PTT press made during the call setup looks whether the floor control has started ([pttPress]). */

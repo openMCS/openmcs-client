@@ -125,10 +125,36 @@ void Client::return_command(const std::string &reason) {
 //------------------------------------------------------------------------------
 // Helper: log off here (the calls end with it), and go on in another system once that is done, or after five seconds.
 void Client::leave_for(Json next) {
+  leaving_to_migrate_ = next["mcptt"].contains("migration");
   leaving_for_ = std::move(next);
   if (logged_off_) return leave_when_logged_off();
-  log_off_command();
   schedule_after(5000, [this] { leave_when_logged_off(); });
+  // The call first: the BYE goes along the call's route and the PUBLISH that logs off along another, so the server may
+  // get the PUBLISH first; it then no longer knows who leaves the call, nor why.
+  if (!dialog_.empty()) {
+    release();
+    if (call_over_pre_session())
+      pre_session_leave();
+    else
+      sip_.bye(dialog_, {}, migration_reason());
+  }
+  log_off_when_left(100);
+}
+
+//------------------------------------------------------------------------------
+// Helper: logs off once the call has ended, or after `waits` looks 20 ms apart.
+void Client::log_off_when_left(unsigned waits) {
+  if (logged_off_ || !leaving_for_) return;
+  if (dialog_.empty() || waits == 0) return log_off_command();
+  schedule_after(20, [this, waits] { log_off_when_left(waits - 1); });
+}
+
+//------------------------------------------------------------------------------
+// TS 24.379 clauses 6.2.4.1 step 4 and 6.2.4.2 step 9: the Reason header field (RFC 3326) of the BYE, or of the REFER
+// over the pre-established session, with which a migrating user leaves a call; none otherwise.
+std::vector<SipHeader> Client::migration_reason() const {
+  if (!leaving_to_migrate_) return {};
+  return {{"Reason", "SIP;cause=200;text=\"User migration\""}};
 }
 
 //------------------------------------------------------------------------------

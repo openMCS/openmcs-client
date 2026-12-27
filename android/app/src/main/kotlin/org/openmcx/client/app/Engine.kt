@@ -567,7 +567,7 @@ object Engine {
                 val own = c.config.idms
                 provisioning.saveStay(Migration.Stay(next, c.tokens?.let { StoredSession.encode(it, own.issuer, own.clientId) },
                     StoredSession.encode(tokens, config.idms.issuer, config.idms.clientId)))
-                leave(c)
+                leave(c, migrating = true)
                 restart(context, tokens)
             } catch (e: Exception) {
                 c.reportError("migration to $domain: ${e.message ?: e}")
@@ -603,9 +603,9 @@ object Engine {
     }
 
     /** The log-off in the system left, unless done already; its servers may be out of reach, so not for longer than 5 s. */
-    private suspend fun leave(c: McxClient) {
+    private suspend fun leave(c: McxClient, migrating: Boolean = false) {
         if (c.status.value.loggedOff) return
-        kotlinx.coroutines.withTimeoutOrNull(LEAVE_MS) { runCatching { c.logOff() }.onFailure { log.add("log-off: ${it.message}") } }
+        kotlinx.coroutines.withTimeoutOrNull(LEAVE_MS) { runCatching { c.logOff(migrating) }.onFailure { log.add("log-off: ${it.message}") } }
     }
 
     private const val LEAVE_MS = 5_000L

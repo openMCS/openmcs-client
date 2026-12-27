@@ -769,17 +769,23 @@ class McxClient(
         signInRequest.complete(Unit)
     }
 
+    /** TS 24.379 §6.2.4.1 step 4), §6.2.4.2 step 9): the user leaves the calls to migrate to a partner system. */
+    @Volatile internal var leavingToMigrate = false
+        private set
+
     /**
      * Log off every MC service (TS 24.379, TS 24.281 and TS 24.282 §7.2.1A step 4 and NOTE 3): the calls end and the
      * subscriptions held with the authorisations end (RFC 6665 §4.1.2.3, SUBSCRIBE with Expires 0); each server is
      * sent a PUBLISH for poc-settings with Expires 0 that names the publication in SIP-If-Match and has no body
      * (RFC 3903 §4.5), and removes the affiliations and the binding (§7.3.5). Then the dynamic keys go (the MCVideo CSK,
      * TS 33.180 §9; tokens and KMS key material stay), the client de-registers (no MC service is left, TS 24.229
-     * §5.1.1.6) and the flow closes. Nothing authorises a service again before [logOn].
+     * §5.1.1.6) and the flow closes. Nothing authorises a service again before [logOn]. [migrating]: the user goes to a
+     * partner system, which the calls left say ([leavingToMigrate]).
      */
-    suspend fun logOff() {
+    suspend fun logOff(migrating: Boolean = false) {
         if (loggedOff) throw IllegalStateException("already logged off")
         loggedOff = true
+        leavingToMigrate = migrating
         forgetSession() // the user leaves: a restart of the app does not sign them in again
         logOnRequest = CompletableDeferred()
         housekeeping?.cancel()

@@ -453,6 +453,16 @@ class McpttCallTypesTest {
         lab.client.stop()
     }
 
+    /** §6.2.4.1 step 4): a user who migrates leaves the call, and does not release an ad hoc call for the others. */
+    @Test
+    fun theCallLeftToMigrate() = runBlocking {
+        val lab = start(answer = { r -> ok(r, McpttInfo(sessionType = "adhoc", callingGroupId = "sip:adhoc-1@mcx.test")) })
+        lab.service.adhocCall(emptyList(), criteria = "affiliated:$group")
+        lab.client.logOff(migrating = true)
+        assertEquals("SIP;cause=200;text=\"User migration\"", lab.core.requests.last { it.method == "BYE" }.headers["Reason"])
+        lab.client.stop()
+    }
+
     /**
      * §17.2.2.1.1 step 12: an ad hoc call by criteria carries <call-participants-criterias> and no resource list;
      * §17.2.6.1.1: a modification of its list is a re-INVITE with the mcptt-info as established and the entries with

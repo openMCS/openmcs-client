@@ -175,7 +175,8 @@ Driven by the phone's position: the fused fix, or the debug override `location-p
 
 `tests/migration.py` runs the migration scenario of the server's lab of two systems with the app (redroid, Android 15) as
 the user who migrates: 87 checks passed on 2026-12-27 over TLS with media, floor, confidentiality and integrity
-protection, and in clear SIP. The deauthorisation notification of §7A.2.3 is checked by the unit test only.
+protection, and in clear SIP; 124 checks of the longer scenario (ad hoc calls, the Reason of a call left) the same day in
+clear SIP only. The deauthorisation notification of §7A.2.3 is checked by the unit test only.
 
 | Requirement | Clause | Code | Evidence |
 |---|---|---|---|
@@ -183,6 +184,7 @@ protection, and in clear SIP. The deauthorisation notification of §7A.2.3 is ch
 | The security token of the user's own IdMS, the partner IdMS's tokens for it, no password there | TS 33.180 §5.1.4.2, B.7 | `IdmsClient.securityToken`, `partnerTokens` | `IdmsTest.tokensOfAPartnerSystem` |
 | The configuration in the partner system, the local override; the log-off only with the tokens held | TS 23.280 §10.6.3 | `Migration`, `Engine.migrate` | `MigrationTest`, `tests/migration.py` |
 | REGISTER for migration (token, MCPTT ID in the user's own system, index of the selected profile, encrypted with confidentiality protection; CSK), then the service authorisation; a refusal ends the stay | TS 24.379 §7A.2.1, §7.2.2 | `McxClient.registerForMigration`, `admit` | `MigrationTest.registerForMigrationBeforeTheAuthorisation`, `refusedByThePartnerSystem` |
+| A call left to migrate: the Reason "User migration" in the BYE, or in the REFER "BYE" over the pre-established session; an ad hoc call goes on for the others | TS 24.379 §6.2.4.1 step 4), §6.2.4.2 step 9) | `McxClient.leavingToMigrate`, `McpttService.hangup`, `McpttPreSession.leave` | `McpttCallTypesTest.theCallLeftToMigrate`, `McpttPreSessionTest.theCallLeftToMigrate` |
 | Deauthorisation notification: 200 (OK) and the log-off, 403 for another user | TS 24.379 §7A.2.3 | `McxClient.migrationDeauthorisation` | `MigrationTest.deauthorisedByTheOwnSystem` |
 | A private call to a user who has migrated: the forwarded call to their MCPTT ID there, its PCK for the KMS of `<PrivateCallKMSURI>` | TS 24.379 §11.1.1.3.2 step 4a), §11.1.1.2.1.1 | `PrivateServices.placeFollowUp`, `McpttService.pckMaker` | `PrivateServicesTest.forwardedBecauseTheUserHasMigrated`, `McpttPreSessionTest.theForwardedCallIsKeyedToTheKmsOfTheRequest` |
 | The certificates of external KMSs from the Home KMS (KmsCertCache) | TS 33.180 §5.2.8.3, D.2.5, D.3.2 | `KmsDocuments.parseCertCache`, `KeyClient` | `KmsExchangeTest.externalKmsCertificates` |

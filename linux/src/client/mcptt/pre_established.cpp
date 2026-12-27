@@ -677,6 +677,7 @@ void Client::pre_session_leave(bool release_for_all, const std::string &release_
   }
   auto headers = release_for_all ? adhoc_refer::release_refer_headers(identity, *ids)
                                  : pre_established_refer_headers(refer_to, *ids);
+  for (auto &reason : migration_reason()) headers.push_back(std::move(reason));
   headers.push_back({"To", "<" + cfg_.at("mcptt").value("pre_established_uri", service() + ";mcptt-pre-established") +
                                ">"});
   const auto call = dialog_;

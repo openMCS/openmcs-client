@@ -660,6 +660,7 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
                 .add("Contact", svc.client.sessionContact(McService.MCPTT))
             // §17.2.3.2.1 1): the originator's release of its ad hoc group session for all (§6.2.5.2) says so.
             if (releaseAll) request.headers.add("Reason", "SIP;cause=200;text=\"User requested release\"")
+            else if (svc.client.leavingToMigrate) request.headers.add("Reason", McpttService.USER_MIGRATION) // step 9)
             val response = runCatching { withTimeoutOrNull(5_000) { svc.ua.send(request) } }.getOrNull()
             event("call ${c.id}: REFER BYE${if (releaseAll) " (release for all)" else ""}: ${response?.status}")
             if (response?.isSuccess == true) control.leaveAccepted()

@@ -77,7 +77,8 @@ headless MC UE in a container, driven by commands. This page is a map, not a con
   from which a server that latches (openmcs-server `media.latching`, RFC 4961) learns its address.
   `media.server_source` `port` accepts the server's packets from a rewritten address.
 - **Migration** (MCPTT, TS 24.379 clause 7A.2): `migrate <domain>` takes the user to a partner system that the user
-  profile names, `return` back. The client works in one system at a time.
+  profile names, `return` back. The client works in one system at a time. A call left to migrate ends with the Reason
+  "User migration" (clause 6.2.4).
 - **Location** (TS 24.379 clause 13, TS 24.282 clause 17, TS 24.281 clause 18): configurations, triggers, reports and
   requests, for each service.
 - **Key management** (TS 33.180): the KMS, key material and group keys from the GMS. Each MCPTT, MCVideo and MCData

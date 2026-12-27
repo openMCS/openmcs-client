@@ -145,7 +145,8 @@ class AndroidLab(InterconnectLab):
         state = {'incoming': 'ringing', 'alerting': 'ringing', 'established': 'active'}.get(state, state)
         ever = {one['id']: one for one in [*(app.get('history') or []), *calls]}.values()
         return dict(
-            {key: app.get(key) for key in ('migratable_systems', 'migrated_to', 'migration_error', 'last_forwarding', 'last_error')},
+            {key: app.get(key) for key in ('migratable_systems', 'migrated_to', 'migration_error', 'last_forwarding', 'last_error',
+                                          'pre_session')},
             logged_off=app.get('logged_off'), registered=app.get('registered'),
             authorized=service.get('authorised'), affiliated=groups.get(group) == 'affiliated', group_id=group,
             call_state='idle' if state in ('released', 'ended') else state, call_type=call.get('type'),

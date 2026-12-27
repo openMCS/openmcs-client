@@ -1225,6 +1225,10 @@ class Client {
   void migrate_command(const std::string &domain);
   void return_command(const std::string &reason);
   void leave_for(Json next);
+  void log_off_when_left(unsigned waits);
+  // TS 24.379 clauses 6.2.4.1 step 4 and 6.2.4.2 step 9: the user leaves the call to migrate to a partner system.
+  bool leaving_to_migrate_ = false;
+  [[nodiscard]] std::vector<SipHeader> migration_reason() const;
   void leave_when_logged_off();
   [[nodiscard]] bool migrating() const { return cfg_.at("mcptt").contains("migration"); }
   void register_for_migration();
