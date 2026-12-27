@@ -79,6 +79,16 @@ void Client::bind_private_key(const std::optional<keying::KeyMessage> &key, bool
 }
 
 //------------------------------------------------------------------------------
+// The private call of this dialog is over, or was refused: its PCK is not used again.
+void Client::end_private_key(const std::string &dialog) {
+  const auto key = private_keys_.find(dialog);
+  if (key == private_keys_.end()) return;
+  protection_.end_private(key->second);
+  private_keys_.erase(key);
+  status_.erase("private_key_id");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 11.1.1.2.1.2 step 4: authenticate the I_MESSAGE from its initiator
 // (IDRi) and extract the PCK and PCK-ID. Throws when authentication fails.
 keying::KeyMessage Client::accept_private_key(const std::string &encoded, const std::string &expected_sender) {

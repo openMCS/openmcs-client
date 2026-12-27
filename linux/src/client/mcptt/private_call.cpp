@@ -538,6 +538,32 @@ void Client::first_to_answer_call(const std::string &arguments, bool to_alias) {
 }
 
 //------------------------------------------------------------------------------
+// TS 33.180 clause 5.2.8.2.5: a KMS Redirect Response to an ambient listening call (`arguments` its command): it is
+// placed again, keyed to the first receiver KMS listed that this client holds a certificate for. False without one.
+bool Client::ambient_call_kms_redirect(const std::string &arguments, const std::string &target,
+                                       const SipResponse &response) {
+  std::string kms;
+  try {
+    kms = krr_receiver_kms(response);
+  } catch (const std::exception &error) {
+    event("kms_redirect_failed", {{"reason", error.what()}});
+    return false;
+  }
+  ++krr_retries_;
+  schedule([this, arguments, target, kms] {
+    if (!dialog_.empty()) return;
+    forwarded_kms_ = {target, kms};
+    forwarded_kms_source_ = "kms-redirect";
+    try {
+      ambient_call(arguments);
+    } catch (const std::exception &error) {
+      failure(error.what());
+    }
+  });
+  return true;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.379 clause 11.1.6.2.1.1: the MCPTT client originates an on-demand ambient listening call. Command:
 //   ambient remote <MCPTT ID>   listen to that user (remote-init)
 //   ambient local <MCPTT ID>    be listened to by that user (local-init)
@@ -602,23 +628,9 @@ void Client::ambient_call(const std::string &arguments) {
         service(), offer_media(), parts,
         [this, arguments, target](const SipResponse &response) {
           // TS 33.180 clause 5.2.8.2.5: keyed again, once, to the KMS of the target.
-          if (response.status_code == 488 && krr_retries_ == 0 && keys_ && krr_body(response)) try {
-              const auto kms = krr_receiver_kms(response);
-              ++krr_retries_;
-              schedule([this, arguments, target, kms] {
-                if (!dialog_.empty()) return;
-                forwarded_kms_ = {target, kms};
-                forwarded_kms_source_ = "kms-redirect";
-                try {
-                  ambient_call(arguments);
-                } catch (const std::exception &error) {
-                  failure(error.what());
-                }
-              });
-              return;
-            } catch (const std::exception &error) {
-              event("kms_redirect_failed", {{"reason", error.what()}});
-            }
+          if (response.status_code == 488 && krr_retries_ == 0 && keys_ && krr_body(response) &&
+              ambient_call_kms_redirect(arguments, target, response))
+            return;
           if (response.status_code >= 200) krr_retries_ = 0;
           if (response.status_code >= 300) {
             status_["last_call_failure"] = {{"status", response.status_code},

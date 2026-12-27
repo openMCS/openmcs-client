@@ -335,6 +335,7 @@ class Client {
   std::optional<keying::KeyMessage> offer_private_key(const std::string &target);
 
   void bind_private_key(const std::optional<keying::KeyMessage> &key, bool initiator);
+  void end_private_key(const std::string &dialog);
 
   keying::KeyMessage accept_private_key(const std::string &encoded, const std::string &expected_sender);
 
@@ -1861,6 +1862,7 @@ private:
   void first_to_answer_call(const std::string &arguments, bool to_alias = false);
 
   void ambient_call(const std::string &arguments);
+  bool ambient_call_kms_redirect(const std::string &arguments, const std::string &target, const SipResponse &response);
 
   // ---- MCVideo client, mcvideo/service.cpp (TS 24.281), sharing this UE's SIP registration (clause 7.1).
   // Service authorisation by PUBLISH (clause 7.2.2) and affiliation (clause 8.2.1), in the

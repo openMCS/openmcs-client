@@ -10,7 +10,8 @@ app as alice of system a, who asks for most of the calls, regroups and temporary
   tests/interconnect.py install --directory DIR     alice's client becomes a redroid container (before the lab's up)
   python3 ../openmcs-server/tools/interconnect-lab.py up --directory DIR
   tests/interconnect.py run --directory DIR --scenario adhoc|alias|regroup|regroup_aid|temporary|
-                                                     chat|regroup_calls (this one with prepare --priority)
+                                                     chat|regroup_calls (with prepare --priority)|
+                                                     pre_established (with prepare --pre-established)
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server.
 """
@@ -27,7 +28,8 @@ import migration
 from migration import androidlab
 
 SCENARIOS = {name: f'interconnect_{name}_scenario' for name in
-             ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls')}  # fmt: skip
+             ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls',
+              'pre_established')}  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -75,6 +77,8 @@ class AndroidLab(migration.AndroidLab):
         call = (self.app('status').get('calls') or [{}])[-1]
         aliases = self.app('status').get('functional_aliases') or {}
         code = re.search(r'\b[3-6]\d\d\b', self.failure)
+        if call.get('hidden'):  # an ambient listening call the user is not shown (TS 24.379 clause 11.1.6.2.0)
+            status['call_state'] = 'idle'
         return status | dict(affiliated=status['affiliated'] or self.group in regroups, regroups=regroups, regroup_result=self.result,
                              xcap_last=self.xcap, talkers=[talker] if talker else [],
                              priority=call.get('priority') or 'normal',
@@ -133,6 +137,8 @@ class AndroidLab(migration.AndroidLab):
             # An alert needs a location, which the container has not.
             self.app('location-position', '48.2', '16.37')
             self.app(name, *args)
+        elif name == 'ambient-source':
+            self.app(name, f'{androidlab.FILES}/speech/{Path(args[0]).name}')
         elif name == 'answer-mode':
             self.app(name, 'automatic' if args[0] == 'auto' else args[0])
         elif name == 'regroup':

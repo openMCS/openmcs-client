@@ -282,11 +282,7 @@ void Client::call_state(std::string_view id, SipCallState state, int code) {
       if (status_.contains("announced_transfer")) status_["announced_transfer"]["held_released"] = true;
       event("held_call_released", {{"dialog", std::string(id)}});
     }
-    if (const auto key = private_keys_.find(std::string(id)); key != private_keys_.end()) {
-      protection_.end_private(key->second);
-      private_keys_.erase(key);
-      status_.erase("private_key_id");
-    }
+    end_private_key(std::string(id));
     if (dialog_ == id) {
       clear_call_state();
     }

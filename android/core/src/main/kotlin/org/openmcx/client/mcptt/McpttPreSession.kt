@@ -1056,7 +1056,9 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
         ports = null
         publish()
         event("media handed to the call replacing it (audio ${p.audioPort}, floor ${p.floorPort})")
-        return p to l.copy(implicitRequest = false, granted = false, floorPriority = null)
+        // The call is a session of its own, whose floor control is a new stream from the server (TS 24.380 §4.3.3.1): an
+        // SSRC of its own, as one used before under the CSK or the servers' SPK is not given out again (RFC 7714 §8.4).
+        return p to l.copy(floorSsrc = McpttSdp.newFloorSsrc(), implicitRequest = false, granted = false, floorPriority = null)
     }
 
     /** An on-demand call ended: a session it replaced (RFC 3891) is made again once no call is left. */

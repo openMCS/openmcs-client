@@ -565,7 +565,17 @@ std::string Client::pre_session_refer_call(const std::vector<std::string> &targe
   const auto called = call_type_ == "private" && targets.size() == 1 ? targets.front() : std::string{};
   sip_.refer(session.uri, {pre_session_refer_list(entries, content_id, "mcx-entry")}, refer_headers,
              [this, call, called](const SipResponse &response) {
+               if (response.status_code >= 300) end_private_key(call); // no dialog ends that would free it (call_state)
                if (dialog_ != call || !pre_session_) return;
+               if (response.status_code == 488 && call_type_ == "ambient" && ambient_ && krr_retries_ == 0 && keys_ &&
+                   krr_body(response)) {
+                 const auto target = ambient_->peer;
+                 const auto kind = ambient_->type == "remote-init" ? "remote " : "local ";
+                 if (ambient_call_kms_redirect(kind + target, target, response)) {
+                   clear_call_state();
+                   return pre_session_status();
+                 }
+               }
                if (response.status_code / 100 == 2) {
                  // TS 24.379 clause 11.1.6.2.2.3 step 1 b: an ambient listening call's release indicator.
                  if (ambient_ && ambient_->dialog == call)
