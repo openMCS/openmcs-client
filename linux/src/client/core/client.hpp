@@ -2782,6 +2782,8 @@ private:
     std::string peer;
     std::uint64_t expires = 0;
     std::string kms; // the KMS URI the PCK is keyed to (IDRkmsr, TS 24.282 clause 6.2.8.3.9)
+    std::uint64_t serial = 0; // the order in which the contexts were made or accepted
+    bool redirected = false;  // keyed to the KMS a KMS Redirect Response selected
   };
   // TS 24.282 clause 6.2.8.3.9: the <MCData-ID-KMSURI> of each <One-to-One-CommunicationListEntry> of the MCData
   // user profile; TS 33.180 clause 5.2.8.2.5: the receiver KMS a KMS Redirect Response selected for a target, the
@@ -2841,9 +2843,11 @@ private:
   // {preconfigured, groups, users}) and the result of its last regroup request
   Json mcdata_regroups_ = Json::object(), mcdata_regroup_result_ = nullptr;
   std::string mcdata_associated_group(const std::string &group);
+  bool mcdata_kms_selected(const SipResponse &response, const std::string &target, unsigned earlier);
   bool mcdata_kms_redirect(const SipResponse &response);
 
   std::map<std::uint32_t, DataKey> mcdata_pcks_;
+  std::uint64_t mcdata_pck_serial_ = 0;
   std::map<std::uint32_t, keying::KeyMessage> group_keys_;
   unsigned mcdata_protected_sent_ = 0, mcdata_protected_received_ = 0, mcdata_protection_failures_ = 0;
 
@@ -2970,6 +2974,7 @@ private:
     // TS 24.282 clause 6.2.2.1 (SDS SIGNALLING PAYLOAD) steps 7b and 12: the Extended application ID and the
     // Application metadata container; the Payload data of a non-text payload (clause 15.2.13) is in text as given.
     std::optional<std::string> extended_application, metadata;
+    unsigned redirections = 0;                               // KMS Redirect Responses to this message so far
     bool tamper_key = false;                                 // test aid: send an altered I_MESSAGE with a new PCK
     bool tamper_signature = false;                           // test aid: send a payload whose signature is altered
   };

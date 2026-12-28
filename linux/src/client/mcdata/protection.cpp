@@ -345,9 +345,14 @@ std::pair<keying::KeyMessage, std::string> Client::mcdata_pck_for(const std::str
   auto [kms, source] = mcdata_redirect_kms_.first == peer
                            ? std::pair{std::exchange(mcdata_redirect_kms_, {}).second, std::string("kms-redirect")}
                            : mcdata_target_kms(peer);
+  // The newest of them: the peer keeps no older one once it has made a new one. A KMS Redirect Response stays decisive
+  // for the lifetime of the context it led to.
+  const DataKey *known = nullptr;
   for (const auto &[id, context] : mcdata_pcks_)
-    if (context.peer == peer && (context.kms.empty() || context.kms == kms) && source != "kms-redirect")
-      return {context.key, {}};
+    if (context.peer == peer && (context.kms.empty() || context.redirected || context.kms == kms) &&
+        (!known || context.serial > known->serial))
+      known = &context;
+  if (known && source != "kms-redirect") return {known->key, {}};
   std::erase_if(mcdata_pcks_, [&peer](const auto &entry) { return entry.second.peer == peer; });
   if (!mcdata_keys_->knows_kms(kms)) {
     status_["mcdata_pck_kms"] = {{"target", peer}, {"kms_uri", kms}, {"source", source}, {"known", false}};
@@ -355,7 +360,7 @@ std::pair<keying::KeyMessage, std::string> Client::mcdata_pck_for(const std::str
   }
   auto [key, message] = mcdata_keys_->make_pck(peer, kms);
   if (mcdata_pcks_.size() >= 256) throw std::runtime_error("MCData PCK context capacity reached");
-  mcdata_pcks_[key.csb_id] = {key, peer, data_pck_end(key), kms};
+  mcdata_pcks_[key.csb_id] = {key, peer, data_pck_end(key), kms, ++mcdata_pck_serial_, source == "kms-redirect"};
   keylog_pck(key, mcdata_user()); // lab use only (MCX_PCK_KEYLOGFILE)
   status_["mcdata_pck_kms"] = {{"target", peer}, {"kms_uri", kms}, {"source", source}, {"known", true}};
   event("mcdata_pck_kms", status_["mcdata_pck_kms"]);
@@ -464,15 +469,13 @@ std::pair<std::string, std::string> Client::mcdata_target_kms(const std::string 
 
 //------------------------------------------------------------------------------
 // TS 33.180 clause 5.2.8.2.5 ("Upon receipt of a KRR due to a previous attempt to distribute a key"), for the PCK of
-// a one-to-one MCData communication over the media plane (a 488 to its INVITE, TS 24.282 clauses 9.2.3.2.4 3)d),
-// 9.2.4.2.4 3)): the initiator KMS must be listed (1.), the receiver KMS is chosen among the listed ones this client
-// holds a certificate of (2.); then "a new MIKEY message using the selected KMSs", else the communication fails.
-bool Client::mcdata_kms_redirect(const SipResponse &response) {
+// a one-to-one MCData communication (a 488 to its INVITE, TS 24.282 clauses 9.2.3.2.4 3)d), 9.2.4.2.4 3), or to the SIP
+// MESSAGE of an SDS): the initiator KMS must be listed (1.), the receiver KMS is chosen among the listed ones this
+// client holds a certificate of (2.); then "a new MIKEY message using the selected KMSs" (mcdata_pck_for takes the
+// selected one), else the communication fails. earlier: the redirections of this communication so far.
+bool Client::mcdata_kms_selected(const SipResponse &response, const std::string &target, unsigned earlier) {
   const auto body = krr_body(response);
-  // The INVITE's target, not mcdata_media_peer_: a failure response ends the dialog (RFC 3261 13.2.2.3) and the
-  // dialog's end clears the communication's peer before the response reaches this handler.
-  const auto target = mcdata_krr_peer_;
-  if (!body || target.empty() || !mcdata_keys_ || !mcdata_media_retry_) return false;
+  if (!body || target.empty() || !mcdata_keys_) return false;
   Json record{{"target", target}};
   std::string chosen;
   try {
@@ -484,7 +487,7 @@ bool Client::mcdata_kms_redirect(const SipResponse &response) {
                    {"receiver_list", krr.receiver_any ? Json("ANY") : Json(krr.receiver_list)}});
     if (krr.initiator != mcdata_user() || krr.receiver != target)
       throw std::runtime_error("a KMS Redirect Response for another MIKEY message");
-    if (mcdata_krr_count_ >= 3) throw std::runtime_error("too many KMS Redirect Responses");
+    if (earlier >= 3) throw std::runtime_error("too many KMS Redirect Responses");
     const auto known = mcdata_keys_->known_kms();
     if (known.empty()) throw std::runtime_error("KMS identity not provisioned");
     const auto &home = known.front();
@@ -511,10 +514,19 @@ bool Client::mcdata_kms_redirect(const SipResponse &response) {
     event("mcdata_kms_redirect", record);
     return false;
   }
-  ++mcdata_krr_count_;
   status_["mcdata_last_krr"] = record;
   event("mcdata_kms_redirect", record);
   mcdata_redirect_kms_ = {target, chosen};
+  return true;
+}
+
+//------------------------------------------------------------------------------
+// The same for a communication over the media plane, which is then requested again.
+bool Client::mcdata_kms_redirect(const SipResponse &response) {
+  // The INVITE's target, not mcdata_media_peer_: a failure response ends the dialog (RFC 3261 13.2.2.3) and the
+  // dialog's end clears the communication's peer before the response reaches this handler.
+  if (!mcdata_media_retry_ || !mcdata_kms_selected(response, mcdata_krr_peer_, mcdata_krr_count_)) return false;
+  ++mcdata_krr_count_;
   mcdata_media_result_["state"] = "kms-redirect";
   mcdata_media_close();
   schedule([this, retry = mcdata_media_retry_] {
@@ -609,7 +621,7 @@ void Client::mcdata_accept_pck(const std::string &encoded, const std::string &se
     return;
   auto [key, initiator] = mcdata_keys_->accept_pck(sender, encoded);
   if (mcdata_pcks_.size() >= 256) throw std::runtime_error("MCData PCK context capacity reached");
-  mcdata_pcks_[key.csb_id] = {key, initiator, data_pck_end(key)};
+  mcdata_pcks_[key.csb_id] = {key, initiator, data_pck_end(key), {}, ++mcdata_pck_serial_};
   keylog_pck(key, mcdata_user()); // lab use only (MCX_PCK_KEYLOGFILE)
   event("mcdata_pck_accepted", {{"from", sender}, {"pck_id", key.csb_id}});
 }

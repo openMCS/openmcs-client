@@ -219,7 +219,10 @@ SipResponse Client::mcdata_affiliation_notify(const SipMessage &request) {
   }
   if (affiliation.user_id != mcdata_user() || affiliation.client_id != client_id())
     throw std::runtime_error("MCData NOTIFY identity mismatch");
-  mcdata_groups_ = groups;
+  if (mcdata_groups_ != groups) {
+    mcdata_groups_ = groups;
+    schedule([this] { update_key_subscriptions(); });
+  }
   mcdata_affiliated_ = groups.contains(mcdata_group());
   if (!affiliation.publication_id.empty()) mcdata_received_pid_ = affiliation.publication_id;
   event("mcdata_affiliation_status",
@@ -542,6 +545,20 @@ void Client::mcdata_sds_response(const std::string &id, const SdsRequest &retry,
         mcdata_send_sds(next);
       } catch (const std::exception &error) {
         failure(error.what());
+      }
+    });
+    return;
+  }
+  // TS 33.180 clause 5.2.8.2.5: a KMS Redirect Response: the message again, its PCK made for the KMS selected.
+  if (response.status_code == 488 && retry.type == "one-to-one-sds" &&
+      mcdata_kms_selected(response, retry.target, retry.redirections)) {
+    SdsRequest next = retry;
+    ++next.redirections;
+    schedule([this, next] {
+      try {
+        mcdata_send_sds(next);
+      } catch (const std::exception &error) {
+        failure(std::string("SDS after a KMS Redirect Response: ") + error.what());
       }
     });
     return;

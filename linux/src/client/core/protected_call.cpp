@@ -415,8 +415,10 @@ void Client::update_key_subscriptions() {
   for (const auto &configured : cfg_.at("mcptt").value("adhoc_security_groups", std::vector<std::string>{}))
     wanted.insert(configured);
   wanted.insert(adhoc_security_groups_.begin(), adhoc_security_groups_.end());
-  // TS 24.282 clause 24.1: the preconfigured groups providing the security of ad hoc group data communications.
+  // TS 33.180 clause 5.7: the groups affiliated to by MCData; and TS 24.282 clause 24.1: the preconfigured groups providing
+  // the security of ad hoc group data communications.
   if (mcdata_protected()) {
+    wanted.insert(mcdata_groups_.begin(), mcdata_groups_.end());
     for (const auto &configured : mcdata_adhoc_security_groups()) wanted.insert(configured);
     wanted.insert(mcdata_adhoc_key_groups_.begin(), mcdata_adhoc_key_groups_.end());
   }

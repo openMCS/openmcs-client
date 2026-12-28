@@ -21,6 +21,7 @@ namespace mcx {
 void Client::mcdata_media_protect(MsrpMedia &offer, const std::string &target, bool group, bool adhoc) {
   mcdata_media_key_.reset();
   mcdata_media_security_group_.clear();
+  mcdata_media_group_.clear(); // of a communication received before
   mcdata_media_peer_ = group || adhoc ? std::string{} : target;
   mcdata_krr_peer_ = mcdata_media_peer_;
   if (!mcdata_protected()) return;
