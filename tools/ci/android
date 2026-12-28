@@ -35,12 +35,15 @@ while read -r sum file; do
   mv "$runtime/$file.part" "$runtime/$file"
 done < "$lock"
 
+# Gradle's own downloads: a 429 is tried again for about two minutes, not the default three times in a few seconds.
+# The workflow keeps them in GitHub's cache; MCX_ANDROID_GRADLE_CACHE says where they are (android/tools/gradle-docker.sh).
+patient=(-Dorg.gradle.internal.repository.max.tentatives=7 -Dorg.gradle.internal.repository.initial.backoff=2000)
 cd android || exit 1
-tools/gradle-docker.sh --version > /dev/null || exit 1   # the build image and the Gradle volume exist after this
-docker run --rm -u "$(id -u):$(id -g)" -v mcx-android-gradle:/gradle -v "$runtime:/runtime:ro" \
+tools/gradle-docker.sh --version > /dev/null || exit 1   # the build image and the Gradle cache exist after this
+docker run --rm -u "$(id -u):$(id -g)" -v "${MCX_ANDROID_GRADLE_CACHE:-mcx-android-gradle}:/gradle" -v "$runtime:/runtime:ro" \
   "${MCX_ANDROID_BUILD_IMAGE:-mcx-android-build:jdk17-sdk37}" \
   sh -c 'mkdir -p /gradle/robolectric-home/.m2/repository && cp -R /runtime/. /gradle/robolectric-home/.m2/repository/' || exit 1
-tools/gradle-docker.sh :core:test :app:testDebugUnitTest :app:assembleDebug --continue || exit 1
+tools/gradle-docker.sh "${patient[@]}" :core:test :app:testDebugUnitTest :app:assembleDebug --continue || exit 1
 python3 - <<'PY' || exit 1
 import glob
 import sys
@@ -55,7 +58,7 @@ for module in ("core", "app"):
         sys.exit(f"no test results of {module}")
 PY
 lint=0
-tools/gradle-docker.sh :app:lintDebug > /tmp/android-lint.log 2>&1 || lint=1
+tools/gradle-docker.sh "${patient[@]}" :app:lintDebug > /tmp/android-lint.log 2>&1 || lint=1
 report=app/build/reports/lint-results-debug.xml
 [ -f "$report" ] || { tail -40 /tmp/android-lint.log; echo "Android lint did not run"; exit 1; }
 python3 - "$report" <<'PY'

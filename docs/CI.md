@@ -29,6 +29,11 @@ written does not fail the run.
 The Android runtime the screenshot tests run on (200 MB, from Maven Central) is pinned in
 `tools/ci/android-runtime.sha256`, fetched with retries before the tests and kept in GitHub's cache.
 
+Gradle and the libraries of the Android build are kept in GitHub's cache too, under a key made from the build files, so
+a run downloads only what a change of these files adds. Without a cache Gradle downloads all of them; when Maven Central
+refuses a download (429), it is tried again for about two minutes. Compiled output is not kept: every run builds and
+tests everything.
+
 When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request. GitHub starts that
 workflow from `main` only.
 
