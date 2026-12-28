@@ -57,7 +57,7 @@ This directory is `android/` of the openmcs-client repository; the openmcs-serve
 
 Builds run in Docker; nothing is installed on the host. `tools/gradle-docker.sh` builds the image from
 `tools/build-image/Dockerfile` (Temurin JDK 17, Android SDK platform 37, build-tools 37) on first use, keeps the
-Gradle cache in the `mcx-android-gradle` volume, and signs debug APKs with the host's `~/.android/debug.keystore`
+Gradle cache in the `mcx-android-gradle` volume (or where `MCX_ANDROID_GRADLE_CACHE` says), and signs debug APKs with the host's `~/.android/debug.keystore`
 so they install over existing builds with `adb install -r` (no key is stored in this repository).
 
 ```bash

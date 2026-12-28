@@ -180,7 +180,17 @@ jobs:
         with:
           path: .cache/ci/android-runtime
           key: android-runtime-${{ hashFiles('tools/ci/android-runtime.sha256') }}
+      - name: Gradle and the libraries of the build (cached)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/ci/gradle/caches/modules-2
+            .cache/ci/gradle/wrapper
+          key: android-gradle-${{ hashFiles('android/**/*.gradle.kts', 'android/gradle/libs.versions.toml', 'android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: android-gradle-
       - name: Unit tests, debug APK, Android lint
+        env:
+          MCX_ANDROID_GRADLE_CACHE: ${{ github.workspace }}/.cache/ci/gradle
         run: |
           set +e
           start=$SECONDS
