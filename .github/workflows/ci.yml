@@ -5,11 +5,12 @@
 # CI of the OpenMCS clients (docs/CI.md): the light checks of a pull request on GitHub-hosted runners.
 #   1 Basic checks             sign-off (warning) and contributor licence agreement, licence lines, pinned base image,
 #                              secret leaks (gitleaks)
-#   2 Code Style and Lint      formatting (fails) and lint (reported) of the changed files, against the base
+#   2 Code Style and Lint      formatting (fails) and lint (reported) of the changed files, against the base; the Python
+#                              tests of the Android lab and its regression runner
 #   3 Linux Client             C++ unit tests and the client image on Ubuntu 24.04
 #   4 Linux Client             the same on Ubuntu 26.04, the default, with the dispatcher and the agent (Go tests)
 #   5 Android Client           unit tests, debug APK, Android lint (reported)
-#   6 Lab Tooling              the Python tests of the Android lab and its regression runner
+#   6 Memory Leaks and Safety  the C++ unit tests under ASan, LSan and UBSan; the Go tests with the race detector
 #   7 Summary                  one table of the run, one row per job
 # The clients build against openmcs-server: its main is checked out beside them (./openmcs-server). The regressions,
 # with Android emulators and phones, run on the lab machine.
@@ -109,6 +110,14 @@ jobs:
           status=${PIPESTATUS[0]}
           { echo '### 2 · Code Style and Lint'; echo '```'; grep -v '^::' stage.txt; echo '```';
             echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Lab tooling tests (Python)
+        if: always()
+        run: |
+          set +e
+          tools/ci/lab-tooling 2>&1 | tee tooling.txt
+          status=${PIPESTATUS[0]}
+          { echo '#### Lab tooling tests'; echo '```'; cat tooling.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Upload the findings
         if: always()
@@ -210,28 +219,52 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
-  lab-tooling:
-    name: 6 · Lab Tooling Tests
+  sanitize:
+    name: 6 · Memory Leaks and Safety
     needs: gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Python tests
+      - name: openmcs-server (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: openMCS/openmcs-server
+          ref: main
+          path: openmcs-server
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - id: cache
+        uses: ./.github/actions/image-cache
+      - name: Development image (cached)
+        env:
+          ACTIONS_RUNTIME_TOKEN: ${{ steps.cache.outputs.token }}
+          ACTIONS_RESULTS_URL: ${{ steps.cache.outputs.url }}
+          ACTIONS_CACHE_SERVICE_V2: ${{ steps.cache.outputs.v2 }}
+        run: tools/ci/tool-image dev
+      - name: C++ unit tests under ASan, LSan and UBSan; Go tests with the race detector
         run: |
           set +e
           start=$SECONDS
-          tools/ci/lab-tooling 2>&1 | tee stage.txt
+          tools/ci/sanitize 2>&1 | tee stage.txt
           status=${PIPESTATUS[0]}
-          { echo '### 6 · Lab Tooling Tests'; echo '```'; cat stage.txt; echo '```';
+          { echo '### 6 · Memory Leaks and Safety'; echo '```'; cat stage.txt; echo '```';
             echo "Elapsed: $(( (SECONDS - start) / 60 ))m $(( (SECONDS - start) % 60 ))s"; } >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
+      - name: Upload the sanitizer reports
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sanitizer-reports
+          path: artifacts/ci/sanitize/
+          retention-days: 14
+          if-no-files-found: ignore
 
   report:
     name: 7 · Summary
-    needs: [gate, static, linux, android, lab-tooling]
+    needs: [gate, static, linux, android, sanitize]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

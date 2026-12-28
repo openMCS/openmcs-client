@@ -3,7 +3,7 @@
 # OpenMCS Licence Information : AGPL-3.0-or-later
 #
 
-# CI stage 6, the lab tooling (docs/CI.md): the Python tests of the Android lab and its regression runner, the runner's
+# CI stage 2, the lab tooling (docs/CI.md): the Python tests of the Android lab and its regression runner, the runner's
 # unit table, and every Python file of the repository compiled. No lab is started.
 #
 #   tools/ci/lab-tooling
