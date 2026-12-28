@@ -51,7 +51,8 @@ class DebugControl(private val context: Context) {
         server.use {
             while (true) {
                 val socket = server.accept()
-                launch { handle(socket) }
+                // A connection that breaks while it is answered ends alone, not the endpoint with it.
+                launch { runCatching { handle(socket) }.onFailure { Log.w(TAG, "control connection ended", it) } }
             }
         }
     }
@@ -206,6 +207,16 @@ class DebugControl(private val context: Context) {
             else -> throw IllegalArgumentException("usage: regroup create|users <tgi> <preconfigured> <list> | regroup remove <tgi>")
         })
         "regroups" -> regroupsJson()
+        // video-regroup create <tgi> <preconfigured> groups|users <URI>,... | video-regroup remove <tgi> (TS 24.281 §21.2.1.1,
+        // §21.3.1.1, §21.2.1.2), as the Linux client's mcvideo-regroup
+        "video-regroup" -> {
+            val list = args.getOrNull(4)?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+            val valid = if (args.firstOrNull() == "remove") args.size == 2
+                else args.firstOrNull() == "create" && args.getOrNull(3) in setOf("groups", "users") && list.isNotEmpty()
+            require(valid) { "usage: video-regroup create <tgi> <preconfigured> groups|users <URI>,... | video-regroup remove <tgi>" }
+            resultJson(mcvideo().requestRegroup(org.openmcx.client.mcvideo.VideoRegroup(args[0], args[1], args.getOrNull(2),
+                groups = list.takeIf { args.getOrNull(3) == "groups" }.orEmpty(), users = list.takeIf { args.getOrNull(3) == "users" }.orEmpty())))
+        }
         // temporary-create <document> <temporary group ID> <group>,<group>... [chat] [protected] (TS 24.481 §6.3.14.2)
         "temporary-create" -> resultJson(mcptt().regroups.temporaryCreate(args[0], args[1], args[2].split(',').filter { it.isNotBlank() },
             chat = "chat" in args.drop(3), protect = "protected" in args.drop(3)))
@@ -639,7 +650,8 @@ class DebugControl(private val context: Context) {
         "video-receive" -> mcvideo().receive()
         "video-profile" -> JSONObject().put("priority", mcvideo().configuredPriority)
             .put("private_call_kms", JSONObject(mcvideo().readProfile()?.privateCallKms ?: emptyMap<String, String>()))
-        "video-transmit" -> videoTransmit(args.getOrNull(0)?.toDouble() ?: 5.0)
+        // video-transmit [<seconds>|hold]: for so long, or until video-release
+        "video-transmit" -> videoTransmit(if (args.firstOrNull() == "hold") null else args.getOrNull(0)?.toDouble() ?: 5.0)
         "video-release" -> { mcvideo().stopTransmit(); "ok" }
         "video-hangup" -> { mcvideo().hangup(); "released" }
         "video-answer" -> mcvideo().answer()
@@ -1066,8 +1078,8 @@ class DebugControl(private val context: Context) {
 
     private fun mcvideo(): McvideoService = Engine.mcvideo ?: throw IllegalStateException("MCVideo not provisioned")
 
-    /** Hold Transmit for [seconds]: request, wait for the grant, send, release; returns the counters. */
-    private suspend fun videoTransmit(seconds: Double): Any {
+    /** Hold Transmit for [seconds]: request, wait for the grant, send, release; returns the counters. Null: no release. */
+    private suspend fun videoTransmit(seconds: Double?): Any {
         val service = mcvideo()
         val call = service.active ?: throw IllegalStateException("no video call")
         val media = call.media ?: throw IllegalStateException("no media")
@@ -1076,6 +1088,7 @@ class DebugControl(private val context: Context) {
         // Decided either way: granted, or rejected back to no permission.
         val granted = withTimeoutOrNull(5_000) { media.control.state.first { it != TxState.PENDING_REQUEST } } == TxState.HAS_PERMISSION
         if (!granted) { service.stopTransmit(call); return JSONObject().put("granted", false).put("events", JSONArray(call.events)) }
+        if (seconds == null) return JSONObject().put("granted", true)
         kotlinx.coroutines.delay((seconds * 1000).toLong())
         service.stopTransmit(call)
         withTimeoutOrNull(3_000) { media.control.state.first { it == TxState.NO_PERMISSION } }

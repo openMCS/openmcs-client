@@ -24,6 +24,17 @@ data class VideoRegroup(val action: String, val uri: String, val preconfigured: 
     /** §21.2.1.3 3) b), c): a user regroup names users, a group regroup groups. */
     val userRegroup: Boolean get() = users.isNotEmpty()
 
+    /** Annex F.4.2, the elements in schema order; a removal may leave out the preconfigured group (§21.2.1.2 step 8). */
+    fun encode(): String = Xml.document("mcvideoregroup", NAMESPACE) {
+        element("mcvideoregroup-Params") {
+            element("preconfig-group-id") { leaf("preconfigured-group", preconfigured) }
+            element("mcvideo-regroup-uri") { leaf("mcvideo-regroup-uri", uri) }
+            if (groups.isNotEmpty()) element("groups-for-regroup") { groups.forEach { leaf("group", it) } }
+            if (users.isNotEmpty()) element("users-for-regroup") { users.forEach { leaf("user", it) } }
+            leaf("regroup-action", action)
+        }
+    }
+
     companion object {
         /**
          * TS 33.180 §7.3.11, §7.3.12 and TS 24.581 §13.3.3, as an MCPTT call ([org.openmcx.client.mcptt.Regroup.callKeyGroup]):
@@ -57,7 +68,8 @@ data class VideoRegroup(val action: String, val uri: String, val preconfigured: 
 /**
  * The MCVideo client's side of a regroup using a preconfigured group (TS 24.281 §21.2.1.3, §21.2.1.4, §21.3.1.3): the
  * server's notices of a regroup's creation and removal. The regroup is stored (3)) and this client considered affiliated
- * with it (4)) until removed; the user is told (1)) through [regroups].
+ * with it (4)) until removed; the user is told (1)) through [regroups]. The user's own requests are
+ * [McvideoService.requestRegroup].
  */
 class McvideoRegroups(private val psi: () -> String, private val event: (String) -> Unit) {
     private val _regroups = MutableStateFlow<Map<String, VideoRegroup>>(emptyMap())

@@ -11,7 +11,9 @@
   python3 ../openmcs-server/tools/interconnect-lab.py up --directory DIR
   tests/migration.py run --directory DIR         the app on it, then the steps of interconnect_migration_scenario.py
 
-In a lab prepared with --mcvideo the steps are those of interconnect_video_migration_scenario.py.
+In a lab prepared with --mcvideo the steps are those of interconnect_video_migration_scenario.py; redroid can
+neither encode nor decode H.264 (its graphics allocator has no buffers for it), so pictures are checked only from the
+others to the app, as received, not as decoded (tests/video.py checks them on phones).
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server. The other clients are Linux clients.
 """
@@ -58,6 +60,8 @@ def install(directory):
     clear = '--disable-tls' in json.dumps(compose['services']['mcptt-server']['command'])
     bundle = directory / 'android/client-a'
     config = androidlab.provisioning(ref, site, 'client-a', clear)
+    if ref.get('mcvideo', {}).get('pre_established'):
+        config['mcvideo']['pre_established'] = True  # TS 24.281 clause 8
     # What no document gives of the partner system (README, "Partner systems").
     certificates = [(home, 'client-a', bundle)]
     if THERE in ref.get('partners', {}):
@@ -203,6 +207,8 @@ class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
                 'mcvideo-end': 'video-release', 'mcvideo-pre-establish': 'video-pre-establish', 'mcvideo-adhoc': 'video-adhoc',
                 'mcvideo-deaffiliate': 'video-deaffiliate'}  # fmt: skip
 
+    without_camera = ('alice',)
+
     def __init__(self, name, description):
         super().__init__(name, description)
         self.video_group, self.failed_call = None, None
@@ -210,7 +216,7 @@ class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
     # ------------------------------------------------------------------------------
     def status(self, user):
         """As InterconnectLab.status."""
-        status = AndroidLab.status(self, user)
+        status = super().status(user)
         if user != 'alice' or not status:
             return status
         try:
@@ -228,7 +234,7 @@ class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
             mcvideo_migratable_systems=app.get('mcvideo_migratable_systems'),
             mcvideo_call_state='idle' if state in ('released', 'ended') else state,
             mcvideo_transmitting=call.get('transmission') == 'HAS_PERMISSION', mcvideo_transmitter=call.get('transmitter'),
-            mcvideo_frames_received=call.get('pictures_received') or 0, mcvideo_sent_frames=hashes.get('sent') or {},
+            mcvideo_frames_received=len(hashes.get('received') or {}), mcvideo_sent_frames=hashes.get('sent') or {},
             mcvideo_received_frames=hashes.get('received') or {}, mcvideo_pre_session=session,
             mcvideo_last_call=self.failed_call,
             mcvideo_adhoc_redirections=[dict(primary_id=one.get('primary'), partner_id=one.get('partner'))
@@ -236,6 +242,33 @@ class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
         if app.get('migration_without_mcvideo'):
             status['migration_without_mcvideo'] = app['migration_without_mcvideo']
         return status
+
+    # ------------------------------------------------------------------------------
+    def equal_pictures(self, sender, receiver):
+        """As InterconnectVideoLab.equal_pictures. Redroid's H.264 decoder shows nothing ("graphic view map failed"), and
+        the app's fingerprints are of the coded picture: for alice, the complete pictures of the sender's stream, by
+        their time stamps, received and, in a protected lab, authenticated and decrypted."""
+        if receiver != 'alice':
+            return super().equal_pictures(sender, receiver)
+        return len((self.video(sender, 'sent_frames') or {}).keys() & (self.video('alice', 'received_frames') or {}).keys())
+
+    # ------------------------------------------------------------------------------
+    def pictures(self, label, sender, viewers, others=(), ask=True, end=True):
+        """As InterconnectVideoLab.pictures; redroid encodes no video, so that the app's own transmissions carry no
+        picture: the others see that alice transmits."""
+        if sender != 'alice':
+            super().pictures(label, sender, viewers, others, ask, end)
+            return
+        if ask:
+            self.command(sender, 'mcvideo-transmit')
+        self.wait(f'{label} alice may transmit', lambda: self.video('alice', 'transmitting'))
+        self.wait(f'{label} {", ".join(viewers)} see that alice transmits',
+                  lambda: all(self.video(user, 'transmitter') for user in viewers))  # fmt: skip
+        if end:
+            self.command(sender, 'mcvideo-end')
+            self.wait(f'{label} alice ends the transmission',
+                      lambda: not any(self.video(user, 'transmitting') or self.video(user, 'transmitter')
+                                      for user in (sender, *viewers)))  # fmt: skip
 
     # ------------------------------------------------------------------------------
     def place(self, name, args):
@@ -253,7 +286,7 @@ class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
         if user != 'alice' or not name.startswith('mcvideo-'):
             if user == 'alice' and name in ('migrate', 'return'):
                 self.video_group = None
-            AndroidLab.command(self, user, text)
+            super().command(user, text)
         elif name == 'mcvideo-group':
             self.video_group = args[0]
             self.app('video-select', args[0])
@@ -262,7 +295,7 @@ class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
         elif name == 'mcvideo-private':
             threading.Thread(target=self.place, args=('video-call', args[:1]), daemon=True).start()
         elif name == 'mcvideo-transmit':
-            threading.Thread(target=self.place, args=('video-transmit', ['20']), daemon=True).start()
+            threading.Thread(target=self.place, args=('video-transmit', ['hold']), daemon=True).start()
         elif name in ('mcvideo-call', 'mcvideo-adhoc', 'mcvideo-chat'):
             if name == 'mcvideo-call':
                 args = [self.status('alice')['mcvideo_selected_group'], *args]

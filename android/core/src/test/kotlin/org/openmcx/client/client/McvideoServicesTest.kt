@@ -165,6 +165,31 @@ class McvideoServicesTest {
     }
 
     /**
+     * TS 24.281 §21.2.1.1, §21.3.1.1, §21.2.1.2: a regroup request is a MESSAGE to the PSI with the MCVideo ICSI and tags, the
+     * client ID and the regroup document; the answer is the outcome.
+     */
+    @Test
+    fun regroupRequested() = runBlocking {
+        val lab = McvideoLab(emptyMap())
+        val rg = "sip:video-rg1@mcx.test"
+        fun document() = VideoRegroup.parse(lab.part(lab.sent("MESSAGE").last(), VideoRegroup.CONTENT_TYPE)!!)
+        val groups = VideoRegroup("create", rg, "sip:video-regroup@mcx.test", groups = listOf(A, b))
+        assertEquals(200, lab.video.requestRegroup(groups).status)
+        val request = lab.sent("MESSAGE").last()
+        assertEquals("sip:mcvideo@mcx.test", request.uri)
+        assertEquals(Icsi.MCVIDEO, request.headers["P-Preferred-Service"])
+        assertEquals("urn:uuid:1", lab.info(request)!!.clientId)
+        assertEquals(groups, document())
+        val users = VideoRegroup("create", rg, "sip:video-regroup@mcx.test", users = listOf(ALICE, BOB))
+        lab.video.requestRegroup(users)
+        assertEquals(users, document())
+        lab.answer = { if (it.method == "MESSAGE") VideoAnswer(403, "refused") else VideoAnswer() }
+        assertEquals(403, lab.video.requestRegroup(VideoRegroup("remove", rg, null)).status)
+        assertEquals(VideoRegroup("remove", rg, null), document())
+        lab.stop()
+    }
+
+    /**
      * TS 24.281 §21.2.1.3: the server's notice of a regroup using a preconfigured group is answered 200 (2)), the regroup
      * stored with its groups (3)) and kept until §21.2.1.4's removal; a notice from anyone but the server is refused.
      */

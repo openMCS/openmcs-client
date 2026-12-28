@@ -369,6 +369,8 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
         }
         private val info = MediaCodec.BufferInfo()
         @Volatile private var closed = false
+        /** The decoder took no picture within the whole wait of render, and none since. */
+        private var stalled = false
 
         private fun target(): Surface = remoteSurface?.takeIf { it.isValid } ?: offscreen.surface
 
@@ -379,14 +381,18 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
             val data = H264Rtp.joinAnnexB(nals)
             // A decoder still starting (just after the first key picture) or behind has no input buffer free for a
             // moment: wait for one, handing decoded pictures on meanwhile, rather than drop this picture, which the
-            // following ones refer to (they would show broken until the next key picture).
+            // following ones refer to (they would show broken until the next key picture). A decoder that took nothing in
+            // that time is not waited for again until it does: the wait at every picture would put the reception ever
+            // further behind the live stream.
+            if (stalled) drain(0)
             var index = codec.dequeueInputBuffer(20_000)
-            val deadline = System.nanoTime() + 400_000_000L
+            val deadline = System.nanoTime() + if (stalled) 0L else 400_000_000L
             while (index < 0 && !closed && System.nanoTime() < deadline) {
                 drain(0)
                 index = codec.dequeueInputBuffer(10_000)
             }
-            if (index < 0) return false
+            stalled = index < 0
+            if (stalled) return false
             codec.getInputBuffer(index)!!.apply { clear(); put(data) }
             codec.queueInputBuffer(index, 0, data.size, presentationUs, 0)
             drain(5_000)
@@ -394,7 +400,7 @@ class AndroidVideo(private val context: Context, private val testPattern: Boolea
         }
 
         /** Another transmitter: drop what the decoder holds of the last stream; the next key picture starts the new one. */
-        override fun reset() { if (!closed) codec.flush() }
+        override fun reset() { if (!closed) { codec.flush(); stalled = false } }
 
         /** Hand every decoded picture to the surface; wait up to [firstUs] for the first. */
         private fun drain(firstUs: Long) {

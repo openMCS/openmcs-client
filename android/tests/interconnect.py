@@ -11,7 +11,9 @@ app as alice of system a, who asks for most of the calls, regroups and temporary
   python3 ../openmcs-server/tools/interconnect-lab.py up --directory DIR
   tests/interconnect.py run --directory DIR --scenario adhoc|alias|regroup|regroup_aid|temporary|
                                                      chat|regroup_calls (with prepare --priority)|
-                                                     pre_established (with prepare --pre-established)
+                                                     pre_established (with prepare --pre-established)|
+                                                     video_private|video_group|video_adhoc|video_alias|video_regroup|
+                                                     video_pre_established (with prepare --mcvideo)
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server.
 """
@@ -29,7 +31,8 @@ from migration import androidlab
 
 SCENARIOS = {name: f'interconnect_{name}_scenario' for name in
              ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls',
-              'pre_established')}  # fmt: skip
+              'pre_established', 'video_private', 'video_group', 'video_adhoc', 'video_alias', 'video_regroup',
+              'video_pre_established')}  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -58,14 +61,19 @@ class AndroidLab(migration.AndroidLab):
 
     # ------------------------------------------------------------------------------
     def ready(self):
-        """As InterconnectLab.ready. A scenario may have restarted the clients: the app is started again then."""
+        """As InterconnectLab.ready."""
+        self.restarted()
+        super().ready()
+
+    # ------------------------------------------------------------------------------
+    def restarted(self):
+        """A scenario may have restarted the clients: the app is started again then."""
         if self.start() != self.started:
             self.started, self.group = self.start(), 'sip:operations@a.test'
             # The container answers nothing for the first moments.
             self.wait('alice\'s container is back', self.booted, 60)
             self.device.connect()
             self.device.adb('shell', 'am', 'start', '-W', '-n', f'{androidlab.PACKAGE}/.app.MainActivity')
-        super().ready()
 
     # ------------------------------------------------------------------------------
     def status(self, user):
@@ -150,6 +158,101 @@ class AndroidLab(migration.AndroidLab):
 
 
 # ------------------------------------------------------------------------------
+class AndroidVideoLab(migration.AndroidVideoLab, AndroidLab):
+    """The same with --mcvideo, for the MCVideo scenarios."""
+
+    # Commands with the same arguments, and those that the app answers only once the call is set up or has failed.
+    COMMANDS = migration.AndroidVideoLab.COMMANDS | {
+        'mcvideo-rejoin': 'video-rejoin', 'mcvideo-receive': 'video-receive', 'mcvideo-stop-receiving': 'video-reception-end',
+        'mcvideo-emergency': 'video-emergency', 'mcvideo-imminent': 'video-imminent', 'mcvideo-fa': 'mcvideo-fa',
+        'mcvideo-remote-transmit': 'video-remote'}  # fmt: skip
+    CALLS = {'mcvideo-private': 'video-call', 'mcvideo-private-fa': 'video-call-fa', 'mcvideo-push': 'video-push',
+             'mcvideo-pull': 'video-pull', 'mcvideo-ambient': 'video-ambient'}  # fmt: skip
+
+    def __init__(self, name, description):
+        super().__init__(name, description)
+        self.video_result, self.attempts = None, 0
+
+    # ------------------------------------------------------------------------------
+    def ready(self):
+        """As InterconnectVideoLab.ready."""
+        before = self.started
+        self.restarted()
+        if self.started != before:
+            self.video_group = None
+        super().ready()
+
+    # ------------------------------------------------------------------------------
+    def status(self, user):
+        """As InterconnectLab.status."""
+        status = super().status(user)
+        if user != 'alice' or not status:
+            return status
+        video, aliases = self.app('video-status'), self.app('status').get('mcvideo_functional_aliases') or {}
+        alerts, keys = self.app('alerts'), self.app('video-keys').get('group_keys') or {}
+        call = video.get('active') or {}
+        regroups = {one['uri']: one for one in video.get('regroups') or []}
+        group = status['mcvideo_selected_group']
+        key_group = (regroups.get(group) or {}).get('preconfigured') or group
+        session = status['mcvideo_pre_session'] or {}
+        adhoc, state = alerts.get('adhoc') or {}, (alerts.get('video') or {}).get('adhoc_alert_state') or ''
+        number = re.search(r'\d+', state)
+        return status | dict(
+            mcvideo_affiliations=[*status['mcvideo_affiliations'], *regroups], mcvideo_group_keys=keys,
+            mcvideo_group_key_id=keys.get(key_group), mcvideo_regroups=regroups, mcvideo_regroup_result=self.video_result,
+            mcvideo_group=call.get('group'), mcvideo_call_type=call.get('session_type'), mcvideo_peer=call.get('peer'),
+            mcvideo_call_protected=bool(call.get('protected')), mcvideo_private_key_id=call.get('pck_id'),
+            mcvideo_priority=call.get('priority') or 'normal', mcvideo_participants=call.get('participants') or {},
+            mcvideo_receiving=call.get('receiving'), mcvideo_alerts=self.app('video-alerts'),
+            mcvideo_pre_session=dict(session, in_use=bool(session.get('call'))) if session.get('state') == 'established' else None,
+            mcvideo_adhoc_alert_state=int(number[0]) if number else 0,
+            mcvideo_adhoc_alert_group=(adhoc.get('mcvideo') or adhoc.get('video') or {}).get('group'),
+            mcvideo_received_adhoc_alerts={one['group']: one for one in alerts.get('received') or [] if one['adhoc']},
+            mcvideo_functional_aliases=aliases.get('active') or [], mcvideo_functional_alias_status_known=aliases.get('subscribed'),
+            mcvideo_functional_alias_result=dict(action=aliases.get('last_action'), status=aliases.get('last_status'),
+                                                 outcomes=aliases.get('last_outcomes') or {}),
+            mcvideo_calling_functional_alias=call.get('calling_alias'),
+            mcvideo_called_functional_alias=call.get('called_alias'))  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def place(self, name, args):
+        """As migration.AndroidVideoLab.place; two refusals alike are still two."""
+        super().place(name, args)
+        if self.failed_call:
+            self.attempts += 1
+            self.failed_call = dict(self.failed_call, attempt=self.attempts)
+
+    # ------------------------------------------------------------------------------
+    def command(self, user, text):
+        """As InterconnectLab.command."""
+        name, *args = text.split()
+        if user != 'alice' or not name.startswith('mcvideo-'):
+            super().command(user, text)
+        elif name in self.CALLS:
+            args = [{'no-control': 'notc'}.get(word, word) for word in args if word != 'auto']
+            threading.Thread(target=self.place, args=(self.CALLS[name], args), daemon=True).start()
+        elif name == 'mcvideo-adhoc' and args[0] == 'criteria':
+            super().command(user, f'mcvideo-adhoc criteria={args[1]}')
+        elif name == 'mcvideo-group' and args[0] in {one['uri'] for one in self.app('video-status').get('regroups') or []}:
+            super().command(user, f'mcvideo-group {args[0]}')  # affiliated by the notice
+        elif name == 'mcvideo-remote-cancel':
+            self.app('video-remote', args[0], 'stop')
+        elif name == 'mcvideo-adhoc-alert':
+            self.app('location-position', '48.2', '16.37')
+            self.app('adhoc-alert', *args, *(['video'] if args[0] != 'cancel' else []))
+        elif name == 'mcvideo-alert':
+            self.app('video-alert', args[0], *(['48.2', '16.37'] if args[0] == 'on' else []),
+                     self.status('alice')['mcvideo_selected_group'])  # fmt: skip
+        elif name == 'mcvideo-fa-subscribe' and not args:
+            pass  # the app follows its user's aliases by itself
+        elif name == 'mcvideo-regroup':
+            answer = self.app('video-regroup', *args)
+            self.video_result = dict(action=args[0], regroup=args[1], status=answer['status'], warning=answer.get('warning') or '')
+        else:
+            super().command(user, text)
+
+
+# ------------------------------------------------------------------------------
 def main():
     """Run one command."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -172,7 +275,8 @@ def main():
         scenario.body(lab)
 
     sys.argv = [sys.argv[0], '--directory', str(args.directory)]
-    AndroidLab(f'android-{args.scenario}', __doc__).run(body)
+    lab = AndroidVideoLab if args.scenario.startswith('video_') else AndroidLab
+    lab(f'android-{args.scenario}', __doc__).run(body)
 
 
 if __name__ == '__main__':

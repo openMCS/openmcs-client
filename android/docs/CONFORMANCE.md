@@ -171,17 +171,29 @@ Driven by the phone's position: the fused fix, or the debug override `location-p
 | Pauses of discontinuous transmission received as comfort noise without a break in playout; the app cannot ask the phone's encoder for it, but sends what an encoder makes (SID, gaps) | TS 26.192, TS 26.193, TS 26.179 §4.1.1 | `media/JitterBuffer.kt`, `media/SpeechPacketizer.kt` | `JitterBufferTest` |
 | Playout with a jitter buffer and loss concealment | — | `media/JitterBuffer.kt`, `MediaSession` | `JitterBufferTest`; S9 |
 
-## MCPTT migration to a partner system
+## Migration to a partner system
 
 `tests/migration.py` runs the migration scenario of the server's lab of two systems with the app (redroid, Android 15) as
 the user who migrates: 87 checks passed on 2026-12-27 over TLS with media, floor, confidentiality and integrity
 protection, and in clear SIP; 124 checks of the longer scenario (ad hoc calls, the Reason of a call left) the same day in
-clear SIP only. The deauthorisation notification of §7A.2.3 is checked by the unit test only.
+clear SIP only; 128 checks on 2026-12-28 in clear SIP. The deauthorisation notification of §7A.2.3 is checked by the unit
+test only.
+
+In a lab prepared with `--mcvideo` it runs the MCVideo migration scenario (TS 24.281 §7A.2): the user migrates with both
+services, calls and is called there (group, private and ad hoc calls), leaves a call to migrate, and migrates with MCPTT
+alone when the partner's MCVideo server refuses or does not answer. 177 checks passed on 2026-12-28 in clear SIP, and 177 with media,
+transmission control, confidentiality and integrity protection. Redroid can neither encode nor decode H.264: the app's
+own transmissions carry no picture there, and the pictures of others are checked as received, not as decoded. Pictures
+between two systems have not been checked on a phone.
 
 `tests/interconnect.py` runs the scenarios of calls between the two systems with the app as one of the users: ad hoc
 calls, functional aliases, regroups, temporary groups, and what the systems refuse each other. Each passed on 2026-12-27
 in clear SIP and with media, floor, confidentiality and integrity protection. A protected private call to a user of the
 partner system follows the server's KMS Redirect Response (TS 33.180 §5.2.8.2.5; `McpttService.kmsRedirected`).
+
+The MCVideo scenarios (`video_private`, `video_group`, `video_adhoc`, `video_alias`, `video_regroup`,
+`video_pre_established`) each passed on 2026-12-28 in clear SIP and with that protection, the systems connected directly,
+with the same limit on pictures.
 
 | Requirement | Clause | Code | Evidence |
 |---|---|---|---|
@@ -191,9 +203,12 @@ partner system follows the server's KMS Redirect Response (TS 33.180 §5.2.8.2.5
 | REGISTER for migration (token, MCPTT ID in the user's own system, index of the selected profile, encrypted with confidentiality protection; CSK), then the service authorisation; a refusal ends the stay | TS 24.379 §7A.2.1, §7.2.2 | `McxClient.registerForMigration`, `admit` | `MigrationTest.registerForMigrationBeforeTheAuthorisation`, `refusedByThePartnerSystem` |
 | A call left to migrate: the Reason "User migration" in the BYE, or in the REFER "BYE" over the pre-established session; an ad hoc call goes on for the others | TS 24.379 §6.2.4.1 step 4), §6.2.4.2 step 9) | `McxClient.leavingToMigrate`, `McpttService.hangup`, `McpttPreSession.leave` | `McpttCallTypesTest.theCallLeftToMigrate`, `McpttPreSessionTest.theCallLeftToMigrate` |
 | Deauthorisation notification: 200 (OK) and the log-off, 403 for another user | TS 24.379 §7A.2.3 | `McxClient.migrationDeauthorisation` | `MigrationTest.deauthorisedByTheOwnSystem` |
+| MCVideo migrates with MCPTT: its own token and REGISTER for migration, service authorisation and user profile there; refused or not answered, the user migrates with MCPTT alone and is told so | TS 24.281 §7A.2.1, §7.2 | `Engine.migrate`, `McxClient.registerForMigration`, `McvideoService` | `tests/migration.py` with `--mcvideo` |
+| The GMK of a protected MCVideo group affiliated to beyond those of the user profile, a group of the partner system for instance | TS 33.180 §5.7 | `McvideoService.obtainGroupKey` | `tests/migration.py` with `--mcvideo --protected` |
+| The user's request for an MCVideo regroup using a preconfigured group, of groups or users, and for its removal (debug command `video-regroup`; the app has no screen for it) | TS 24.281 §21.2.1.1, §21.3.1.1, §21.2.1.2 | `McvideoService.requestRegroup` | `McvideoServicesTest.regroupRequested`, `tests/interconnect.py --scenario video_regroup` |
 | A private call to a user who has migrated: the forwarded call to their MCPTT ID there, its PCK for the KMS of `<PrivateCallKMSURI>` | TS 24.379 §11.1.1.3.2 step 4a), §11.1.1.2.1.1 | `PrivateServices.placeFollowUp`, `McpttService.pckMaker` | `PrivateServicesTest.forwardedBecauseTheUserHasMigrated`, `McpttPreSessionTest.theForwardedCallIsKeyedToTheKmsOfTheRequest` |
 | The certificates of external KMSs from the Home KMS (KmsCertCache) | TS 33.180 §5.2.8.3, D.2.5, D.3.2 | `KmsDocuments.parseCertCache`, `KeyClient` | `KmsExchangeTest.externalKmsCertificates` |
-| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1); a KMS Redirect Response (TS 33.180 §5.2.8.2.5) to an MCPTT private call: a protected call to a partner's user needs the user's KMS in the user profile (`<PrivateCallKMSURI>`) or in a forwarding request; MCVideo and MCData (off in the partner system) | | | |
+| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1); MCData (off in the partner system) | | | |
 
 ## MCPTT priority state machines (annex G)
 

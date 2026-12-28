@@ -317,6 +317,17 @@ class McvideoService(
     }
     private var keyRefresh: Job? = null
 
+    // TS 33.180 clause 5.7: a protected group affiliated besides those (chosen by the user, a partner system's group, or
+    // accepted in a negotiated-mode request) needs its GMK too: its calls are refused without it (as McpttService).
+    init {
+        if (client.config.security?.protectMedia == true) scope.launch {
+            client.status.map { it.mcvideo.authorised to it.mcvideo.affiliations.keys }.distinctUntilChanged().collect { (authorised, _) ->
+                if (authorised) for (group in client.wantedGroups(McService.MCVIDEO) - wantedKeyGroups().toSet())
+                    scope.launch { withContext(NonCancellable) { obtainGroupKey(callKeyGroupOf(group)) } }
+            }
+        }
+    }
+
     /** Read the MCVideo user profile (TS 24.484 §9.3.1A); one of another user is not taken. */
     suspend fun readProfile(): McvideoProfile? {
         val index = client.profileIndexOf(McService.MCVIDEO)
@@ -828,6 +839,23 @@ class McvideoService(
         event("$what of $alias with $groups: ${response.status}${warning?.let { " ($it)" } ?: ""}")
         if (!response.isSuccess) throw CallError("${response.status} ${response.reason}${warning?.let { " ($it)" } ?: ""}", response.status)
         return org.openmcx.client.client.ProcedureResult("$what of $alias", response.status, warning)
+    }
+
+    /**
+     * §21.2.1.1 (create, groups), §21.3.1.1 (create, users) and §21.2.1.2 (remove): the user's request for a regroup using
+     * a preconfigured group, or for its removal. The answer is the outcome; the regroup itself is known by the server's notice.
+     */
+    suspend fun requestRegroup(regroup: VideoRegroup): org.openmcx.client.client.ProcedureResult {
+        if (!client.status.value.mcvideo.authorised) throw CallError("MCVideo not authorised")
+        val known = regroup.preconfigured ?: regroups.regroups.value[regroup.uri]?.preconfigured
+        // 6) b), 7) b): the active functional alias the user uses, if any.
+        val info = McvideoInfo(clientId = client.config.clientId, functionalAlias = org.openmcx.client.mcptt.FunctionalAliasRules
+            .presented(client.aliasesOf(McService.MCVIDEO).value))
+        val response = sendMessage(listOf(Part(McvideoInfo.CONTENT_TYPE, info.encode().toByteArray()),
+            Part(VideoRegroup.CONTENT_TYPE, regroup.copy(preconfigured = known).encode().toByteArray())))
+        val warning = response.headers["Warning"]
+        event("regroup ${regroup.action} ${regroup.uri}: ${response.status}${warning?.let { " ($it)" } ?: ""}")
+        return org.openmcx.client.client.ProcedureResult("regroup ${regroup.action} ${regroup.uri}", response.status, warning)
     }
 
     /** A MESSAGE to the MCVideo PSI with the MCVideo ICSI and feature tags. */

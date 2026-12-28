@@ -913,6 +913,9 @@ class Device:
 
     def connect(self, timeout: float = 120) -> None:
         deadline = time.monotonic() + timeout
+        if self.redroid:
+            # adb keeps the connection to an earlier lab's container of this address, "offline", and makes no new one.
+            subprocess.run([str(ADB), "disconnect", self.serial], capture_output=True, text=True)
         while time.monotonic() < deadline:
             if self.redroid or ":" in self.serial:
                 subprocess.run([str(ADB), "connect", self.serial], capture_output=True, text=True)

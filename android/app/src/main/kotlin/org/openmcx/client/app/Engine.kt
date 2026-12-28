@@ -780,7 +780,7 @@ object Engine {
      * provisioning name them alike (`sip:bob.mcptt@…`, `sip:bob.mcvideo@…`).
      */
     fun mcvideoId(target: String): String = when {
-        ".mcvideo@" in target -> target
+        ".mcvideo@" in target || ".alias@" in target -> target // a functional alias is the same for every service
         ".mcptt@" in target -> target.replace(".mcptt@", ".mcvideo@")
         else -> target.substringBefore('@') + ".mcvideo@" + target.substringAfter('@')
     }
