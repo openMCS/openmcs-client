@@ -2,7 +2,8 @@
 
 `.github/workflows/ci.yml` runs the light checks of every pull request into `main`, and of every push to `main`, on
 GitHub-hosted runners, as [openmcs-server's CI](https://github.com/openMCS/openmcs-server/blob/main/docs/CI.md) does. The
-regressions need the lab machine (Android emulators, `binder_linux`, phones) and are not part of it: run them as
+regressions need the lab machine (Android emulators, `binder_linux`, phones) and are not part of it: a maintainer starts
+the Android regression there with the label `lab` ([below](#lab-runs)), or run them as
 [CONTRIBUTING](CONTRIBUTING.md#4-tests) says and report the result in the pull request.
 
 ## 1. Stages
@@ -44,6 +45,14 @@ The ruleset `Main: required checks` (`.github/rulesets/main.json`, applied with
 only through a pull request whose CI passed: the check `7 · Summary`, which passes only when the six other jobs
 passed, from GitHub Actions. It has no bypass, so it holds for maintainers and administrators too; a pull request
 behind `main` need not be updated first. The regressions on the lab machine are not a required check.
+
+### Lab runs
+
+The label `lab` on a pull request starts two more stages in Jenkins on the lab machine, about half an hour:
+`8 · Lab Images` builds the images of the pull request with openmcs-server's `main`, and `11 · Android Regression` runs
+the Android client's regression on them. Both report to the pull request as checks. Jenkins looks for the label every
+5 minutes, and only counts it when a repository administrator set it; a pull request from a fork is never started this
+way. openmcs-server's [JENKINS](https://github.com/openMCS/openmcs-server/blob/main/docs/JENKINS.md) has the details.
 
 ## 2. The same checks by hand
 
