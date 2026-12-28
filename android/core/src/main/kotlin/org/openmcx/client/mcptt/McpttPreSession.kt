@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -779,7 +780,7 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
         }
         call = c
         calls++
-        svc._calls.value = svc._calls.value + c
+        svc._calls.update { it + c }
         svc.event("call ${c.id}: ${type.sessionType} call from ${c.peer}${c.groupId?.let { " on $it" } ?: ""} over the pre-established session (Connect)")
         svc.listener?.incoming(c)
         try { startCall(c, connect, implicitOffered = false) }
@@ -944,7 +945,7 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
         svc.notePriority(c, info, quiet = true)
         call = c
         calls++
-        svc._calls.value = svc._calls.value + c
+        svc._calls.update { it + c }
         c.state = "ringing"
         if (type == CallType.PRIVATE) tx.respond(180)
         // §17.2.2.2.2 with §17.2.2.1.2 9) a): an ad hoc call offered with Answer-Mode "Auto" to a client answering
