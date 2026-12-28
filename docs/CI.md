@@ -10,11 +10,11 @@ regressions need the lab machine (Android emulators, `binder_linux`, phones) and
 | Stage | Job | What it checks | Fails the run |
 |---|---|---|---|
 | 1 | Basic Checks | the contributor licence agreement of the pull request's author and every commit's author; the licence lines of the source files the pull request adds; the Ubuntu base image of `linux/docker/Dockerfile` is the one openmcs-server pins; secrets in the commits (gitleaks); commits without `Signed-off-by` | yes, except the sign-off, which is a warning |
-| 2 | Code Style and Lint | the changed files, at the pull request and at its base: clang-format, gofmt and ruff format; clang-tidy, ruff and the naming check | a file that is not formatted and was formatted at the base (or is new); lint findings are warnings |
+| 2 | Code Style and Lint | the changed files, at the pull request and at its base: clang-format, gofmt and ruff format; clang-tidy, ruff and the naming check. The Python tests of the Android lab and its regression runner; every Python file compiles | a file that is not formatted and was formatted at the base (or is new), a failed Python test; lint findings are warnings |
 | 3 | Linux Client (Ubuntu 24.04) | the C++ unit tests (`ctest`), then the client image | yes |
 | 4 | Linux Client (Ubuntu 26.04) | the same on the default release, and the dispatcher and agent images, whose builds run `go vet` and `go test` | yes |
 | 5 | Android Client | the unit tests of `core` and `app`, the debug APK; Android lint | tests and build; lint is reported only |
-| 6 | Lab Tooling Tests | the Python tests of the Android lab and its regression runner; every Python file compiles | yes |
+| 6 | Memory Leaks and Safety | `tools/ci/sanitize`: the C++ unit tests built with AddressSanitizer, LeakSanitizer and UndefinedBehaviorSanitizer (leaks, heap and stack errors, undefined behaviour, failed assertions of the C++ library), with the openmcs-server libraries they link; the Go tests of the dispatcher and the agent with the race detector | yes |
 | 7 | Summary | one table, one row per job | if a job failed |
 
 The clients are built against openmcs-server's `main`, checked out by the workflow, so a change of the server can make
@@ -59,6 +59,7 @@ tools/ci/tool-image dev                # once: openmcx-dev:0.7 (dev 24.04: openm
 tools/ci/linux                         # C++ and Go unit tests, the three images with the tag ci (24.04: the client only)
 tools/ci/android                       # Android unit tests, debug APK, lint
 tools/ci/lab-tooling                   # the Python tests
+tools/ci/sanitize                      # unit tests under the sanitizers, Go tests with the race detector
 ```
 
-The run keeps the lists of lint findings and the Android test and lint reports for 14 days; it uploads no APK.
+The run keeps the lists of lint findings and the Android test and lint reports for 14 days, and the sanitizer reports when that job fails; it uploads no APK.

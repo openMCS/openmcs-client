@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+#
+# OpenMCS Licence Information : AGPL-3.0-or-later
+#
+
+# CI stage 6, memory leaks and safety (docs/CI.md): the C++ unit tests of the Linux client built with AddressSanitizer,
+# LeakSanitizer and UndefinedBehaviorSanitizer, with the openmcs-server libraries they link, and the Go tests of the
+# dispatcher and the agent with the race detector, in the development image.
+#
+#   tools/ci/sanitize [DEV_IMAGE]      DEV_IMAGE defaults to openmcx-dev:0.7
+#
+# Fails on a leak, a heap or stack error, undefined behaviour (-fno-sanitize-recover), an abort (a failed assertion of
+# the C++ library, on in the Debug build: an empty optional used, an index out of range) or a data race. OPENMCS_SERVER: the
+# openmcs-server checkout (default: ../openmcs-server beside this repository); JOBS: compile jobs (default: one per core,
+# at most one per 1.5 GB of available memory). Output in artifacts/ci/sanitize/: the build, ctest and go test logs, and
+# the sanitizers' reports in reports/. OpenMCS build tooling, no 3GPP behaviour.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+image=${1:-openmcx-dev:0.7}
+server=$(cd "${OPENMCS_SERVER:-../openmcs-server}" && pwd)
+out=$PWD/artifacts/ci/sanitize
+rm -rf "$out"; mkdir -p "$out/reports"
+if [ -z "${JOBS:-}" ]; then
+  JOBS=$(awk '/^MemAvailable:/ {print int($2 / 1572864)}' /proc/meminfo)
+  [ "$JOBS" -le "$(nproc)" ] || JOBS=$(nproc)
+  [ "$JOBS" -ge 1 ] || JOBS=1
+fi
+docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e JOBS="$JOBS" -e GOCACHE=/tmp/go-cache -e GOPATH=/tmp/go \
+  -v "$PWD/linux:/client:ro" -v "$PWD/dispatcher/service:/dispatcher:ro" -v "$PWD/agent/service:/agent:ro" \
+  -v "$server:/openmcx-server:ro" -v "$out:/out" "$image" bash -c '
+set -uo pipefail
+status=0
+
+# The Go tests, beside the C++ build.
+go_race() {
+  local failed=0 start=$SECONDS
+  for service in dispatcher agent; do
+    if (cd "/$service" && go test -race ./...) > "/out/go-race-$service.log" 2>&1; then
+      echo "Go tests with the race detector, $service: ok"
+    else
+      echo "Go tests with the race detector, $service: FAILED"
+      grep -E "WARNING: DATA RACE|^(FAIL|---)|cannot|error" "/out/go-race-$service.log" | head -20
+      failed=1
+    fi
+  done
+  echo "Go tests: $((SECONDS - start)) s"
+  return $failed
+}
+go_race > /tmp/go-race.txt & go_pid=$!
+
+flags="-fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=undefined"
+start=$SECONDS
+build() {
+  cmake -S /client -B /tmp/build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS="$flags" -DCMAKE_CXX_FLAGS="$flags" \
+    -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" -DOPENMCX_SERVER_DIR=/openmcx-server || return 1
+  mapfile -t targets < <(cmake --build /tmp/build --target help | grep -oE "\btest_[a-z0-9_]+\b" | sort -u)
+  [ ${#targets[@]} -gt 0 ] || { echo "no test targets found"; return 1; }
+  cmake --build /tmp/build -j"$JOBS" --target "${targets[@]}"
+}
+if ! build > /out/build.log 2>&1; then
+  grep -E "error|Error|Killed" /out/build.log | head -20; tail -10 /out/build.log
+  echo "C++ sanitizer build: FAILED"
+  wait "$go_pid"; cat /tmp/go-race.txt
+  exit 2
+fi
+echo "C++ sanitizer build: $((SECONDS - start)) s"
+
+start=$SECONDS
+# One at a time: the tests choose their UDP ports by process number, and two at once can choose the same.
+ASAN_OPTIONS=detect_leaks=1:handle_abort=1:strict_string_checks=1:detect_stack_use_after_return=1:log_path=/out/reports/asan \
+UBSAN_OPTIONS=print_stacktrace=1:log_path=/out/reports/ubsan \
+  ctest --test-dir /tmp/build --output-on-failure > /out/ctest.log 2>&1 || status=1
+echo "C++ unit tests under ASan, LSan and UBSan ($((SECONDS - start)) s):"
+grep -E "tests passed|\*\*\*(Failed|Timeout|Exception|Skipped)|Assertion .* failed" /out/ctest.log
+for report in /out/reports/*; do
+  [ -f "$report" ] || continue
+  status=1
+  echo "== ${report#/out/}"
+  grep -E "ERROR: (Address|Leak)Sanitizer|runtime error|SUMMARY:|^    #[0-9]+ .* /(client|openmcx-server)/" "$report" | head -12
+done
+wait "$go_pid" || status=1
+cat /tmp/go-race.txt
+exit $status
+'
