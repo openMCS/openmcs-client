@@ -20,6 +20,7 @@ import org.openmcx.client.security.KmsDocuments
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -697,7 +698,8 @@ class McpttService(
     }
 
     internal fun event(text: String) = client.event("mcptt: $text")
-    internal fun changed(call: Call) { _calls.value = _calls.value.toList(); listener?.changed(call); limitDuration(call) }
+    /** [call] changed: told to the listener. The list is not written: a write here could bring back a call just released. */
+    internal fun changed(call: Call) { listener?.changed(call); limitDuration(call) }
 
     internal fun commonHeaders(request: SipRequest, initialInvite: Boolean = false) {
         request.headers.add("Contact", if (initialInvite) client.sessionContact(McService.MCPTT) else client.contactFor(McService.MCPTT))
@@ -1179,7 +1181,7 @@ class McpttService(
             it.silentSetup = extra?.silent == true
         }
         val protection = protection(pck?.first, localInitiator = true, gmk = gmk, call = call)
-        _calls.value = _calls.value + call
+        _calls.update { it + call }
         if (gmk != null && keyGroup != group)
             event("call ${call.id}: ${keyedWith(group!!, keyGroup!!)}".format(gmk.csbId))
         // TS 24.379 §10.1.1.2.2.1, §10.1.2.2.2.1, §11.1.1.2.2.1, §11.1.6.2.2.1: over the pre-established session when
@@ -1765,7 +1767,7 @@ class McpttService(
         notePriority(call, info, quiet = true)
         call.incoming = tx
         call.invite = request
-        _calls.value = _calls.value + call
+        _calls.update { it + call }
         event("call ${call.id}: incoming ${info.sessionType}${if (call.broadcast) " broadcast" else ""} call from ${info.callingUserId}" +
             (call.groupId?.let { " on $it" } ?: "") + (call.associatedGroup?.let { " through $it" } ?: ""))
         // Commencement mode (§11.1.1.2.1.2 steps 9-10), the header values by token (RFC 5373 §2: "Auto;require" is Auto).
@@ -2382,7 +2384,7 @@ class McpttService(
         call.refresher?.cancel()
         runCatching { call.media?.stop() }
         conference.released(call)
-        _calls.value = _calls.value - call
+        _calls.update { it - call }
         history += call
         while (history.size > 20) history.removeAt(0)
         event("call ${call.id}: $reason")

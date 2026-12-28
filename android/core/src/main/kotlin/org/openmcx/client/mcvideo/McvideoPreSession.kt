@@ -9,6 +9,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
@@ -385,7 +386,7 @@ class McvideoPreSession internal constructor(private val svc: McvideoService) {
         try { begin(c) } catch (e: CallError) { return refuse(486, "busy", "103 maximum simultaneous MCVideo group calls reached") }
         svc.notePriority(c, info)
         c.incoming = tx
-        svc._calls.value = svc._calls.value + c
+        svc._calls.update { it + c }
         event("call ${c.id}: ad hoc group video call on ${c.groupId} from ${c.peer} by re-INVITE")
         svc.listener?.incoming(c)
         val mode = McvideoService.answerModeToken(tx.request.headers["Answer-Mode"])

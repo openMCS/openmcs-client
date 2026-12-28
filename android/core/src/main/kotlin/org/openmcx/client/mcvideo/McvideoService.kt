@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
 import org.openmcx.client.security.GroupKeys
 import org.openmcx.client.security.KeyMessage
 import org.openmcx.client.security.KmsDocuments
@@ -532,7 +533,8 @@ class McvideoService(
         } ?: throw CallError("no group key for $group yet")
 
     internal fun event(text: String) = client.event("mcvideo: $text")
-    internal fun changed(call: VideoCall) { _calls.value = _calls.value.toList(); listener?.changed(call) }
+    /** [call] changed: told to the listener. The list is not written: a write here could bring back a call just released. */
+    internal fun changed(call: VideoCall) { listener?.changed(call) }
 
     internal fun commonHeaders(request: SipRequest, initialInvite: Boolean = false) {
         request.headers.add("Contact", if (initialInvite) client.sessionContact(McService.MCVIDEO) else client.contactFor(McService.MCVIDEO))
@@ -981,7 +983,7 @@ class McvideoService(
         // §15.2.2.1, §22.2.2.2.1, §22.2.5.2.1: an ambient viewing or ad hoc group call goes over a free pre-established session.
         val over = preSession.usable && (call.ambientType != null || call.isAdhoc)
         if (over) preSession.begin(call)
-        _calls.value = _calls.value + call
+        _calls.update { it + call }
         val (ports, bound) = (if (over) preSession.media() else bindMedia(transmissionControl)).let { (p, l) -> p to l.copy(
             // §15.2.1.1 steps 12 and 13 with §6.4: an ambient viewing offer carries "mc_implicit_request" either way: this
             // client's own request (local-init) or one to grant the viewed-to user (remote-init).
@@ -1270,7 +1272,7 @@ class McvideoService(
         noteAlert(call, info)
         call.incoming = tx
         call.invite = request
-        _calls.value = _calls.value + call
+        _calls.update { it + call }
         event("call ${call.id}: incoming ${if (group != null) "$sessionType group video call on $group from"
             else if (call.ambientType != null) "${call.ambientType} ambient viewing call from" else "private video call from"} ${info.callingUserId}")
         val manual = when {
@@ -2021,7 +2023,7 @@ class McvideoService(
                 event("call ${call.id}: conference subscription ended ${answer?.status}")
             }
         }
-        _calls.value = _calls.value - call
+        _calls.update { it - call }
         event("call ${call.id}: $reason")
         listener?.changed(call)
         if (call.preEstablished) preSession.free(call)
