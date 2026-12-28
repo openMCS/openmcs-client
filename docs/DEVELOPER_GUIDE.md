@@ -33,8 +33,8 @@ V19.3.0, TS 24.482 V19.1.0, TS 24.484 V19.6.0, TS 24.545 V19.4.0 and TS 23.379 V
 | Dispatcher | [`dispatcher/`](../dispatcher) | Go, JavaScript | A position in the browser: a Go web service that runs `mcx-client` as its engine |
 | Android app | [`android/`](../android) | Kotlin | A native Android MC UE with its own protocol engine |
 
-All three are on-network clients of one MC system. For MCPTT, `mcx-client` and the Android app can also migrate to a
-partner system (TS 24.379 clause 7A.2). Off-network (ProSe) operation, and migration for MCVideo and MCData, are not
+All three are on-network clients of one MC system. `mcx-client` and the Android app can also migrate to a partner system
+with their services (clause 7A.2 of TS 24.379, TS 24.281 and TS 24.282). Off-network (ProSe) operation is not
 implemented in any of them.
 
 ### 1.2 What is shared
@@ -288,6 +288,9 @@ address and credential, the certificates, the client's own address there, and `s
 the GMS's address behind an HTTP proxy (a GMK is accepted from the GMS under its own XCAP root only). That client registers for migration (clause
 7A.2.1) before its service authorisation. `return`, or a refusal there (status `migration_error`), runs the user's own
 configuration again, whose refresh token was kept. The status `migrated_to` names the partner system.
+MCVideo and MCData go along when their user profiles name that system too, each with its own token and REGISTER; one that
+is refused leaves the others in service (status `migration_without_mcvideo`, `migration_without_mcdata`) and is tried
+again. The MCData content server, message store and notification server are then those of the partner system.
 
 The Android app does the same (`core` `client/Migration.kt`, `McxClient`; `app` `Engine.migrate`): see
 [Partner systems](../android/README.md#partner-systems).

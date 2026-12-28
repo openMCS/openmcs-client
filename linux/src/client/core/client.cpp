@@ -639,6 +639,11 @@ void Client::read_mcdata_profile() {
   mcdata_private_alert_entry_uri_ = profile.one_to_one_alert_uri;
   mcdata_profile_content_server_ = profile.content_server_uri; // TS 24.282 clauses 10.2.2.1 p2, 10.2.4.1 p2 2)a)
   mcdata_profile_loaded_ = true;
+  take_migratable_partners(response.body, "mcdata");
+  // In a partner system (core/migration.cpp), as group_from_profile.
+  if (const auto &groups = profile.groups; cfg_["mcdata"].value("group_from_profile", false) && !groups.empty() &&
+                                           std::ranges::find(groups, cfg_["mcdata"].value("group_id", "")) == groups.end())
+    cfg_["mcdata"]["group_id"] = groups.front();
   take_mcdata_profile_rules(response.body); // TS 24.282 clauses 22.2.1.4 and 8.2.6.2 (mcdata/location_rules.cpp)
   note_location_profile_uri("mcdata", response.body); // TS 24.484 clause 10.3.2.7 <LocationUserProfileURI>
   status_["mcdata_profile"] = {{"user_id", profile.user_id},
@@ -678,6 +683,8 @@ void Client::run() {
   if (cfg_.contains("migration_error")) status_["migration_error"] = cfg_["migration_error"];
   if (migrating() && cfg_["mcptt"]["migration"].contains("without_mcvideo"))
     mcvideo_migration_failed(cfg_["mcptt"]["migration"]["without_mcvideo"]);
+  if (migrating() && cfg_["mcptt"]["migration"].contains("without_mcdata"))
+    mcdata_migration_failed(cfg_["mcptt"]["migration"]["without_mcdata"]);
   cfg_.erase("migration_error");
   sip_.start();
   register_and_authorize();
@@ -1131,6 +1138,8 @@ std::vector<int> Client::wake_sockets() const {
   for (const auto &[tmgi, bearer] : mbms_bearers_) add(bearer.socket);
   if (pre_session_) add(pre_session_->rtcp);
   add(ipcon_socket_);
+  if (mcdata_media_)
+    for (const int socket : mcdata_media_->sockets()) sockets.push_back(socket);
   if (live_video_fd_ >= 0) sockets.push_back(live_video_fd_);
   return sockets;
 }

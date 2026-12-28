@@ -19,7 +19,8 @@ import org.openmcx.client.mcdata.sendAdhoc
  */
 internal object McdataCommands {
     val NAMES = setOf("ipcon", "ipcon-ping", "ipcon-status", "sds-status", "sds-status-values", "sds-status-received",
-        "msgstore-ctrl", "msgstore", "sds-adhoc", "mcdata-adhoc-determine", "mcdata-gdd-subscribe", "mcdata-gdd-resubscribe", "mcdata-gdd-unsubscribe", "mcdata-gdd")
+        "msgstore-ctrl", "msgstore", "sds-adhoc", "mcdata-adhoc-determine", "mcdata-gdd-subscribe", "mcdata-gdd-resubscribe", "mcdata-gdd-unsubscribe", "mcdata-gdd",
+        "mcdata-regroup")
 
     suspend fun execute(cmd: String, args: List<String>): Any = when (cmd) {
         // TS 24.282 §20.2.1: ipcon <MCData ID> | ipcon fa=<functional alias> | ipcon close
@@ -79,6 +80,17 @@ internal object McdataCommands {
             val sds = Engine.mcdata ?: throw IllegalStateException("MCData not provisioned")
             val d = sds.determineAdhoc(org.openmcx.client.mcdata.AdhocTarget.parse(args.single()))
             JSONObject().put("status", d.status).put("group", d.group).put("preconfigured_group", d.preconfiguredGroup).put("criteria", d.criteria)
+        }
+        // TS 24.282 §23.2.1.1, §23.2.1.2, §23.3.1.1:
+        // mcdata-regroup create <regroup> <preconfigured group> groups=<ID>,...|users=<ID>,... | remove <regroup>
+        "mcdata-regroup" -> {
+            val list = args.getOrNull(3)?.substringAfter('=')?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+            require(args.size == 2 && args[0] == "remove" || args.size == 4 && args[0] == "create" && list.isNotEmpty()) {
+                "usage: mcdata-regroup create <regroup> <preconfigured group> groups=<ID>,...|users=<ID>,... | remove <regroup>" }
+            val r = McdataExtras.regroup(org.openmcx.client.mcdata.McdataRegroup(args[0], args[1], args.getOrNull(2),
+                groups = list.takeIf { args.getOrNull(3)?.startsWith("groups=") == true }.orEmpty(),
+                users = list.takeIf { args.getOrNull(3)?.startsWith("users=") == true }.orEmpty()))
+            JSONObject().put("action", args[0]).put("regroup", args[1]).put("status", r.status).put("warning", r.warning ?: "")
         }
         // TS 24.282 §8.2.7: mcdata-gdd-subscribe <group> [fetch], mcdata-gdd-resubscribe <group>, mcdata-gdd-unsubscribe <group>,
         // mcdata-gdd (the data of each group)

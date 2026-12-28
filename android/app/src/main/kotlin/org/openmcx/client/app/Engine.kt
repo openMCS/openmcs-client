@@ -344,6 +344,7 @@ object Engine {
                 AttachmentFiles.fdDirectory(context), AttachmentStore(context))
             files.applications = service.applications
             files.threads = service.threads
+            files.onMediaFileNotification = media::fileNotification
             files.onOffer = { record ->
                 store.put(fileEntry(record))
                 notify.attachment(record)
@@ -560,10 +561,11 @@ object Engine {
                 val revocation = CrlRevocation(HttpCrlFetcher(endpoints), events = { kind, uri, detail -> log.add("$kind $uri: $detail") })
                 val index = c.profileIndexOf(org.openmcx.client.body.McService.MCPTT)
                 val video = c.videoMigratablePartner(domain)
-                val tokens = c.partnerTokens(partner, SocketHttpClient(provisioning.partnerIdmsSslContext(domain, revocation), endpoints), video != null)
+                val data = c.dataMigratablePartner(domain)?.takeIf { c.config.mcdata != null }
+                val tokens = c.partnerTokens(partner, SocketHttpClient(provisioning.partnerIdmsSslContext(domain, revocation), endpoints), video != null, data != null)
                 log.add("tokens of $domain held")
                 val next = Migration.configuration(bundle, partner, tokens, index, video,
-                    c.profileIndexOf(org.openmcx.client.body.McService.MCVIDEO))
+                    c.profileIndexOf(org.openmcx.client.body.McService.MCVIDEO), data, c.profileIndexOf(org.openmcx.client.body.McService.MCDATA))
                 val config = ClientConfig.parse(next.toString())
                 provisioning.partnerSslContext(domain, revocation) // its certificates are usable
                 val own = c.config.idms

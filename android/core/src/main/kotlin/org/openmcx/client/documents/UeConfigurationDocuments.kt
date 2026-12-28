@@ -4,6 +4,7 @@
 
 package org.openmcx.client.documents
 
+import org.openmcx.client.body.McService
 import org.openmcx.client.body.Xml
 import org.openmcx.client.body.child
 import org.openmcx.client.body.children
@@ -128,10 +129,13 @@ data class MigratablePartner(val domain: String, val configuration: InitialConfi
         /** More entries than this are refused, as the Linux client. */
         private const val MAX = 64
 
-        /** The partner systems of the MCPTT user profile [root], or of an MCVideo one ([video], TS 24.484 §9.3.2.1). */
-        fun ofProfile(root: Element, video: Boolean = false): List<MigratablePartner> {
-            val ns = if (video) org.openmcx.client.mcvideo.McvideoProfile.NS else UserProfile.NS
-            val service = if (video) "MCVideo" else "MCPTT"
+        /** The partner systems of the MCPTT user profile [root], or of an MCVideo or MCData one (TS 24.484 §9.3.2.1, §10.3.2.1). */
+        fun ofProfile(root: Element, of: McService = McService.MCPTT): List<MigratablePartner> {
+            val (service, ns) = when (of) {
+                McService.MCPTT -> "MCPTT" to UserProfile.NS
+                McService.MCVIDEO -> "MCVideo" to org.openmcx.client.mcvideo.McvideoProfile.NS
+                McService.MCDATA -> "MCData" to org.openmcx.client.mcdata.McdataProfile.NS
+            }
             fun Element.kids(name: String, ns: String) = children(name).filter { it.namespaceURI == ns }
             fun Element.kid(name: String, ns: String) = kids(name, ns).firstOrNull()
             val entries = root.kids("OnNetwork", ns).flatMap { it.kids("anyExt", ns) }

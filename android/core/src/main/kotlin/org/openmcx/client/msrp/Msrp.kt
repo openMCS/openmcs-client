@@ -150,7 +150,8 @@ class MsrpMessage(
 
 /**
  * The incremental reader of an MSRP byte stream (RFC 4975 §9): feed what arrives, take the complete messages. A message
- * whose end-line has not arrived stays buffered; one larger than [maxMessage] fails the stream.
+ * whose end-line has not arrived stays buffered; more than [maxMessage] of it fails the stream (one
+ * chunk: [MsrpSession] puts them together).
  */
 class MsrpDecoder(private val maxMessage: Int = 8 * 1024 * 1024) {
     private var buffer = ByteArray(16 * 1024)

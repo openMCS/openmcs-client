@@ -62,4 +62,21 @@ class McdataRegroupsTest {
         assertEquals(400, regroups.received(t3, b3, psi))
         assertTrue(regroups.state.value.regroups.isEmpty())
     }
+
+    @Test fun theDocumentOfARequestAndTheConfiguredGroup() {
+        // §23.2.1.1, annex D.6; §23.1: the regroup has the configuration, keys included, of its preconfigured group.
+        val asked = McdataRegroup("create", "sip:r@mcx.test", "sip:operations@mcx.test", users = listOf("sip:bob.mcdata@mcx.test"))
+        assertEquals(asked, McdataRegroup.parse(asked.encode()))
+        val told = mutableListOf<String?>()
+        val regroups = McdataRegroups(psi, created = { told += it.preconfigured })
+        val (type, body) = message(asked.encode())
+        assertEquals(200, regroups.received(type, body, psi))
+        assertEquals("sip:operations@mcx.test", regroups.configuredGroup("sip:r@mcx.test"))
+        assertEquals("sip:other@mcx.test", regroups.configuredGroup("sip:other@mcx.test"))
+        val removal = McdataRegroup("remove", "sip:r@mcx.test", "sip:operations@mcx.test")
+        val (type2, body2) = message(removal.encode())
+        assertEquals(200, regroups.received(type2, body2, psi))
+        assertEquals("sip:r@mcx.test", regroups.configuredGroup("sip:r@mcx.test"))
+        assertEquals(listOf<String?>("sip:operations@mcx.test"), told)
+    }
 }

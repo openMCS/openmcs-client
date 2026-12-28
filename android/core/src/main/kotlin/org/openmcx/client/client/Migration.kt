@@ -17,12 +17,13 @@ import org.openmcx.client.idms.Tokens
 
 /**
  * Migration of the user to a partner system (TS 24.379 §7A.2, TS 24.281 §7A.2, TS 23.280 §10.6.3): the client's
- * provisioning there, as the Linux client's core/migration.cpp. The user migrates with MCPTT and MCVideo at once, or with
- * MCPTT alone when MCVideo is not permitted; MCData is not used there.
+ * provisioning there, as the Linux client's core/migration.cpp. The user migrates with MCPTT, MCVideo and MCData
+ * at once (TS 24.282 §7A.2), or without MCVideo or MCData when that service is not permitted.
  */
 object Migration {
     /** The members of the provisioning that belong to the user's own system and have no place in a partner's. */
     private val OWN = listOf("mcdata", "mcvideo", "partners", "endpoints", "lms", "http")
+    private val OWN_MCDATA = listOf("groups", "functional_aliases", "adhoc_security_groups", "msgstore", "notification")
     private val OWN_SIP = listOf("ims_aka_pcscf")
     private val OWN_MCPTT = listOf("groups", "profile_index", "functional_aliases", "adhoc_security_groups", "cms_subscription_psi",
         "gms_subscription_psi", "authorise_by_register", "floor_priority")
@@ -37,11 +38,12 @@ object Migration {
      * 24.484 §7.2.2.7), the user's identities there from the ID token ([tokens]), the groups of the user profile there,
      * and what no document gives (the SIP core's address, the SIP credential) from `partners.<domain>` of the
      * user's own provisioning [home], a JSON merge patch (RFC 7396). [profileIndex]: the "user-profile-index" of the
-     * user profile selected in the user's own system. [video] and [videoProfileIndex]: the same of the MCVideo user
-     * profile, null when it does not name the partner system.
+     * user profile selected in the user's own system. [video] and [videoProfileIndex], [data] and
+     * [dataProfileIndex]: the same of the MCVideo and MCData user profiles, null when one does not name the partner
+     * system. The addresses of the message store and the notification server there are in no document either.
      */
     fun configuration(home: JsonObject, partner: MigratablePartner, tokens: Tokens, profileIndex: Int, video: MigratablePartner? = null,
-                      videoProfileIndex: Int = 1): JsonObject {
+                      videoProfileIndex: Int = 1, data: MigratablePartner? = null, dataProfileIndex: Int = 1): JsonObject {
         val ue = partner.configuration
         fun address(name: String) = ue.addresses[name].orEmpty()
         val user = tokens.mcpttId ?: throw ConfigError("the partner system's ID token names no MCPTT ID")
@@ -74,6 +76,22 @@ object Migration {
                 put("primary_id", mcvideo["user_id"] ?: throw ConfigError("missing user_id")); put("profile_index", JsonPrimitive(videoProfileIndex))
             })
         }
+        val mcdata = home["mcdata"] as? JsonObject
+        val dataPsi = data?.configuration?.servers?.get("mcdata")
+        val withoutData = when {
+            mcdata == null -> null
+            dataPsi.isNullOrEmpty() -> "the MCData user profile does not allow it"
+            tokens.mcdataId == null -> "no MCData ID in the partner system"
+            else -> null
+        }
+        if (mcdata != null && withoutData == null) next.section("mcdata", mcdata - OWN_MCDATA.toSet()) {
+            text("user_id", tokens.mcdataId!!)
+            text("psi", dataPsi!!)
+            put("migration", buildJsonObject {
+                put("domain", JsonPrimitive(partner.domain))
+                put("primary_id", mcdata["user_id"] ?: throw ConfigError("missing user_id")); put("profile_index", JsonPrimitive(dataProfileIndex))
+            })
+        }
         next.section("mcptt", mcptt - OWN_MCPTT.toSet()) {
             text("user_id", user)
             text("psi", ue.servers["mcptt"] ?: throw ConfigError("the partner system's configuration is incomplete"))
@@ -81,6 +99,7 @@ object Migration {
             put("migration", buildJsonObject {
                 put("domain", JsonPrimitive(partner.domain)); put("primary_id", JsonPrimitive(primary)); put("profile_index", JsonPrimitive(profileIndex))
                 withoutVideo?.let { put("without_mcvideo", JsonPrimitive(it)) }
+                withoutData?.let { put("without_mcdata", JsonPrimitive(it)) }
             })
         }
         (home["security"] as? JsonObject)?.let { security ->
@@ -90,7 +109,9 @@ object Migration {
             }
         }
         address("http-proxy").takeIf { it.isNotEmpty() }?.let { next["http"] = JsonObject(mapOf("proxy" to JsonPrimitive(it))) }
-        return merge(JsonObject(next), overrides(home, partner.domain))
+        // Of a service the user migrates without, nothing.
+        val without = listOfNotNull("mcvideo".takeUnless { it in next }, "mcdata".takeUnless { it in next })
+        return merge(JsonObject(next), JsonObject(overrides(home, partner.domain) - without.toSet()))
     }
 
     /** `partners.<domain>` of the provisioning [home]; empty without one. */

@@ -89,6 +89,9 @@ interface SdsListener {
     fun notification(message: SentSds, from: String, type: DispositionNotification) {}
 }
 
+/** An ad hoc group's participant who has migrated (TS 24.282 §24.2.8): the MCData ID before and the one in the partner system. */
+data class McdataRedirection(val group: String?, val primaryId: String?, val partnerId: String?)
+
 /**
  * The MCData client's short data service over the signalling plane (TS 24.282 §9.2.2):
  * standalone SDS one-to-one and to groups, with delivery and read notifications
@@ -169,7 +172,7 @@ class McdataService(private val client: McxClient) : ServiceHandler {
     suspend fun send(target: String, text: String, group: Boolean, disposition: DispositionRequest? = null,
                      conversationId: UUID = UUID.randomUUID(), inReplyTo: UUID? = null, toAlias: Boolean = false,
                      calledAlias: String? = null, payloadType: Int = PayloadType.TEXT, applicationId: Int? = null,
-                     extendedApplicationId: ExtendedApplicationId? = null): SentSds {
+                     extendedApplicationId: ExtendedApplicationId? = null, redirected: Pair<org.openmcx.client.security.KeyMessage, String>? = null): SentSds {
         // §9.2.2.2.1 step 3A: an ad hoc group, written adhoc=... (Adhoc.kt).
         AdhocTarget.of(target)?.let { return sendAdhoc(it, text, disposition, conversationId, inReplyTo, payloadType, applicationId, extendedApplicationId) }
         // §15.2.13: the payload content type, TEXT unless another is asked for (ENHANCED STATUS, §14.2.1.1).
@@ -211,11 +214,14 @@ class McdataService(private val client: McxClient) : ServiceHandler {
         if (!group) parts += Part(ResourceLists.CONTENT_TYPE, ResourceLists.encode(listOf(target)).toByteArray())
         parts += Part(SIGNALLING, signalling.encode())
         var payload = data.encode()
-        val dppk = protect(target, group, toAlias, parts, payload)?.also { payload = it.second }?.first
+        val dppk = protect(target, group, toAlias, parts, payload, redirected)?.also { payload = it.second }?.first
         // TS 33.180 §8.5.5: signed over the protected payload when both apply.
         payload = protection?.sign(payload) ?: payload
         parts += Part(PAYLOAD, payload)
-        val response = ua.send(message(parts))
+        // A PCK the recipient did not get is not shared with it (§9.2.2.2.1 2)c)): the next request brings one again.
+        val offered = dppk?.takeIf { parts.any { it.mediaType == McdataProtection.MIKEY } }
+        val response = try { ua.send(message(parts)) } catch (e: Exception) { offered?.let { protection?.undelivered(it) }; throw e }
+        if (!response.isSuccess) offered?.let { protection?.undelivered(it) }
         if (toAlias && response.status == 300) {
             // The server names the MCData ID that holds the alias: the message goes to it, naming the alias called.
             val redirect = Multipart.parse(response.contentType, response.body).firstOrNull { it.mediaType == McdataInfo.CONTENT_TYPE }
@@ -224,6 +230,12 @@ class McdataService(private val client: McxClient) : ServiceHandler {
             event("SDS to functional alias $target: sent to $selected")
             return send(selected, text, false, disposition, conversationId, inReplyTo, calledAlias = redirect.calledFunctionalAlias ?: target,
                 payloadType = payloadType, applicationId = applicationId, extendedApplicationId = extendedApplicationId)
+        }
+        // TS 33.180 §5.2.8.2.5: a KMS Redirect Response to the PCK: the message once more, with a new PCK.
+        if (!group && !toAlias && dppk != null && redirected == null) protection?.redirected(response, client.config.mcdata!!.userId, target)?.let { again ->
+            event("SDS to $target: sent again after a KMS Redirect Response")
+            return send(target, text, false, disposition, conversationId, inReplyTo, calledAlias = calledAlias, payloadType = payloadType,
+                applicationId = applicationId, extendedApplicationId = extendedApplicationId, redirected = again)
         }
         if (!response.isSuccess) {
             val warning = response.headers["Warning"]?.let { " ($it)" } ?: ""
@@ -261,14 +273,14 @@ class McdataService(private val client: McxClient) : ServiceHandler {
      * cannot be had stops the message: it is not sent in the clear.
      */
     private suspend fun protect(target: String, group: Boolean, toAlias: Boolean, parts: MutableList<Part>,
-                                payload: ByteArray): Pair<Long?, ByteArray>? {
+                                payload: ByteArray, redirected: Pair<org.openmcx.client.security.KeyMessage, String>? = null): Pair<Long?, ByteArray>? {
         val protection = protection?.takeIf { it.protectsPayload } ?: return null
         return try {
             if (group) {
                 val key = protection.gmkFor(target)
                 key.csbId to protection.seal(payload, key)
             } else if (!toAlias) {
-                val (key, message) = protection.pckFor(target)
+                val (key, message) = redirected ?: protection.pckFor(target)
                 if (message != null) parts += Part(McdataProtection.MIKEY, message.toByteArray())
                 key.csbId to protection.seal(payload, key)
             } else {
@@ -280,9 +292,24 @@ class McdataService(private val client: McxClient) : ServiceHandler {
         }
     }
 
+    private val _redirections = kotlinx.coroutines.flow.MutableStateFlow<List<McdataRedirection>>(emptyList())
+    /** The participants of ad hoc groups the user was told have migrated (TS 24.282 §24.2.8), the latest last. */
+    val redirections: kotlinx.coroutines.flow.StateFlow<List<McdataRedirection>> = _redirections
+
+    /** TS 24.282 §24.2.8 (from §24.4.2.1.1, on the 302, step 2): a participant of an ad hoc group has migrated. */
+    private fun redirection(info: McdataInfo): Boolean {
+        if (info.forwardingReason != "migrated") return false
+        _redirections.value = (_redirections.value + McdataRedirection(info.callingGroupId, info.primaryId, info.forwardingTarget)).takeLast(20)
+        event("ad hoc group ${info.callingGroupId ?: ""}: ${info.primaryId} migrated, now ${info.forwardingTarget}")
+        return true
+    }
+
     override suspend fun handle(tx: ServerTransaction): Boolean {
         val request = tx.request
         if (request.method != "MESSAGE") return false
+        val told = Multipart.parse(request.contentType, request.body).firstOrNull { it.mediaType == McdataInfo.CONTENT_TYPE }
+            ?.let { runCatching { McdataInfo.parse(it.text) }.getOrNull() }
+        if (told != null && redirection(told)) { tx.respond(200); return true }
         val sds = request.headers.values("Accept-Contact").any { it.contains(Icsi.encoded(Icsi.MCDATA_SDS)) } ||
             request.headers["P-Asserted-Service"]?.trim() == Icsi.MCDATA_SDS
         if (!sds) return false

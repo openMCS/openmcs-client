@@ -71,7 +71,11 @@ class AdhocMediaTest {
             return SipResponse(200, "OK", Headers().add("Content-Type", type), body) to
                 Dialog("c@x", "lt", "rt", NameAddr(alice), NameAddr("sip:mcdata@mcx.test"), identity, emptyList(), 1)
         }
-        override suspend fun reinvite(dialog: Dialog, parts: List<Part>, headers: List<Pair<String, String>>) = SipResponse(200, "OK")
+        val reinvites = CopyOnWriteArrayList<List<Part>>()
+        override suspend fun reinvite(dialog: Dialog, parts: List<Part>, headers: List<Pair<String, String>>): SipResponse {
+            reinvites += parts
+            return SipResponse(200, "OK")
+        }
         override suspend fun bye(dialog: Dialog, headers: List<Pair<String, String>>) {}
         override suspend fun info(dialog: Dialog, parts: List<Part>, headers: List<Pair<String, String>>) = SipResponse(200, "OK")
         override fun event(text: String) = println(text)
@@ -164,6 +168,24 @@ class AdhocMediaTest {
         val before = server.invites.size
         assertTrue(runCatching { m.rejoinAdhoc() }.exceptionOrNull() is SdsError)
         assertEquals(before, server.invites.size)
+    }
+
+    /** §24.2.6.1.1: a re-INVITE with the users to add and remove, or the new criteria, never both. */
+    @Test fun theParticipantsOfASessionModified() = runBlocking {
+        val server = Server(adhocGroup = "sip:adhoc-7@mcx.test")
+        val m = media(server)
+        assertTrue(runCatching { m.modifyAdhoc(invite = listOf(carol)) }.exceptionOrNull() is SdsError)
+        val s = m.openSession("adhoc=$bob", group = false)
+        assertEquals("200", m.modifyAdhoc(invite = listOf(carol), remove = listOf(bob)))
+        assertEquals(listOf("$carol;method=INVITE", "$bob;method=BYE"), list(server.reinvites[0]))
+        assertEquals("adhoc-group-sds-session", info(server.reinvites[0]).requestType)
+        assertTrue(server.reinvites[0].any { it.contentType == "application/sdp" })
+        m.modifyAdhoc(criteria = "member:sip:g@mcx.test")
+        assertEquals("member:sip:g@mcx.test", info(server.reinvites[1]).participantCriteria)
+        assertNull(list(server.reinvites[1]))
+        assertTrue(runCatching { m.modifyAdhoc(invite = listOf(carol), criteria = "member:sip:g@mcx.test") }.exceptionOrNull() is SdsError)
+        assertEquals(2, server.reinvites.size)
+        m.close(s)
     }
 
     /** §24.2.2.1.1 5)e)ii), 6)f)ii) (D29): a communication that follows an ad hoc group emergency alert. */

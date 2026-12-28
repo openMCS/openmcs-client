@@ -151,7 +151,7 @@ std::string Client::mcdata_upload(const std::string &path, const std::string &gr
   digest = sha256_hex(contents);
   mcdata::Info info;
   info.request_type = group.empty() ? "one-to-one-fd" : "group-fd";
-  info.request_uri = group;
+  info.request_uri = mcdata_configured_group(group);
   info.calling_user = mcdata_user();
   const auto boundary = "mcdata-" + random_id();
   std::string body =
@@ -159,8 +159,8 @@ std::string Client::mcdata_upload(const std::string &path, const std::string &gr
       boundary + "\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"" + name +
       "\"\r\nContent-Length: " + std::to_string(size) + "\r\n\r\n" + contents + "\r\n--" + boundary + "--\r\n";
   const auto response =
-      http_.request("POST", mcdata_content_server() + "/mcdata/files", body,
-                    {{"Content-Type", "multipart/mixed; boundary=" + boundary}, {"Authorization", bearer()}});
+      http_.for_files().request("POST", mcdata_content_server() + "/mcdata/files", body,
+                                {{"Content-Type", "multipart/mixed; boundary=" + boundary}, {"Authorization", bearer()}});
   if (response.status != 201) {
     // The media storage function refused the file (TS 24.282 clause 10.2.2.2 step 1): 403 by
     // transmission control, 413 above <max-data-size-fd-bytes>.
@@ -179,7 +179,12 @@ std::string Client::mcdata_upload(const std::string &path, const std::string &gr
 // is verified and a protected one-to-one file opened with its PCK.
 bool Client::mcdata_download(Json &file) {
   const auto url = file.at("file_url").get<std::string>();
-  const auto response = http_.request("GET", url, {}, {{"Authorization", bearer()}});
+  HttpResponse response; // status 0: the connection failed, or broke
+  try {
+    response = http_.for_files().request("GET", url, {}, {{"Authorization", bearer()}});
+  } catch (const std::runtime_error &error) {
+    failure(std::string("file download: ") + error.what());
+  }
   file["download_status"] = response.status;
   if (response.status != 200) {
     event("mcdata_file_download_failed", {{"file_url", url}, {"status", response.status}});
@@ -300,8 +305,13 @@ void Client::mcdata_send_file(const FdRequest &request) {
     url = mcdata_upload_by_reference(request.store_object, request.group ? request.target : std::string{}, name, size,
                                      digest);
   } else if (url.empty()) {
-    url = mcdata_upload(request.path, request.group ? request.target : std::string{}, name, size, digest,
-                        key ? &*key : nullptr);
+    try {
+      url = mcdata_upload(request.path, request.group ? request.target : std::string{}, name, size, digest,
+                          key ? &*key : nullptr);
+    } catch (...) {
+      if (!key_message.empty()) mcdata_pck_undelivered(key->csb_id);
+      throw;
+    }
   } else if (!request.path.empty() && std::filesystem::exists(request.path)) {
     // The file is already stored: its metadata still describes what is offered.
     name = std::filesystem::path(request.path).filename().string();
@@ -361,9 +371,11 @@ void Client::mcdata_send_file(const FdRequest &request) {
   retry.url_override = url;
   FdRequest redirected = request; // stored again, protected with the key of another KMS
   redirected.conversation = signalling.conversation;
+  const auto offered = key_message.empty() ? std::nullopt : std::optional(key->csb_id);
   mcdata_request(
       "", parts, mcdata_fd_headers(),
-      [this, id, retry, redirected](const SipResponse &response) {
+      [this, id, retry, redirected, offered](const SipResponse &response) {
+        if (offered && response.status_code >= 300) mcdata_pck_undelivered(*offered);
         mcdata_fd_last_result_ = {{"message_id", id},
                                   {"status", response.status_code},
                                   {"warning", std::string(get_header(response.headers, "Warning"))}};

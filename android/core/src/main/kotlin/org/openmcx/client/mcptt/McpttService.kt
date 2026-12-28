@@ -397,6 +397,16 @@ class McpttService(
     }
     private var keyRefresh: Job? = null
 
+    // TS 33.180 clause 8.4: the MCData groups' GMKs protect the payloads of their SDS; they come with the same subscription.
+    init {
+        if (client.config.mcdata?.protectPayload == true) scope.launch {
+            client.status.map { it.mcptt.authorised to it.mcdata.affiliations.keys }.distinctUntilChanged().collect { (authorised, groups) ->
+                if (authorised) for (group in (client.wantedGroups(McService.MCDATA) + groups).distinct() - wantedKeyGroups().toSet())
+                    scope.launch { withContext(NonCancellable) { obtainGroupKey(group) } }
+            }
+        }
+    }
+
     // TS 33.180 clause 5.7: a protected group affiliated besides those (monitored, or accepted in a negotiated-mode
     // request) needs its GMK too: its calls are refused without it.
     init {

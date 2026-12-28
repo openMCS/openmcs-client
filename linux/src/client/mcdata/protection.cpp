@@ -166,6 +166,8 @@ const xmlsec::Profile &Client::mcdata_xml_profile() {
       {"mcdata-access-token", "mcdata-request-uri", "mcdata-calling-user-id", "mcdata-called-party-id",
        "mcdata-calling-group-id", "alert-ind", "originated-by", "mcdata-client-id", "functional-alias-URI",
        "called-functional-alias-URI",
+       // Migration (clause 7A.2.1 step 2 c), annex D.1.3).
+       "selected-user-profile-index", "partner-mcdata-id", "primary-mcdata-id",
        // TS 24.282 annex D.4: the location reported, when confidentiality protection is required.
        "CurrentServingEcgi", "NeighbouringEcgi", "MbmsSaId", "MbsfnArea", "CL_5GMbsfsaArea", "CurrentServingNcgi",
        "CL_NeighbouringNcgi", "CL_BearingAndSpeed", "longitude", "latitude", "altitude", "horizontalaccuracy",
@@ -331,6 +333,12 @@ void Client::mcdata_forget_pcks(const std::string &peer) {
   const auto before = mcdata_pcks_.size();
   std::erase_if(mcdata_pcks_, [&peer](const auto &entry) { return peer.empty() || entry.second.peer == peer; });
   event("mcdata_pcks_forgotten", {{"peer", peer}, {"dropped", before - mcdata_pcks_.size()}});
+}
+
+//------------------------------------------------------------------------------
+// See client.hpp.
+void Client::mcdata_pck_undelivered(std::uint32_t id) {
+  if (mcdata_pcks_.erase(id)) event("mcdata_pck_undelivered", {{"pck_id", id}});
 }
 
 //------------------------------------------------------------------------------
@@ -542,12 +550,15 @@ bool Client::mcdata_kms_redirect(const SipResponse &response) {
 //------------------------------------------------------------------------------
 // TS 33.180 clause 8.4 with TS 24.282 clause 6.6.3.2: the current GMK whose MC group IDs include the group.
 // TS 24.282 clause 23.1: a regroup using a preconfigured group takes the security keys of that group (its GMK).
-keying::KeyMessage Client::mcdata_gmk_for(const std::string &group) const {
-  if (mcdata_regroups_.contains(group)) {
-    const auto preconfigured = mcdata_regroups_.at(group).value("preconfigured", std::string{});
-    if (!preconfigured.empty()) return gmk_for(preconfigured);
-  }
-  return gmk_for(group);
+keying::KeyMessage Client::mcdata_gmk_for(const std::string &group) const { return gmk_for(mcdata_configured_group(group)); }
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 23.1: the group whose configuration and keys a group communication uses: for a regroup its
+// preconfigured group, which the group management and media storage functions know, as they do not know the regroup.
+std::string Client::mcdata_configured_group(const std::string &group) const {
+  if (!mcdata_regroups_.contains(group)) return group;
+  const auto preconfigured = mcdata_regroups_.at(group).value("preconfigured", std::string{});
+  return preconfigured.empty() ? group : preconfigured;
 }
 
 //------------------------------------------------------------------------------
@@ -643,7 +654,8 @@ const keying::KeyMessage &Client::mcdata_dppk(std::uint32_t id, const mcdata::In
     if (found == group_keys_.end() || info.calling_group.empty()) throw std::runtime_error("unknown group key");
     // TS 24.282 clause 24.2.2.1.2 step 6: an ad hoc group's payloads are under the GMK of its preconfigured group.
     keying::require_active(found->second,
-                           client_rules::mcdata_payload_key_group(info.calling_group, info.preconfigured_group),
+                           client_rules::mcdata_payload_key_group(mcdata_configured_group(info.calling_group),
+                                                                  info.preconfigured_group),
                            static_cast<std::uint64_t>(std::time(nullptr)));
     key = &found->second;
   } else

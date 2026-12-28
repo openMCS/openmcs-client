@@ -25,6 +25,10 @@ data class McdataProfile(
     val contentServer: String? = null,
     /** TS 24.484 §10.3.2.7: the <LocationUserProfileURI> of <Common>, the location user configuration data document (§7.4.1.2). */
     val locationUserProfileUri: String? = null,
+    /** §10.3.2.7: the MCData groups of <MCDataGroupInfo>, which the client uses in a partner system. */
+    val groups: List<String> = emptyList(),
+    /** §10.3.2.1: the partner systems the user may migrate to with MCData (<MigratablePartnerMCDataSystemInfo>). */
+    val migratablePartners: List<org.openmcx.client.documents.MigratablePartner> = emptyList(),
 ) {
     /** TS 24.484 §10.3.2.3 EntryType: the "entry-info" of an <entry> and its <uri-entry> (null when empty). */
     data class Target(val entryInfo: String, val uri: String?)
@@ -76,7 +80,11 @@ data class McdataProfile(
                     ?: root.getAttribute("XUI-URI").takeIf { it.isNotEmpty() },
                 actions = granted, targets = targets,
                 contentServer = onNetwork.kids("MCDataContentServerURI").firstOrNull()?.text()?.trim()?.takeIf { it.isNotEmpty() },
-                locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root))
+                locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root),
+                groups = onNetwork.flatMap { it.kids("MCDataGroupInfo") }
+                    .mapNotNull { it.kids("MCData-Group-ID").firstOrNull()?.kids("uri-entry")?.firstOrNull()?.text()?.trim()?.ifEmpty { null } },
+                migratablePartners = runCatching {
+                    org.openmcx.client.documents.MigratablePartner.ofProfile(root, org.openmcx.client.body.McService.MCDATA) }.getOrDefault(emptyList()))
         }
     }
 }

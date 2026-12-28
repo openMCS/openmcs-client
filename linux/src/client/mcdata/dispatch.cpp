@@ -28,6 +28,7 @@ SipResponse Client::mcdata_incoming(const SipMessage &message) {
   if (auto handled = mcdata_affiliation_command_message(message, parts)) return *handled;
   if (auto handled = mcdata_group_state_received(parts)) return *handled;
   if (auto handled = mcdata_regroup_received(parts)) return *handled; // TS 24.282 clauses 23.2.1.3, 23.2.1.4
+  if (auto handled = mcdata_migration_deauthorized(parts)) return *handled; // TS 24.282 clause 7A.2.3
   if (service == mcdata::icsi) {
     response.status_code = 403;
     return response;
@@ -89,6 +90,15 @@ std::optional<SipResponse> Client::mcdata_group_state_received(const std::vector
       const auto alert_info = mcdata::parse_info(part.body);
       // TS 24.282 clause 6.2.7.5: the receipt of this client's cancel of a group's emergency.
       if (alert_info.emergency_received == true) return mcdata_emergency_cancel_received(alert_info);
+      // TS 24.282 clause 24.2.8: a participant of an ad hoc group has migrated (clause 24.4.2.1.1, on the 302, step 2).
+      if (alert_info.forwarding_reason == "migrated") {
+        const Json entry{{"group", alert_info.calling_group},
+                         {"partner_id", alert_info.forwarding_target},
+                         {"primary_id", alert_info.primary_id}};
+        bounded_push(mcdata_adhoc_redirections_, entry);
+        event("mcdata_adhoc_redirected", entry);
+        return response;
+      }
       // TS 24.282 clause 16.2A.1: an ad hoc group emergency alert (before <alert-ind>, which 6.3.7.1.3 also sets)
       if (alert_info.adhoc_alert.has_value() || alert_info.response_type ==
                                                     "ad-hoc-emergency-alert-participant-criteria-modification")
@@ -1381,6 +1391,7 @@ void Client::mcdata_status() {
   status_["mcdata_conference"] = mcdata_conference_;
   status_["mcdata_adhoc_determined"] = mcdata_adhoc_determined_;
   status_["mcdata_adhoc_alert"] = mcdata_adhoc_alert_;
+  status_["mcdata_adhoc_redirections"] = mcdata_adhoc_redirections_;
   status_["mcdata_adhoc_alert_state"] = mcdata_ah_mea_;
   status_["mcdata_adhoc_alerts"] = mcdata_adhoc_alerts_;
   status_["mcdata_functional_alias_subscription_result"] = mcdata_alias_subscription_result_;

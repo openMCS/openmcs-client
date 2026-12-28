@@ -529,9 +529,14 @@ bool Client::mcdata_change_affiliation(const std::vector<std::string> &affiliate
   const auto has = [&current](const std::string &group) {
     return std::find(current.begin(), current.end(), group) != current.end();
   };
+  // A group of interest whose affiliation the server has ended (the user was no member for a while) is asked for again.
+  const auto affiliated = [this](const std::string &group) {
+    return std::find(mcdata_groups_.begin(), mcdata_groups_.end(), group) != mcdata_groups_.end();
+  };
   std::vector<std::string> added, removed;
   for (const auto &group : affiliate)
-    if (!has(group) && std::find(added.begin(), added.end(), group) == added.end()) added.push_back(group);
+    if ((!has(group) || !affiliated(group)) && std::find(added.begin(), added.end(), group) == added.end())
+      added.push_back(group);
   for (const auto &group : leave)
     if (has(group) && std::find(removed.begin(), removed.end(), group) == removed.end()) removed.push_back(group);
   event("mcdata_affiliation_change", {{"affiliate", added}, {"de-affiliate", removed}});

@@ -49,6 +49,8 @@ data class FdRecord(
     val applicationId: Int? = null,
     /** Whether ACCEPTED has been sent for an incoming file. */
     val accepted: Boolean = false,
+    /** Whether a downloaded file was protected end to end (TS 33.180 §8.3) and has been opened. */
+    val endToEnd: Boolean = false,
     val at: Long = System.currentTimeMillis(),
     /** TS 24.282 §13.2: where the release of the distribution stands (release pending, extended, terminated...). */
     val release: String? = null,
@@ -81,7 +83,7 @@ data class FdRecord(
         applicationId?.let { put("application_id", it) }
         extendedApplicationId?.let { put("extended_application_id", it.data); put("extended_application_type", it.type) }
         inReplyTo?.let { put("in_reply_to", it) }; releaseReason?.let { put("release_reason", it) }
-        put("accepted", accepted); put("at", at)
+        put("accepted", accepted); put("end_to_end", endToEnd); put("at", at)
         release?.let { put("release", it) }; controllerPsi?.let { put("controller_psi", it) }
     }
 
@@ -103,7 +105,7 @@ data class FdRecord(
                         n["at"]?.jsonPrimitive?.longOrNull ?: 0)
                 } ?: emptyList(),
                 completionRequested = b("completion_requested"), mandatory = b("mandatory"),
-                applicationId = l("application_id")?.toInt(), accepted = b("accepted"), at = l("at") ?: 0,
+                applicationId = l("application_id")?.toInt(), accepted = b("accepted"), endToEnd = b("end_to_end"), at = l("at") ?: 0,
                 release = s("release"), controllerPsi = s("controller_psi"),
                 extendedApplicationId = s("extended_application_id")?.let {
                     ExtendedApplicationId(l("extended_application_type")?.toInt() ?: ExtendedApplicationId.TEXT, it) },

@@ -100,7 +100,7 @@ data class McvideoProfile(
                 remoteSelectionTargets = root.kids("OnNetwork").flatMap { it.kids("RemoteGroupSelectionURIList") }
                     .flatMap { it.kids("entry") }.mapNotNull { it.uriEntry() }.distinct(),
                 locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root),
-                migratablePartners = runCatching { org.openmcx.client.documents.MigratablePartner.ofProfile(root, video = true) }.getOrDefault(emptyList()))
+                migratablePartners = runCatching { org.openmcx.client.documents.MigratablePartner.ofProfile(root, org.openmcx.client.body.McService.MCVIDEO) }.getOrDefault(emptyList()))
         }
 
         /**

@@ -590,6 +590,8 @@ class SignallingProtection(
             setOf("mcdata-access-token", "mcdata-request-uri", "mcdata-calling-user-id", "mcdata-called-party-id",
                 "mcdata-calling-group-id", "alert-ind", "originated-by", "mcdata-client-id", "functional-alias-URI",
                 "called-functional-alias-URI",
+                // Migration (clause 7A.2.1 step 2 c), annex D.1.3).
+                "selected-user-profile-index", "partner-mcdata-id", "primary-mcdata-id",
                 // TS 24.282 annex D.4: the location reported, when confidentiality protection is required.
                 "CurrentServingEcgi", "NeighbouringEcgi", "MbmsSaId", "MbsfnArea", "CL_5GMbsfsaArea", "CurrentServingNcgi",
                 "CL_NeighbouringNcgi", "CL_BearingAndSpeed", "longitude", "latitude", "altitude", "horizontalaccuracy",

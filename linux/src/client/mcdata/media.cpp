@@ -20,6 +20,7 @@ namespace mcx {
 // stays in the clear when there is none.
 void Client::mcdata_media_protect(MsrpMedia &offer, const std::string &target, bool group, bool adhoc) {
   mcdata_media_key_.reset();
+  mcdata_media_pck_offered_.reset();
   mcdata_media_security_group_.clear();
   mcdata_media_group_.clear(); // of a communication received before
   mcdata_media_peer_ = group || adhoc ? std::string{} : target;
@@ -39,6 +40,7 @@ void Client::mcdata_media_protect(MsrpMedia &offer, const std::string &target, b
   auto [key, message] = mcdata_pck_for(target);
   mcdata_media_key_ = key;
   offer.key_mgmt = message;
+  if (!message.empty()) mcdata_media_pck_offered_ = key.csb_id;
 }
 
 //------------------------------------------------------------------------------
@@ -297,6 +299,8 @@ void Client::mcdata_media_answered(const SipResponse &raw, const char *what) {
   mcdata_media_result_["status"] = response.status_code;
   mcdata_media_result_["warning"] = std::string(get_header(response.headers, "Warning"));
   if (response.status_code == 488 && mcdata_kms_redirect(response)) return;
+  if (const auto offered = std::exchange(mcdata_media_pck_offered_, std::nullopt); offered && response.status_code >= 300)
+    mcdata_pck_undelivered(*offered);
   if (response.status_code >= 300) {
     mcdata_media_result_["state"] = "rejected";
     if (mcdata_media_priority_request_) { // TS 24.282 clause 10.2.5.2.3: 6.2.8.1.5 / 6.2.8.3.5
@@ -343,6 +347,8 @@ void Client::mcdata_session_answered(const SipResponse &raw) {
   mcdata_media_result_["status"] = response.status_code;
   mcdata_media_result_["warning"] = std::string(get_header(response.headers, "Warning"));
   if (response.status_code == 488 && mcdata_kms_redirect(response)) return;
+  if (const auto offered = std::exchange(mcdata_media_pck_offered_, std::nullopt); offered && response.status_code >= 300)
+    mcdata_pck_undelivered(*offered);
   if (response.status_code >= 300) {
     mcdata_media_result_["state"] = "rejected";
     mcdata_priority_response(response);

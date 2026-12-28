@@ -263,7 +263,7 @@ void Client::service_authorized() {
   // The InitialLogOn trigger fires once the configuration it belongs to arrives (TS 24.379 clause 13.2.2).
   location_logon_pending_ = !location_.configured();
   location_signal(location::Event::InitialLogOn);
-  if (mcdata_enabled()) schedule([this] { mcdata_authorize(); });
+  if (mcdata_enabled()) schedule([this] { mcdata_service_start(); });
   if (mcvideo_enabled()) schedule([this] { mcvideo_service_start(); });
   // Authorised by REGISTER (clause 7.2.1), which carries no service settings: the client sets them with the PUBLISH
   // for the MCPTT service settings only (clause 7.2.3, "to set ... the MCPTT service settings").

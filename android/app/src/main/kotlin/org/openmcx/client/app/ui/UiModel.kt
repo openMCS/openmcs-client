@@ -246,6 +246,8 @@ data class UiState(
     val videoGroups: List<String> = emptyList(),
     /** In a partner system: MCVideo is used there too (TS 24.281 §7A). */
     val videoAway: Boolean = false,
+    /** In a partner system: with MCData. */
+    val dataAway: Boolean = false,
     /** The emergency alert: the group it goes to (the selected one), the services it can go through, in order. */
     val alertGroup: String? = null,
     val alertServices: List<String> = emptyList(),
@@ -551,8 +553,9 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         }
         // Files over the media plane (TS 24.282 §10.2.5), shown as a line with their state.
         media.filter { it.kind == "fd" && it.state != "offered" && (it.outgoing || !it.forApplication) }.forEach { c ->
+            val told = c.notificationLog.associate { it.from to it.type }.entries.joinToString { "${it.key.short()} ${it.value.name.lowercase()}" }
             add(MessageItem("media-${c.id}-${c.startedAt}", !c.outgoing, c.peer ?: c.group ?: "", c.group,
-                "File: ${c.fileName} (${c.fileSize?.let(AttachmentFiles::readableSize) ?: "?"})", "${c.state} · media plane", c.startedAt, true))
+                "File: ${c.fileName} (${c.fileSize?.let(AttachmentFiles::readableSize) ?: "?"})", "${told.ifEmpty { c.state }} · media plane", c.startedAt, true))
         }
         Engine.fd?.records?.value?.filter { !it.incoming || !it.forApplication }?.forEach { r ->
             add(MessageItem(r.id, r.incoming, r.peer, r.group, r.metadata.name, fileStatus(r), r.at, true, fileItem(r)))
@@ -628,7 +631,9 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         migratableSystems = status.migratableSystems,
         migrationNote = if (status.migrationDeauthorised) "Your own system ended the stay here: return to it to be in service again."
             else if (status.mcvideoMigrationDeauthorised) "Your own system ended the stay here for video."
-            else status.migrationWithoutMcvideo?.let { "No video in this system: $it" }
+            else if (status.mcdataMigrationDeauthorised) "Your own system ended the stay here for messages and files."
+            else listOfNotNull(status.migrationWithoutMcvideo?.let { "No video in this system: $it" },
+                status.migrationWithoutMcdata?.let { "No messages in this system: $it" }).joinToString("\n").ifEmpty { null }
                 ?: Engine.migrationError.value.ifEmpty { null }?.let { "The partner system did not admit you: $it" },
         identities = client.config.let { c ->
             listOfNotNull(
@@ -673,6 +678,7 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         videoRecordings = Engine.mcvideo?.recordings?.value ?: emptyList(),
         videoGroups = client.baseGroups(org.openmcx.client.body.McService.MCVIDEO),
         videoAway = client.config.mcvideo?.migration != null,
+        dataAway = client.config.mcdata?.migration != null,
         alertGroup = Engine.selectedGroup.value,
         alertServices = Engine.alerts?.services()?.map(AlertCenter::label) ?: emptyList(),
         ownAlert = Engine.alerts?.own()?.keys?.sortedBy { it.ordinal }?.map(AlertCenter::label) ?: emptyList(),

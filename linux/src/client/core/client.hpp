@@ -1222,7 +1222,7 @@ class Client {
   void log_on_command();
   // Migration (TS 24.379 clause 7A.2, core/migration.cpp): the partner systems the user profile names, the
   // configuration of the system the client goes on in after this run, and that change waiting for the log-off.
-  std::vector<MigratablePartner> migratable_, mcvideo_migratable_; // of the MCPTT and of the MCVideo user profile
+  std::vector<MigratablePartner> migratable_, mcvideo_migratable_, mcdata_migratable_; // of each service's user profile
   std::optional<Json> next_system_, leaving_for_;
   void take_migratable_partners(const std::string &profile, const std::string &service);
   [[nodiscard]] Json partner_configuration(const MigratablePartner &partner, const Json &tokens) const;
@@ -1244,6 +1244,13 @@ class Client {
   void mcvideo_migration_failed(const std::string &reason);
   SipResponse mcvideo_migration_deauthorized(const McpttInfo &info);
   void mcvideo_leave_to_migrate();
+  // TS 24.282 clause 7A.2: the MCData part likewise (status migration_without_mcdata).
+  [[nodiscard]] bool mcdata_migrating() const { return cfg_.contains("mcdata") && cfg_["mcdata"].contains("migration"); }
+  void mcdata_service_start();
+  void mcdata_register_for_migration();
+  void mcdata_migration_failed(const std::string &reason);
+  std::optional<SipResponse> mcdata_migration_deauthorized(const std::vector<BodyPart> &parts);
+  void mcdata_leave_to_migrate();
   SipResponse migration_deauthorized(const SipMessage &message, const McpttInfo &info);
   // RFC 3261 section 10.2 and TS 24.379 clause 7.2.2: SIP registration, then the service authorisation.
   void register_and_authorize();
@@ -2860,6 +2867,7 @@ private:
   std::pair<keying::KeyMessage, std::string> mcdata_pck_for(const std::string &peer);
 
   keying::KeyMessage mcdata_gmk_for(const std::string &group) const;
+  std::string mcdata_configured_group(const std::string &group) const;
 
   std::string mcdata_protected_payload(const std::string &message, const keying::KeyMessage &key) const;
 
@@ -3035,6 +3043,7 @@ private:
   std::vector<std::pair<std::string, std::string>> mcdata_media_pending_;
   std::string mcdata_media_message_id_;
   bool mcdata_media_acknowledged_ = false, mcdata_media_session_ = false;
+  bool mcdata_media_lost_ = false; // the connection of the communication ended (mcdata_media_tick)
   // RFC 4975 section 7.1.1 with TS 24.582 clauses 6.1.1.2.1 5., 6.1.2.5.1 3., 7.1.2.1 4.: a non-200 MSRP response to a
   // SEND of this client (its status and comment; whether this client originated the communication), handled by
   // mcdata_media_tick
@@ -3101,6 +3110,7 @@ private:
   // state} and its state AH-MEA; the ad hoc alerts received
   Json mcdata_adhoc_alert_ = nullptr;
   int mcdata_ah_mea_ = 1;
+  Json mcdata_adhoc_redirections_ = Json::array(); // TS 24.282 clause 24.2.8: participants who have migrated
   Json mcdata_adhoc_alerts_ = Json::array();
   bool mcdata_session_imminent_ = false;
   std::string mcdata_session_group_;  // the group of an open group SDS session
@@ -3192,6 +3202,11 @@ private:
   // next one-to-one payload to that user starts a new security context with an I_MESSAGE (TS 24.282 clause 9.2.2.2.1
   // 2)c)); a bench peer whose counterpart was restarted and lost its PCKs
   void mcdata_forget_pcks(const std::string &peer);
+  // TS 24.282 clause 9.2.2.2.1 step 2c: a PCK whose I_MESSAGE did not reach the peer, the request that carried it having
+  // failed, is not a security context with that peer: dropped, the next request brings a new one.
+  void mcdata_pck_undelivered(std::uint32_t id);
+  // The PCK whose I_MESSAGE the INVITE in progress carries.
+  std::optional<std::uint32_t> mcdata_media_pck_offered_;
 
   // The identities of an FD over the media plane (TS 24.282 clause 6.2.2.3 3), 5), 7)): the conversation and message
   // it continues or replies to, the application it is for.

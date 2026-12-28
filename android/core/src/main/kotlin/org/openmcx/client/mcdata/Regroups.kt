@@ -8,13 +8,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import org.openmcx.client.body.Multipart
+import org.openmcx.client.body.Part
 import org.openmcx.client.body.Xml
 import org.openmcx.client.body.child
 import org.openmcx.client.body.children
 import org.openmcx.client.body.text
 import org.openmcx.client.client.ServiceHandler
+import org.openmcx.client.client.Icsi
 import org.openmcx.client.sip.NameAddr
 import org.openmcx.client.sip.ServerTransaction
+import org.openmcx.client.sip.SipRequest
 
 /**
  * An MCData regroup document (TS 24.282 annex D.6, `application/vnd.3gpp.mcdata-regroup+xml`): the preconfigured group,
@@ -25,6 +28,17 @@ data class McdataRegroup(val action: String, val uri: String, val preconfigured:
                          val users: List<String> = emptyList()) {
     /** §23.2.1.3 3)b), c): a user regroup when <users-for-regroup> is there, else a group regroup. */
     val userRegroup: Boolean get() = users.isNotEmpty()
+
+    /** Annex D.6, the elements in schema order; a removal leaves out the preconfigured group (§23.2.1.2). */
+    fun encode(): String = Xml.document("mcdataregroup", NAMESPACE) {
+        element("mcdataregroup-Params") {
+            element("preconfig-group-id") { leaf("preconfigured-group", preconfigured) }
+            element("mcdata-regroup-uri") { leaf("mcdata-regroup-uri", uri) }
+            if (groups.isNotEmpty()) element("groups-for-regroup") { groups.forEach { leaf("group", it) } }
+            if (users.isNotEmpty()) element("users-for-regroup") { users.forEach { leaf("user", it) } }
+            leaf("regroup-action", action)
+        }
+    }
 
     companion object {
         const val CONTENT_TYPE = "application/vnd.3gpp.mcdata-regroup+xml"
@@ -56,7 +70,8 @@ data class McdataRegroupsState(val regroups: Map<String, McdataRegroup> = emptyM
  * its groups or users, and the client considers itself affiliated with it (step 4); on "remove" it is forgotten. The
  * user is told through [state] and [event] (step 1, "should").
  */
-class McdataRegroups(private val psi: String, private val event: (String) -> Unit = {}) : ServiceHandler {
+class McdataRegroups(private val psi: String, private val created: (McdataRegroup) -> Unit = {},
+                     private val event: (String) -> Unit = {}) : ServiceHandler {
     private val _state = MutableStateFlow(McdataRegroupsState())
     val state: StateFlow<McdataRegroupsState> = _state
 
@@ -73,6 +88,7 @@ class McdataRegroups(private val psi: String, private val event: (String) -> Uni
             it.copy(regroups = if (regroup.action == "create") it.regroups + (regroup.uri to regroup) else it.regroups - regroup.uri,
                 notifications = it.notifications + 1)
         }
+        if (regroup.action == "create") created(regroup)
         event("mcdata regroup: ${regroup.action} ${regroup.uri}" + (regroup.preconfigured?.let { " of $it" } ?: "") +
             (if (regroup.groups.isNotEmpty()) " groups ${regroup.groups}" else "") +
             (if (regroup.users.isNotEmpty()) " users ${regroup.users}" else ""))
@@ -81,6 +97,30 @@ class McdataRegroups(private val psi: String, private val event: (String) -> Uni
 
     /** §23.2.1.3 4): the client is affiliated with the regroups it was told were created. */
     fun affiliated(group: String): Boolean = group in _state.value.regroups
+
+    /** §23.1: the group whose configuration, keys included, a communication on [group] uses: a regroup's preconfigured group. */
+    fun configuredGroup(group: String): String = _state.value.regroups[group]?.preconfigured ?: group
+
+    /**
+     * §23.2.1.1 (a group regroup), §23.3.1.1 (a user regroup), §23.2.1.2 (a removal): the request of this user, a MESSAGE to
+     * the MCData server; the regroup itself comes with its notice.
+     */
+    suspend fun request(client: org.openmcx.client.client.McxClient, regroup: McdataRegroup): org.openmcx.client.client.ProcedureResult {
+        if (!client.status.value.mcdata.authorised) throw IllegalStateException("MCData not authorised")
+        val asked = regroup.copy(preconfigured = regroup.preconfigured ?: _state.value.regroups[regroup.uri]?.preconfigured)
+        val request = client.ua.newRequest("MESSAGE", psi, NameAddr(psi))
+        request.headers.add("Accept-Contact", "*;+g.3gpp.mcdata;require;explicit")
+            .add("Accept-Contact", "*;+g.3gpp.icsi-ref=\"${Icsi.encoded(Icsi.MCDATA)}\";require;explicit")
+            .add("P-Preferred-Service", Icsi.MCDATA)
+        val alias = client.aliasesOf(org.openmcx.client.body.McService.MCDATA).value.let { a -> a.inUse?.takeIf { it in a.active } }
+        val (type, body) = Multipart.encode(listOf(
+            Part(McdataInfo.CONTENT_TYPE, McdataInfo(clientId = client.config.clientId, functionalAlias = alias).encode().toByteArray()),
+            Part(McdataRegroup.CONTENT_TYPE, asked.encode().toByteArray())))
+        request.headers.add("Content-Type", type)
+        val response = client.ua.send(SipRequest(request.method, request.uri, request.headers, body))
+        event("mcdata regroup: ${regroup.action} ${regroup.uri} answered ${response.status}")
+        return org.openmcx.client.client.ProcedureResult("regroup ${regroup.action} ${regroup.uri}", response.status, response.headers["Warning"])
+    }
 
     override suspend fun handle(tx: ServerTransaction): Boolean {
         val request = tx.request

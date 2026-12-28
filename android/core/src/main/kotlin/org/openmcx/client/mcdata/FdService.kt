@@ -121,6 +121,8 @@ class FdService(
     var threads = McdataThreads()
     private fun thread(r: FdRecord) =
         threads.add(UUID.fromString(r.conversationId), UUID.fromString(r.id), r.inReplyTo?.let(UUID::fromString))
+    /** An FD notification for a file that was not sent over HTTP, and its sender: whether it is one sent over the media plane. */
+    var onMediaFileNotification: ((FdNotification, from: String) -> Boolean)? = null
     /** Called for each FD NETWORK NOTIFICATION (§12.4.4 6), 7)), with the file's record and the application it is for (null: the user). */
     var onNetworkNotification: ((FdNetworkNotification, FdRecord?, application: String?) -> Unit)? = null
 
@@ -163,6 +165,12 @@ class FdService(
     private fun add(record: FdRecord) {
         _records.update { (it + record).takeLast(MAX_RECORDS) }
         persistence.put(record)
+    }
+
+    /** A file sent again as a new message has the record of that one. */
+    private fun remove(id: String) {
+        _records.update { list -> list.filter { it.id != id } }
+        persistence.remove(id)
     }
 
     private fun update(id: String, persist: Boolean = true, change: (FdRecord) -> FdRecord): FdRecord? {
@@ -231,7 +239,8 @@ class FdService(
      * the record, SENT when the MCData server accepted the request and FAILED otherwise. [ids]: the conversation, the
      * message replied to and the application the file is for (§6.2.2.2 3), 5), 7)).
      */
-    suspend fun send(target: String, group: Boolean, file: File, about: FileMetadata, ids: MessageIds = MessageIds()): FdRecord {
+    suspend fun send(target: String, group: Boolean, file: File, about: FileMetadata, ids: MessageIds = MessageIds(),
+                     redirected: Pair<org.openmcx.client.security.KeyMessage, String>? = null): FdRecord {
         // §6.2.2.2 11), §15.2.17: the file's availability, the service configuration's unless it has its own, and description.
         val metadata = about.copy(description = about.description ?: about.name,
             availableUntil = about.availableUntil ?: peer.defaultFileAvailability()?.takeIf { it > 0 }?.let { clock() + it })
@@ -252,6 +261,7 @@ class FdService(
             applicationId = ids.applicationId, extendedApplicationId = ids.extendedApplicationId, inReplyTo = ids.inReplyTo?.toString())
         add(record)
         var sealed: File? = null
+        var offered: Long? = null // the PCK this request brings, until the server has taken it
         return try {
             update(record.id) { it.copy(state = FdState.UPLOADING, transferred = 0, error = null) }
             // TS 33.180 §8.3 with TS 24.282 §10.2.2.1 steps 7 and 8: with `protect_payload` a one-to-one file is protected
@@ -263,8 +273,9 @@ class FdService(
             var keyMessage: String? = null
             val protection = peer.protection?.takeIf { it.protectsPayload && !group }
             if (protection != null) {
-                val (key, message) = try { protection.pckFor(target) } catch (e: Exception) { throw FdError("file protection: ${e.message}") }
+                val (key, message) = try { redirected ?: protection.pckFor(target) } catch (e: Exception) { throw FdError("file protection: ${e.message}") }
                 keyMessage = message
+                if (message != null) offered = key.csbId
                 val bytes = protection.sealFile(file.readBytes(), key)
                 val stored = File(directory, "sealed/${record.id}").also { it.parentFile.mkdirs(); it.writeBytes(bytes) }
                 sealed = stored
@@ -272,7 +283,7 @@ class FdService(
                 described = metadata.copy(size = bytes.size.toLong(), sha256 = sha256(stored))
             }
             val base = contentServer(if (group) target else null)
-            val info = McdataInfo(requestType = if (group) "group-fd" else "one-to-one-fd", requestUri = if (group) target else null,
+            val info = McdataInfo(requestType = if (group) "group-fd" else "one-to-one-fd", requestUri = if (group) peer.protection?.configuredGroup?.invoke(target) ?: target else null, // a regroup: §23.1
                 callingUserId = peer.userId)
             val uploaded = toUpload
             val sent = described
@@ -296,7 +307,14 @@ class FdService(
             parts += Part(McdataService.SIGNALLING, signalling.encode())
             keyMessage?.let { parts += Part(McdataProtection.MIKEY, it.toByteArray()) }
             val response = peer.send(parts)
+            // TS 33.180 §5.2.8.2.5: a KMS Redirect Response to the PCK: the file once more, under a new PCK, as a new message.
+            if (protection != null && redirected == null) protection.redirected(response, peer.userId, target)?.let { again ->
+                event("${metadata.name} to $target: sent again after a KMS Redirect Response")
+                remove(record.id)
+                return send(target, false, file, about, ids.copy(conversationId = UUID.fromString(record.conversationId)), again)
+            }
             if (!response.isSuccess) throw FdError("FD request: ${status(response)}")
+            offered = null
             thread(record)
             event("sent ${metadata.name} (${metadata.size} bytes) to $target: ${response.status}")
             update(record.id) { it.copy(state = FdState.SENT) }!!
@@ -308,6 +326,8 @@ class FdService(
             update(record.id) { it.copy(state = FdState.FAILED, error = e.message ?: e.toString()) }!!
         } finally {
             sealed?.delete()
+            // TS 24.282 §9.2.2.2.1 2)c): a PCK the recipient did not get is not shared with it: the next request brings one.
+            offered?.let { peer.protection?.undelivered(it) }
         }
     }
 
@@ -364,7 +384,8 @@ class FdService(
                 target.writeBytes(plain)
                 partial.delete()
             } else if (!partial.renameTo(target)) throw FdError("cannot store the file")
-            val done = update(id) { it.copy(state = FdState.COMPLETED, localPath = target.path, transferred = size) }!!
+            val done = update(id) { it.copy(state = FdState.COMPLETED, localPath = target.path, transferred = size,
+                                              endToEnd = protection != null) }!!
             event("downloaded ${record.metadata.name} ($size bytes) from ${record.peer}")
             if (done.completionRequested) notify(done, FdNotificationType.COMPLETED)
         } catch (e: CancellationException) {
@@ -564,7 +585,8 @@ class FdService(
         val id = notice.messageId.toString()
         val from = notice.sender ?: info?.callingUserId ?: "unknown"
         val sent = record(id)?.takeIf { !it.incoming }
-        event("${notice.type.name} from $from for $id${if (sent == null) " (unknown file)" else ""}")
+        val known = sent != null || onMediaFileNotification?.invoke(notice, from) == true
+        event("${notice.type.name} from $from for $id${if (!known) " (unknown file)" else ""}")
         // §12.2.1.2 2): the user told of each notification, the latest per recipient kept as its state
         if (sent != null) update(id) {
             it.copy(notifications = it.notifications + (from to notice.type),

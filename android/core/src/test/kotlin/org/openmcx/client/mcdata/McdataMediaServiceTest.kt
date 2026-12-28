@@ -324,6 +324,11 @@ class McdataMediaServiceTest {
         assertTrue(chunks.all { it.contentType == McdataMediaService.FILE })
         assertEquals(contents.toList(), chunks.map { it.body }.reduce { a, b -> a + b }.toList())
         assertEquals("delivered", c.state)
+        // TS 24.282 §12.2.1.2 2): the recipient's notification is that of this file; one for another file is not.
+        fun notice(id: UUID) = FdNotification(FdNotificationType.COMPLETED, 1, c.conversationId, id)
+        assertTrue(media.fileNotification(notice(c.messageId!!), bob))
+        assertFalse(media.fileNotification(notice(UUID.randomUUID()), bob))
+        assertEquals(listOf(bob to FdNotificationType.COMPLETED), c.notificationLog.map { it.from to it.type })
     }
 
     @Test fun anActiveAnswerOpensASessionThatSendsAndReceives() = runBlocking {
@@ -648,6 +653,21 @@ class McdataMediaServiceTest {
         e.send(MsrpMessage("f1", method = "SEND", toPath = listOf(e.clientUri!!), fromPath = listOf(e.uri), messageId = "file",
             byteRange = ByteRange(1, 100, 100), contentType = McdataMediaService.FILE, body = ByteArray(100) { 2 }))
         waitFor("corrupt") { media.communications.value.single().state == "corrupt" }
+    }
+
+    @Test fun aFileWhoseConnectionEndsInTheMiddleReleasesTheCommunication() = runBlocking {
+        val server = FakeServer()
+        val (_, media) = services(server)
+        val e = PassiveEndpoint().also { endpoints += it }
+        media.handle(Answer(fdInvite(e, ByteArray(100) { 1 }, mandatory = true)))
+        e.next()
+        e.send(MsrpMessage("f1", method = "SEND", toPath = listOf(e.clientUri!!), fromPath = listOf(e.uri), messageId = "file",
+            byteRange = ByteRange(1, 50, 100), contentType = McdataMediaService.FILE, body = ByteArray(50) { 1 }, continuation = '+'))
+        waitFor("receiving") { media.communications.value.single().state == "receiving" }
+        e.close()
+        waitFor("BYE") { server.byes.isNotEmpty() }
+        assertEquals("failed", media.communications.value.single().state)
+        assertEquals(listOf("Reason" to "SIP;cause=480;text=\"transmission failed\""), server.byes.single())
     }
 
     @Test fun aFileReceivedBeforeTheBindingIsAnsweredStaysReceived() = runBlocking {

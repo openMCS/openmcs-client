@@ -99,6 +99,8 @@ void Client::mcdata_authorize(std::uint64_t csk_outlive_unix) {
       // TS 24.282 clause 7.2.2: not authorised, and so not affiliated.
       mcdata_authorized_ = mcdata_affiliated_ = false;
       failure("MCData service authorisation: " + std::to_string(response.status_code));
+      if (mcdata_migrating() && !refresh)
+        mcdata_migration_failed("service authorisation: " + std::to_string(response.status_code));
       // RFC 3903 section 5: after a 412 to a refresh, discard the entity-tag and publish anew; the affiliation
       // status subscription and the affiliation follow the new authorisation. A refresh refused for a reason that can
       // be transient (the SIP core answering while the server restarts, for example) is handled alike, the initial
@@ -120,7 +122,7 @@ void Client::mcdata_authorize(std::uint64_t csk_outlive_unix) {
       } else if (!refresh || transient) {
         // A refused publication is published again when the refusal can be transient.
         retry_authorization(mcdata_authorization_retry_, "mcdata", response, [this] {
-          if (!mcdata_authorized_) mcdata_authorize();
+          if (!mcdata_authorized_) mcdata_service_start();
         });
       }
       return;
@@ -129,6 +131,7 @@ void Client::mcdata_authorize(std::uint64_t csk_outlive_unix) {
     mcdata_authorization_retry_.attempts = 0;
     if (!mcdata_authorized_) mcdata_last_group_.clear(); // TS 24.282 clause 16.2.1.1 p3: "since last acquiring"
     mcdata_authorized_ = true;
+    status_.erase("migration_without_mcdata");
     if (uploading) mcdata_csk_accepted_ = true;
     event("mcdata_service_authorized");
     mcdata_location_logon_pending_ = !mcdata_location_.configured();
@@ -466,9 +469,15 @@ void Client::mcdata_send_sds(const SdsRequest &request) {
                               {"dppk_id", dppk ? Json(*dppk) : Json(nullptr)}});
   SdsRequest retry = request;
   retry.conversation = signalling.conversation;
+  const bool carries_key = std::any_of(parts.begin(), parts.end(), [](const auto &part) { return part.content_type == "application/mikey"; });
+  const auto offered = carries_key ? dppk : std::nullopt;
   mcdata_request(
       "", parts, mcdata_sds_headers(),
-      [this, id, retry](const SipResponse &response) { mcdata_sds_response(id, retry, response); }, "MESSAGE");
+      [this, id, retry, offered](const SipResponse &response) {
+        if (offered && response.status_code >= 300) mcdata_pck_undelivered(*offered);
+        mcdata_sds_response(id, retry, response);
+      },
+      "MESSAGE");
   event("mcdata_sds_sent", {{"message_id", id},
                             {"request_type", info.request_type},
                             {"target", request.target},
@@ -1013,6 +1022,7 @@ void Client::mcdata_adhoc_alert_command(std::istringstream &words) {
     info.request_type = "ad-hoc-emergency-alert-participant-criteria-modification";
     info.participant_criteria = criteria;
     info.adhoc_additional_information = text;
+    mcdata_adhoc_alert_["originated_by"] = "";
     mcdata_emergency_ = true;
   }
   parts.push_back({mcdata::info_mime, mcdata::info_xml(info)});
@@ -1051,9 +1061,10 @@ SipResponse Client::mcdata_adhoc_alert_received(const mcdata::Info &info) {
   if (!mcdata_adhoc_alert_.is_object()) mcdata_adhoc_alert_ = Json::object();
   const bool own = info.client_id == client_id() && info.adhoc_alert_received == true;
   if (own || !info.response_type.empty()) {
-    if (!info.calling_group.empty()) mcdata_adhoc_alert_["group"] = info.calling_group;
-    if (!info.participant_criteria.empty()) mcdata_adhoc_alert_["criteria"] = info.participant_criteria;
+    // The receipt for another user's alert, cancelled, says nothing of this user's own one.
     const bool by_other = !mcdata_adhoc_alert_.value("originated_by", "").empty();
+    if (!info.calling_group.empty() && !by_other) mcdata_adhoc_alert_["group"] = info.calling_group;
+    if (!info.participant_criteria.empty() && !by_other) mcdata_adhoc_alert_["criteria"] = info.participant_criteria;
     if (info.adhoc_alert == false && mcdata_ah_mea_ == 4 && !by_other) {
       mcdata_ah_mea_ = 1;
       mcdata_emergency_ = false;

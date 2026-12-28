@@ -79,6 +79,16 @@ data class McdataInfo(
      */
     val endToEndSecurity: Boolean? = null,
     val preconfiguredGroup: String? = null,
+    /**
+     * In `<anyExt>` (annex D.1), migration (§7A.2): <selected-user-profile-index> of the REGISTER for migration service
+     * authorisation, and the user's MCData IDs in the partner and in their own system of the deauthorisation notification;
+     * a participant of an ad hoc group who has migrated (§24.2.8): <forwarding-reason> "migrated" and <forwarding-target-id>.
+     */
+    val selectedProfileIndex: Int? = null,
+    val partnerId: String? = null,
+    val primaryId: String? = null,
+    val forwardingReason: String? = null,
+    val forwardingTarget: String? = null,
 ) {
     fun encode(): String = Xml.document("mcdatainfo", NAMESPACE) {
         element("mcdata-Params") {
@@ -97,7 +107,8 @@ data class McdataInfo(
                 calledFunctionalAlias != null || preEstablishedSession != null || communicationState != null ||
                 storeAllPrivate != null || storeAllGroup != null || storeSpecificPrivate != null ||
                 storeSpecificGroup != null || participantCriteria != null || adhocAlert != null || adhocAlertReceived != null ||
-                adhocInformation != null || adhocAlertGroup != null || endToEndSecurity != null || preconfiguredGroup != null) element("anyExt") {
+                adhocInformation != null || adhocAlertGroup != null || endToEndSecurity != null || preconfiguredGroup != null ||
+                selectedProfileIndex != null || partnerId != null || primaryId != null || forwardingReason != null || forwardingTarget != null) element("anyExt") {
                 leaf("emergency-ind", emergency?.toString())
                 leaf("imminentperil-ind", imminentPeril?.toString())
                 leaf("alert-ind-rcvd", alertReceived?.toString())
@@ -118,6 +129,13 @@ data class McdataInfo(
                 leaf("adhoc-alert-ind-rcvd", adhocAlertReceived?.toString())
                 leaf("end-to-end-security", endToEndSecurity?.toString())
                 leaf("preconfigured-group-id", preconfiguredGroup)
+                uri("partner-mcdata-id", partnerId)
+                leaf("forwarding-reason", forwardingReason)
+                leaf("forwarding-target-id", forwardingTarget)
+                selectedProfileIndex?.let { index ->
+                    element("selected-user-profile-index") { attr("type", "Normal"); leaf("user-profile-index", index.toString()) }
+                }
+                uri("primary-mcdata-id", primaryId)
                 leaf("store-all-private-comms-in-msgstore", storeAllPrivate?.toString())
                 leaf("store-all-group-comms-in-msgstore", storeAllGroup?.toString())
                 leaf("store-specific-private-comms-in-msgstore", storeSpecificPrivate)
@@ -182,6 +200,9 @@ data class McdataInfo(
                 adhocAlertGroup = flag("adhoc-grp-emg-alert-grp-ind"),
                 endToEndSecurity = flag("end-to-end-security"),
                 preconfiguredGroup = (ext("preconfigured-group-id") ?: ext("preconfigured-group"))?.ifEmpty { null },
+                selectedProfileIndex = ext("selected-user-profile-index")?.toIntOrNull(),
+                partnerId = ext("partner-mcdata-id")?.ifEmpty { null }, primaryId = ext("primary-mcdata-id")?.ifEmpty { null },
+                forwardingReason = ext("forwarding-reason")?.ifEmpty { null }, forwardingTarget = ext("forwarding-target-id")?.ifEmpty { null },
             )
         }
     }

@@ -195,7 +195,8 @@ class MsrpSession(
     var listener: MsrpListener? = null,
     private val chunkSize: Int = 2048,
     private val responseTimeoutMs: Long = 30_000,
-    private val maxMessage: Int = 8 * 1024 * 1024,
+    /** The largest message, its chunks put together: a file of 64 MiB, the most a content server takes, and what frames it. */
+    private val maxMessage: Int = (64 * 1024 + 64) * 1024,
     private val trace: (String) -> Unit = {},
 ) {
     private var connection: Connection? = null
@@ -250,7 +251,7 @@ class MsrpSession(
             val c = (if (left > 0) listening.accept(left, ice) else null)
                 ?: throw MsrpError("no MSRP connection from ${peer.text()} within $timeoutMs ms", 408)
             accepting = c
-            val decoder = MsrpDecoder(maxMessage)
+            val decoder = MsrpDecoder()
             // A peer that connects and sends nothing is cut at the deadline.
             val watchdog = scope.launch { kotlinx.coroutines.delay(maxOf(1, deadline - System.currentTimeMillis())); runCatching { c.close() } }
             val first = try { withContext(Dispatchers.IO) { firstMessages(c, decoder) } } catch (e: Exception) { null } finally { watchdog.cancel(); accepting = null }
@@ -349,7 +350,7 @@ class MsrpSession(
         withContext(Dispatchers.IO) { c.output.write(bytes); c.output.flush() }
     }
 
-    private suspend fun read(c: Connection, decoder: MsrpDecoder = MsrpDecoder(maxMessage)) {
+    private suspend fun read(c: Connection, decoder: MsrpDecoder = MsrpDecoder()) {
         val buffer = ByteArray(16 * 1024)
         var cause: Throwable? = null
         try {

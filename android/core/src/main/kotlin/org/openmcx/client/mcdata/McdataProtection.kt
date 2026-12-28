@@ -71,7 +71,9 @@ class McdataProtection(
     val failures = AtomicInteger()
 
     /** A PCK shared with [peer] (its initiator or recipient), usable until [end] (Unix seconds). */
-    class PckContext(val key: KeyMessage, val peer: String, val end: Long)
+    class PckContext(val key: KeyMessage, val peer: String, val end: Long) { internal val order = contexts.incrementAndGet() }
+    /** The context with [peer] in use: the newest, as the peer has it too when each of the two made one. */
+    private fun context(peer: String) = pcks.values.filter { it.peer == peer }.maxByOrNull { it.order }
     private val pcks = ConcurrentHashMap<Long, PckContext>()
     val pckContexts: Int get() = pcks.size
 
@@ -98,7 +100,7 @@ class McdataProtection(
      */
     suspend fun pckFor(peer: String): Pair<KeyMessage, String?> {
         expire()
-        pcks.values.firstOrNull { it.peer == peer }?.let { return it.key to null }
+        context(peer)?.let { return it.key to null }
         val keys = keyClient()
         val mislabelled = mislabelNextPckKms.also { mislabelNextPckKms = null }
         val own = keys.ownKmsUri
@@ -141,8 +143,18 @@ class McdataProtection(
         return keep(key, peer) to message
     }
 
+    /** [redirectedPck] for the answer [response] to a request of [self] to [peer]: null when it is no redirect, or not to be followed. */
+    suspend fun redirected(response: org.openmcx.client.sip.SipResponse, self: String, peer: String): Pair<KeyMessage, String>? {
+        if (response.status != 488) return null
+        val krr = KmsRedirect.of(response.contentType, response.body) ?: return null
+        return try { redirectedPck(krr, self, peer) } catch (e: KeyError) { null }
+    }
+
     /** Forget the PCK shared with [peer] (a request refused: the recipient did not get it). */
     fun forget(peer: String) { pcks.entries.removeIf { it.value.peer == peer } }
+
+    /** The same for one PCK, that of the request refused: another made with the peer meanwhile stays. */
+    fun undelivered(pck: Long) { pcks.remove(pck) }
 
     /**
      * TS 24.282 clause 9.2.2.2.2 step 3: authenticate an I_MESSAGE from [sender] and keep its PCK. A redelivered or
@@ -159,12 +171,19 @@ class McdataProtection(
     }
 
     /** The PCK shared with [peer] by an earlier request of either user, unexpired (TS 24.282 clause 9.2.4.2.1 step 2), or null. */
-    fun sharedPck(peer: String): KeyMessage? { expire(); return pcks.values.firstOrNull { it.peer == peer }?.key }
+    fun sharedPck(peer: String): KeyMessage? { expire(); return context(peer)?.key }
+
+    /**
+     * TS 24.282 §23.1: the group whose configuration and keys a communication on a group uses: for a regroup its
+     * preconfigured group ([McdataRegroups.configuredGroup]), for any other the group itself.
+     */
+    @Volatile var configuredGroup: (String) -> String = { it }
 
     /** TS 33.180 clause 8.4 with TS 24.282 clause 6.6.3.2: the current GMK whose MC group IDs include [group]. */
     fun gmkFor(group: String): KeyMessage {
-        val key = groupKeys()?.active(group) ?: throw KeyError("no active group key for $group")
-        KeyUse.requireActive(key, group, clock())
+        val configured = configuredGroup(group)
+        val key = groupKeys()?.active(configured) ?: throw KeyError("no active group key for $configured")
+        KeyUse.requireActive(key, configured, clock())
         return key
     }
 
@@ -261,7 +280,7 @@ class McdataProtection(
             val found = groupKeys()?.byId(id)
             if (found == null || group.isNullOrEmpty()) throw KeyError("unknown group key")
             // TS 24.282 §24.2.2.1.2 step 6: an ad hoc group's payloads are under the GMK of its preconfigured group.
-            KeyUse.requireActive(found, McdataAdhocSecurity.payloadKeyGroup(group, preconfigured)!!, clock())
+            KeyUse.requireActive(found, McdataAdhocSecurity.payloadKeyGroup(configuredGroup(group), preconfigured)!!, clock())
             found
         }
         else -> throw KeyError("DPPK-ID is neither a PCK-ID nor a GMK-ID")
@@ -309,6 +328,7 @@ class McdataProtection(
         Mikey.openSeries(data, PROTECTED_FILE_TYPE, dppk(Mikey.payloadKeyId(data), sender, group, preconfigured).key, wire()).also { opened.incrementAndGet() }
 
     companion object {
+        private val contexts = AtomicInteger()
         /**
          * A file is protected as a series of Protected Payload messages sharing one Payload ID, numbered by the Payload
          * sequence number (TS 33.180 table 8.5.4.1-1 NOTE 2), since one message holds at most 65535 octets. TS 24.282

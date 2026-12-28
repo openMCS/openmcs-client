@@ -208,7 +208,7 @@ with the same limit on pictures.
 | The user's request for an MCVideo regroup using a preconfigured group, of groups or users, and for its removal (debug command `video-regroup`; the app has no screen for it) | TS 24.281 §21.2.1.1, §21.3.1.1, §21.2.1.2 | `McvideoService.requestRegroup` | `McvideoServicesTest.regroupRequested`, `tests/interconnect.py --scenario video_regroup` |
 | A private call to a user who has migrated: the forwarded call to their MCPTT ID there, its PCK for the KMS of `<PrivateCallKMSURI>` | TS 24.379 §11.1.1.3.2 step 4a), §11.1.1.2.1.1 | `PrivateServices.placeFollowUp`, `McpttService.pckMaker` | `PrivateServicesTest.forwardedBecauseTheUserHasMigrated`, `McpttPreSessionTest.theForwardedCallIsKeyedToTheKmsOfTheRequest` |
 | The certificates of external KMSs from the Home KMS (KmsCertCache) | TS 33.180 §5.2.8.3, D.2.5, D.3.2 | `KmsDocuments.parseCertCache`, `KeyClient` | `KmsExchangeTest.externalKmsCertificates` |
-| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1); MCData (off in the partner system) | | | |
+| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1) | | | |
 
 ## MCPTT priority state machines (annex G)
 

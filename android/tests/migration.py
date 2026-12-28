@@ -72,6 +72,8 @@ def install(directory):
         if 'security' in ref['partners'][THERE]:
             # The GMS as it names itself in its key messages; the user profile gives its address behind the HTTP proxy.
             config['partners'][THERE]['security'] = dict(gms_uri=ref['partners'][THERE]['security']['gms_uri'])
+        if 'endpoints' in ref['partners'][THERE]:  # the message store and the notification server of its MCData service
+            config['partners'][THERE]['mcdata'] = ref['partners'][THERE]['endpoints']
         certificates.append((there, 'client-d', bundle / 'partners' / THERE))
     for _, _, target in certificates:
         target.mkdir(parents=True)

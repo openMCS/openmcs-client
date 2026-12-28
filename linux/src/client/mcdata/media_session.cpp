@@ -355,6 +355,12 @@ void Client::mcdata_media_session_state(const SipMessage &invite, const mcdata::
   mcdata_media_conversation_ = {};
   if (info.request_type == "group-sds-session" || adhoc_session) mcdata_session_group_ = info.calling_group;
   mcdata_session_adhoc_ = adhoc_session;
+  // TS 24.282 clause 24.2.5.1.1: a participant invited may rejoin as well, by the MCData session identity it was given.
+  if (adhoc_session)
+    mcdata_adhoc_last_ = {{"target", "adhoc=group=" + info.calling_group},
+                          {"group", info.calling_group},
+                          {"criteria", ""},
+                          {"uri", contact_uri_of(get_header(invite.headers, "Contact"))}};
   if (!info.calling_group.empty() && (info.emergency || info.imminent_peril)) {
     // TS 24.282 clause 9.2.4.2.4 steps 4A and 4B: the group is in an in-progress priority state.
     mcdata_group_priority_received(info);
@@ -507,7 +513,10 @@ void Client::mcdata_media_await(const msrp::Uri &peer, const std::string &finger
 msrp::Endpoint::Callbacks Client::mcdata_media_callbacks(bool originating) {
   msrp::Endpoint::Callbacks callbacks{
       [this](const msrp::Message &received) { mcdata_media_incoming(received); },
-      [this](std::string_view reason) { event("mcdata_media_failed", {{"reason", std::string(reason)}}); },
+      [this](std::string_view reason) {
+        event("mcdata_media_failed", {{"reason", std::string(reason)}});
+        mcdata_media_lost_ = true;
+      },
       {},
       {},
       [this, originating](unsigned status, std::string_view comment) {
@@ -560,6 +569,7 @@ void Client::mcdata_media_release_endpoint() {
     mcdata_pre_->listener = std::move(mcdata_media_);
   }
   mcdata_media_on_pre_listener_ = false;
+  mcdata_media_lost_ = false;
   mcdata_media_accept_deadline_ = {};
   mcdata_media_.reset();
 }
@@ -798,6 +808,14 @@ void Client::mcdata_media_tick() {
   mcdata_pre_poll();
   if (!mcdata_media_) return;
   mcdata_media_->poll();
+  if (std::exchange(mcdata_media_lost_, false) && mcdata_media_offered_.is_object()) {
+    // The connection ended before the offered file had come: it cannot arrive any more, and this client would refuse
+    // the next one as busy.
+    if (mcdata_media_result_.is_object()) mcdata_media_result_["state"] = "receive-failed";
+    failure("the file " + mcdata_media_offered_.value("name", std::string{}) + " could not be received: connection lost");
+    mcdata_media_close({{"Reason", "SIP;cause=480;text=\"transmission failed\""}});
+    return;
+  }
   if (mcdata_media_accept_deadline_ != std::chrono::steady_clock::time_point{}) {
     if (mcdata_media_->connected()) {
       mcdata_media_accept_deadline_ = {};

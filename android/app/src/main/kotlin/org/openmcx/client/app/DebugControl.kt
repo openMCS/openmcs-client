@@ -559,8 +559,8 @@ class DebugControl(private val context: Context) {
         // server-address <ip or host>   or   server-address reset
         "server-address" -> JSONObject().put("result", Engine.setServerAddress(context, args.firstOrNull()?.takeIf { it != "reset" }))
             .put("current", Engine.serverAddress.current).put("profile", Engine.serverAddress.profile).put("edited", Engine.serverAddress.edited)
-        // The emergency alert of the Call tab: alert on|off [mcptt|mcdata|video]
-        "alert" -> JSONObject().put("result", Engine.emergencyAlert(args.firstOrNull() != "off", args.getOrNull(1))).put("state", alertState())
+        // The emergency alert of the Call tab: alert on|off [mcptt|mcdata|video [group selected first]]
+        "alert" -> JSONObject().also { args.getOrNull(2)?.let { group -> Engine.selectedGroup.value = group } }.put("result", Engine.emergencyAlert(args.firstOrNull() != "off", args.getOrNull(1))).put("state", alertState())
         // adhoc-alert <criteria> [mcptt|mcdata|video]   or   adhoc-alert cancel   or   adhoc-alert cancel <originator> [<ad hoc group>]
         // (TS 24.379 §12.1A.1.2 4) e), TS 24.281 §12.1A.1.2: another user's ad hoc alert, of the service of the ID)
         // or   TS 24.281 §12.1A.1.4, TS 24.282 §16.2A.1.4: adhoc-alert modify <criteria> [video|mcdata]
@@ -1040,6 +1040,11 @@ class DebugControl(private val context: Context) {
             "released"
         }
         "rejoin" -> mediaJson(media().rejoinAdhoc())
+        // sds-session modify [add=<ID,...>] [remove=<ID,...>] | criteria=<criteria> (TS 24.282 §24.2.6.1.1)
+        "modify" -> {
+            fun list(name: String) = args.firstOrNull { it.startsWith("$name=") }?.substringAfter('=')?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+            media().modifyAdhoc(list("add"), list("remove"), args.firstOrNull { it.startsWith("criteria=") }?.substringAfter('='))
+        }
         null -> media().session?.let(::mediaJson) ?: JSONObject.NULL
         else -> {
             val (target, group) = mediaTarget(args[0])
@@ -1073,6 +1078,7 @@ class DebugControl(private val context: Context) {
         .put("transferred_size", c.transferredSize).put("transferred_sha256", c.transferredSha256)
         .put("messages", JSONArray(c.messages.map { it.take(120) })).put("pre_established", c.preEstablished)
         .put("session_identity", c.sessionIdentity)
+        .put("notification_log", JSONArray(c.notificationLog.map { JSONObject().put("from", it.from).put("type", it.type.name.lowercase()) }))
         .put("resource_priority", c.resourcePriority)
         .put("priority_states", Engine.mcdataMedia?.priority?.states?.let { JSONObject(it.names()) })
         .put("application_id", c.applicationId).put("extended_application_id", c.extendedApplicationId?.data)
@@ -1165,6 +1171,9 @@ class DebugControl(private val context: Context) {
             .put("adhoc_alert_state", Engine.alertHandlers.firstOrNull { it.service == org.openmcx.client.location.LocationService.MCPTT }
                 ?.adhocAlertState?.value?.text ?: JSONObject.NULL)
             // TS 24.282 annex G.4.13: the MCData one.
+            // TS 24.282 annex G: the MCData states of each group ({"meg": "MEG 2: in-progress", ...}).
+            .put("mcdata_groups", JSONObject(Engine.alertHandlers.firstOrNull { it.service == org.openmcx.client.location.LocationService.MCDATA }
+                ?.groupStore?.all?.value?.mapValues { JSONObject(it.value.states.names()) } ?: emptyMap<String, JSONObject>()))
             .put("mcdata_adhoc_alert_state", Engine.alertHandlers.firstOrNull { it.service == org.openmcx.client.location.LocationService.MCDATA }
                 ?.adhocAlertState?.value?.text ?: JSONObject.NULL)
             // TS 24.281 annex G: MCVideo's emergency state, ad hoc alert state (AH-MEA) and group states (MVEG ... MVEA).
@@ -1250,7 +1259,7 @@ class DebugControl(private val context: Context) {
         .put("id", r.id).put("conversation_id", r.conversationId).put("direction", r.direction.name.lowercase())
         .put("peer", r.peer).put("group", r.group).put("name", r.metadata.name).put("type", r.metadata.mediaType)
         .put("size", r.metadata.size).put("sha256", r.metadata.sha256).put("url", r.url).put("state", r.state.name.lowercase())
-        .put("transferred", r.transferred).put("error", r.error).put("mandatory", r.mandatory)
+        .put("transferred", r.transferred).put("error", r.error).put("mandatory", r.mandatory).put("protected", r.endToEnd)
         .put("notifications", JSONObject(r.notifications.mapValues { it.value.name.lowercase() }))
         .put("notification_log", JSONArray(r.notificationLog.map { JSONObject().put("from", it.from).put("type", it.type.name.lowercase()) }))
         .put("openable", AttachmentFiles.openable(r) != null).put("release", r.release)
@@ -1395,6 +1404,11 @@ class DebugControl(private val context: Context) {
             .put("mcvideo_migratable_systems", JSONArray(s.mcvideoMigratableSystems))
             .put("migration_without_mcvideo", s.migrationWithoutMcvideo ?: JSONObject.NULL)
             .put("mcvideo_migration_deauthorized", s.mcvideoMigrationDeauthorised)
+            .put("mcdata_migratable_systems", JSONArray(s.mcdataMigratableSystems))
+            .put("migration_without_mcdata", s.migrationWithoutMcdata ?: JSONObject.NULL)
+            .put("mcdata_migration_deauthorized", s.mcdataMigrationDeauthorised)
+            .put("mcdata_adhoc_redirections", JSONArray(Engine.mcdata?.redirections?.value.orEmpty().map { r -> JSONObject().put("group", r.group)
+                .put("primary_id", r.primaryId).put("partner_id", r.partnerId) }))
             .put("last_forwarding", Engine.mcptt?.services?.state?.value?.lastForwarding?.let { f -> JSONObject().put("by", f.by ?: "")
                 .put("target", f.target).put("reason", f.reason ?: "").put("kms_uri", f.kmsUri ?: "") } ?: JSONObject.NULL)
             .put("logged_off", s.loggedOff).put("log_off", JSONObject(s.logOff)).put("deregistered", s.deregistered ?: JSONObject.NULL)

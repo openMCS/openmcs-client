@@ -179,9 +179,11 @@ data class ClientConfig(
      */
     data class Migration(val domain: String, val primaryId: String, val profileIndex: Int,
         /** MCPTT's only: why the user, who has MCVideo at home, has none here (`without_mcvideo`). */
-        val withoutMcvideo: String? = null) {
+        val withoutMcvideo: String? = null,
+        /** The same for MCData (`without_mcdata`). */
+        val withoutMcdata: String? = null) {
         companion object {
-            internal fun parse(m: JsonObject) = Migration(m.str("domain"), m.str("primary_id"), m.int("profile_index"), m.optStr("without_mcvideo"))
+            internal fun parse(m: JsonObject) = Migration(m.str("domain"), m.str("primary_id"), m.int("profile_index"), m.optStr("without_mcvideo"), m.optStr("without_mcdata"))
         }
     }
 
@@ -234,6 +236,8 @@ data class ClientConfig(
          * or criteria is preceded by the ad hoc group determination (§24.2.7.2), and no ad hoc group payload goes in the clear.
          */
         val adhocSecurityGroups: List<String> = emptyList(),
+        /** The user has migrated to this system with MCData too (TS 24.282 §7A, `migration`), as [Mcptt.migration]. */
+        val migration: Migration? = null,
     )
 
     data class Media(val portRange: IntRange, val amrWbMode: Int)
@@ -358,7 +362,7 @@ data class ClientConfig(
                         (it["ipconn"] as? JsonObject)?.optStr("address"), it.optStr("msgstore"), it.optStr("notification"),
                         it.optStr("msgstore_store") ?: "mcdata",
                         (it["applications"] as? JsonArray)?.map { id -> id.jsonPrimitive.int } ?: emptyList(), it.strings("extended_applications"),
-                        it.strings("adhoc_security_groups").onEach(::sipUri))
+                        it.strings("adhoc_security_groups").onEach(::sipUri), (it["migration"] as? JsonObject)?.let(Migration::parse))
                 },
                 media = Media(ports[0]..ports[1], media.int("amr_wb_mode", 2)),
                 mcvideo = (root["mcvideo"] as? JsonObject)?.let {

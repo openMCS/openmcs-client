@@ -13,7 +13,10 @@ app as alice of system a, who asks for most of the calls, regroups and temporary
                                                      chat|regroup_calls (with prepare --priority)|
                                                      pre_established (with prepare --pre-established)|
                                                      video_private|video_group|video_adhoc|video_alias|video_regroup|
-                                                     video_pre_established (with prepare --mcvideo)
+                                                     video_pre_established (with prepare --mcvideo)|
+                                                     data_private|data_group|data_files|data_alias|data_regroup|
+                                                     data_adhoc (with prepare --mcdata --mcdata-pre-established)|
+                                                     data_migration (with --mcvideo and --migration too)
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server.
 """
@@ -27,12 +30,14 @@ import sys
 import threading
 
 import migration
-from migration import androidlab
+from migration import androidlab  # it sets the path to the server's tests
+from interconnect_lab import InterconnectDataLab
 
 SCENARIOS = {name: f'interconnect_{name}_scenario' for name in
              ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls',
               'pre_established', 'video_private', 'video_group', 'video_adhoc', 'video_alias', 'video_regroup',
-              'video_pre_established')}  # fmt: skip
+              'video_pre_established', 'data_private', 'data_group', 'data_files', 'data_alias', 'data_regroup',
+              'data_adhoc', 'data_migration')}  # fmt: skip
 
 
 # ------------------------------------------------------------------------------
@@ -255,6 +260,267 @@ class AndroidVideoLab(migration.AndroidVideoLab, AndroidLab):
 
 
 # ------------------------------------------------------------------------------
+class AndroidDataLab(InterconnectDataLab, AndroidLab):
+    """The same with --mcdata: alice's MCData commands and status are the app's too, in the Linux client's words."""
+
+    TMP = '/data/local/tmp'
+    NOTICES = dict(accepted=1, rejected=2, completed=3, deferred=4)
+    DISPOSITIONS = dict(UNDELIVERED=(1,), DELIVERED=(2,), READ=(2, 3), DELIVERED_AND_READ=(2, 3, 4))
+    # Commands with the same arguments.
+    COMMANDS = {'mcdata-pre-establish': 'mcdata-pre-establish', 'mcdata-pre-release': 'mcdata-pre-release',
+                'mcdata-gdd-subscribe': 'mcdata-gdd-subscribe', 'mcdata-gdd-unsubscribe': 'mcdata-gdd-unsubscribe',
+                'mcdata-msgstore-ctrl': 'msgstore-ctrl', 'mcdata-msgstore': 'msgstore', 'ipcon': 'ipcon', 'ipcon-ping': 'ipcon-ping',
+                'fd-accept': 'fd-download', 'fd-reject': 'fd-reject', 'fd-cancel': 'fd-terminate', 'sds-display': 'display'}  # fmt: skip
+
+    storage_limit = False
+    no_conference = ('alice',)  # the app does not subscribe to the conference event of an SDS session
+
+    def __init__(self, name, description):
+        super().__init__(name, description)
+        self.results, self.regroup_result, self.failures = {}, None, 0
+
+    # ------------------------------------------------------------------------------
+    def status(self, user):
+        """As InterconnectLab.status."""
+        status = super().status(user)
+        if user != 'alice' or not status:
+            return status
+        try:
+            return status | self.mcdata(self.app('status'), self.app('alerts'))
+        except (OSError, RuntimeError, ValueError):
+            return {}  # between two systems
+
+    # ------------------------------------------------------------------------------
+    def mcdata(self, app, alerts):
+        """The fields mcdata_... of a Linux client's status."""
+        service, aliases = app.get('mcdata') or {}, app.get('mcdata_functional_aliases') or {}
+        regroups, files, media = app.get('mcdata_regroups') or {}, app.get('files') or [], app.get('media') or []
+        affiliations = [group for group, state in (service.get('affiliations') or {}).items() if state == 'affiliated']
+        received = [{'from': one['sender'], 'message_id': one['message_id'], 'conversation_id': one['conversation_id'],
+                     'group': one.get('group') or '', 'payloads': [dict(text=one['text'])], 'plane': one['plane'],
+                     'functional_alias': one.get('sender_alias'), 'called_functional_alias': one.get('called_alias')}
+                    for one in app.get('inbox') or []]  # fmt: skip
+        sent = app.get('outbox') or []
+        notices = [{'message_id': one['message_id'], 'from': user, 'type': kind} for one in sent
+                   for user, name in (one.get('notifications') or {}).items() for kind in self.DISPOSITIONS[name]]  # fmt: skip
+        session = next((one for one in reversed(media) if one['kind'] == 'session' and one['state'] == 'open'), None)
+        states = [one for one in (alerts.get('mcdata_groups') or {}).values()]
+        ipconn = self.app('ipcon-status')
+        priority = next((one['priority_states'] for one in reversed(media) if one.get('priority_states')), {})  # of the last group
+
+        def state(name, linux):
+            value = next((one[name] for one in states if one.get(name) and '1' not in one[name].split(':')[0]), '')
+            return re.sub(r'^\S+', linux, value)
+
+        number = re.search(r'\d+', alerts.get('mcdata_adhoc_alert_state') or '')
+        return dict(
+            mcdata_authorized=service.get('authorised'), mcdata_affiliated=bool(affiliations),
+            mcdata_affiliations=[*affiliations, *regroups], mcdata_regroups=regroups, mcdata_regroup_result=self.regroup_result,
+            mcdata_inbox=[one for one in received if one['plane'] == 'signalling'],
+            mcdata_media_received=[one for one in received if one['plane'] != 'signalling'],
+            mcdata_sent=sent, mcdata_notifications=notices, mcdata_media_notifications=notices,
+            mcdata_last_result=self.results.get('sds'), mcdata_fd_last_result=self.results.get('fd'),
+            mcdata_media_result=self.results.get('media'), mcdata_media_session=session,
+            mcdata_files=[dict(one, message_id=one['id'], file_url=one.get('url') or '',
+                               state={'completed': 'downloaded'}.get(one['state'], one['state']))
+                          for one in files if one['direction'] == 'incoming'],
+            mcdata_files_sent=[dict(one, message_id=one['id'], file_url=one.get('url') or '')
+                               for one in files if one['direction'] == 'outgoing'],
+            mcdata_file_notifications=[
+                {'message_id': one.get('id'), 'from': notice['from'], 'type': self.NOTICES.get(notice['type'])}
+                for one in files for notice in one.get('notification_log') or []] + [
+                {'message_id': one['message_id'], 'from': notice['from'], 'type': self.NOTICES.get(notice['type'])}
+                for one in media for notice in one.get('notification_log') or []],
+            mcdata_media_files=[dict(name=one['file'], state=one['state'], message_id=one['message_id'],
+                                     hash_verified=one['state'] == 'received')
+                                for one in media if one.get('file') and not one['outgoing']],
+            mcdata_ipconn=ipconn, mcdata_ipconn_pings=ipconn.get('pings') or [], mcdata_pre_session=app.get('mcdata_pre_session'),
+            mcdata_functional_aliases=aliases.get('active') or [],
+            mcdata_functional_aliases_take_over_possible=aliases.get('take_over_possible') or [],
+            mcdata_group_emergency_state=priority.get('mdeg') or '', mcdata_group_imminent_state=priority.get('mdig') or '',
+            mcdata_alert_state=state('mea', 'MDEA') or 'MDEA 1',
+            mcdata_alerts_received=self.alerts_by_group(alerts), mcdata_group_dynamic_data=self.app('mcdata-gdd'),
+            mcdata_adhoc_alert_state=int(number[0]) if number else 0, mcdata_adhoc_alert=(alerts.get('adhoc') or {}).get('mcdata'),
+            mcdata_adhoc_alerts=self.adhoc_alerts(alerts), msgstore=self.store(),
+            mcdata_last_krr=self.last_krr(), mcdata_adhoc_redirections=app.get('mcdata_adhoc_redirections') or [],
+            mcdata_migratable_systems=app.get('mcdata_migratable_systems') or [],
+            mcdata_migration_deauthorized=app.get('mcdata_migration_deauthorized'),
+            migration_without_mcdata=app.get('migration_without_mcdata') or '')  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def last_krr(self):
+        """What the app did on its last KMS Redirect Response."""
+        for line in reversed(self.app('events', '400')):
+            found = re.search(r'to (sip:\S+): sent again after a KMS Redirect Response', str(line))
+            if found:
+                return dict(target=found[1], result='new MIKEY message')
+        return None
+
+    # ------------------------------------------------------------------------------
+    def alerts_by_group(self, alerts):
+        """The MCData alerts received, {group: {who: alert}}."""
+        groups = {}
+        for one in alerts.get('received') or []:
+            if 'mcdata' in one['services'] and not one['adhoc']:
+                groups.setdefault(one['group'], {})[self.ids.get(one['person'], one['person'])] = one  # shown by name
+        return groups
+
+    # ------------------------------------------------------------------------------
+    def adhoc_alerts(self, alerts):
+        """The ad hoc group emergency alerts the app shows."""
+        return [{'from': self.ids.get(one['person'], one['person']), 'group': one['group'], 'alert': True} for one in alerts.get('received') or []
+                if 'mcdata' in one['services'] and one['adhoc']]  # fmt: skip
+
+    # ------------------------------------------------------------------------------
+    def store(self):
+        """The message store's objects and the last control request."""
+        shown = self.app('msgstore', 'status')
+        return dict(control=shown.get('control'), objects={one['id']: one for one in shown.get('objects') or [] if one})
+
+    # ------------------------------------------------------------------------------
+    def logged(self, user, name, **fields):
+        """As InterconnectLab.logged: of the app, whether it has a group's key, or why the last command failed."""
+        if user != 'alice':
+            return super().logged(user, name, **fields)
+        if name == 'group_key_installed':
+            return fields['group_id'] in (self.app('keys').get('group_keys') or {})
+        if name == 'client_error':  # why the last command failed, after the command itself
+            return fields.get('reason', '') in (self.failure or '')
+        raise ValueError(f'alice: {name}')
+
+    # ------------------------------------------------------------------------------
+    def restart_clients(self, system, roles):
+        """As InterconnectDataLab.restart_clients; the app does not start with its container."""
+        super().restart_clients(system, roles)
+        self.restarted()
+
+    # ------------------------------------------------------------------------------
+    def key_known(self, user, group):
+        """As InterconnectDataLab.key_known."""
+        return self.logged(user, 'group_key_installed', group_id=group) if user == 'alice' else super().key_known(user, group)
+
+    # ------------------------------------------------------------------------------
+    def in_client(self, user, *arguments):
+        """As InterconnectDataLab.in_client: the digest of a file the app has downloaded."""
+        if user != 'alice':
+            return super().in_client(user, *arguments)
+        name = Path(arguments[1]).name
+        return self.app('fd-hash', self.offered('alice', name)['id'])
+
+    # ------------------------------------------------------------------------------
+    def make_file(self, user, label, size=600):
+        """As InterconnectDataLab.make_file."""
+        if user != 'alice':
+            return super().make_file(user, label, size)
+        name = self.unique(label) + '.txt'
+        path = f'{self.TMP}/{name}'
+        self.device.shell(f'head -c {size} /dev/urandom | base64 | tr -d "\\n" | head -c {size} > {path}; chmod 644 {path}')
+        return name, self.device.shell(f'sha256sum {path}').split()[0]
+
+    # ------------------------------------------------------------------------------
+    def sending(self, kind, name, args):
+        """A message or file of the app, which answers once the server has; its result as a Linux client's."""
+        try:
+            answer = self.app(name, *args)
+            self.results[kind] = dict(answer, message_id=answer.get('message_id') or answer.get('id'), warning=answer.get('warning') or '',
+                                      status=answer.get('status') or 202)  # fmt: skip
+            if kind == 'media':
+                self.results[kind] = dict(self.results[kind], state='delivered', status=answer.get('status') or 200)
+        except RuntimeError as error:
+            self.failures += 1
+            code = re.search(r'\b[3-6]\d\d\b', str(error))
+            self.results[kind] = dict(message_id=f'refused-{self.failures}', status=int(code[0]) if code else 0, warning=str(error))
+            self.failure = str(error)
+
+    # ------------------------------------------------------------------------------
+    def command(self, user, text):
+        """As InterconnectLab.command."""
+        name, *args = text.split()
+        if user != 'alice':
+            super().command(user, text)
+            return
+        disposition = {'delivery': 'delivery', 'read': 'read', 'both': 'delivery-read'}
+        if name in ('sds', 'sds-group', 'sds-fa', 'sds-adhoc', 'sds-media'):
+            asked = disposition.get(args[0])
+            options = ['--disposition', asked] if asked else []
+            self.sending('media' if name == 'sds-media' else 'sds', name, [*args[bool(asked):], *options])
+        elif name == 'sds-session' and args[0] in ('send', 'close', 'rejoin', 'modify'):
+            self.app(name, *args)
+        elif name == 'sds-session' and args[-1] == 'cancel':
+            self.app('sds-session-priority', args[0], 'off')
+        elif name == 'sds-session':
+            threading.Thread(target=self.sending, args=('media', name, args), daemon=True).start()
+        elif name == 'sds-status':
+            self.app(name, *args)
+        elif name == 'fd-send':
+            # The app always asks for the notifications, and offers no mandatory download: the recipient accepts the file.
+            mandatory, args = 'mandatory' in args, [word for word in args if word not in ('mandatory', 'completed')]
+            group, target = args[0].startswith('group='), args[0].removeprefix('group=')
+            path = f'{self.TMP}/{Path(args[1]).name}'
+            self.sending('fd', 'fd-send-group' if group else name, [target, path])
+            if mandatory:
+                recipient = next(one for one, value in self.ids.items() if value == target)
+                file = Path(path).name
+                self.wait(f'{recipient} is offered {file}', lambda: self.offered(recipient, file))
+                super().command(recipient, f'fd-accept {self.results["fd"]["message_id"]}')
+        elif name == 'fd-media':
+            options = [word for word in args if word in ('mandatory', 'completed')]
+            target, path = [word for word in args if word not in options]
+            self.sending('media', name, [target, f'{self.TMP}/{Path(path).name}', *options])
+        elif name in ('mcdata-affiliate', 'mcdata-deaffiliate'):
+            self.app(name.removeprefix('mcdata-'), args[0], 'mcdata')
+        elif name == 'mcdata-regroup':
+            self.regroup_result = None
+            self.regroup_result = self.app(name, *args)
+        elif name == 'mcdata-fa':
+            try:
+                self.app(name, *args)
+            except RuntimeError as error:
+                self.failure = str(error)
+        elif name == 'mcdata-alert':
+            self.app('location-position', '48.2', '16.37')
+            group = args[-1].removeprefix('group=')
+            self.app('alert', 'off' if args[0] == 'cancel' else 'on', 'mcdata', group)
+        elif name == 'mcdata-adhoc-alert':
+            self.app('location-position', '48.2', '16.37')
+            if args[0] == 'on':
+                self.app('adhoc-alert', args[1].removeprefix('criteria='), 'mcdata')
+            else:
+                self.app('adhoc-alert', 'cancel', *[word.removeprefix('originated-by=') for word in args[1:]])
+        elif name in self.COMMANDS:
+            self.app(self.COMMANDS[name], *args)
+        else:
+            super().command(user, text)
+
+
+# ------------------------------------------------------------------------------
+class AndroidMigrationLab(AndroidDataLab, migration.AndroidVideoLab):
+    """The lab prepared with --mcvideo, --mcdata and --migration: alice migrates with the three services."""
+
+    all_groups = True
+
+    def __init__(self, name, description):
+        super().__init__(name, description)
+        self.group = None  # the group of the system alice is in
+
+    # ------------------------------------------------------------------------------
+    def status(self, user):
+        """As InterconnectLab.status; a service that is not missing is not named, as the Linux client does."""
+        status = super().status(user)
+        if user == 'alice':
+            return {name: value for name, value in status.items() if value or not name.startswith('migration_without_')}
+        return status
+
+    # ------------------------------------------------------------------------------
+    def command(self, user, text):
+        """As InterconnectLab.command."""
+        if user == 'alice' and text.split()[0] in ('migrate', 'return'):
+            migration.AndroidVideoLab.command(self, user, text)
+        else:
+            super().command(user, text)
+
+
+# ------------------------------------------------------------------------------
 def main():
     """Run one command."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -277,7 +543,7 @@ def main():
         scenario.body(lab)
 
     sys.argv = [sys.argv[0], '--directory', str(args.directory)]
-    lab = AndroidVideoLab if args.scenario.startswith('video_') else AndroidLab
+    lab = AndroidMigrationLab if args.scenario == 'data_migration' else {'video': AndroidVideoLab, 'data': AndroidDataLab}.get(args.scenario.split('_')[0], AndroidLab)
     lab(f'android-{args.scenario}', __doc__).run(body)
 
 

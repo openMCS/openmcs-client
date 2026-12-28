@@ -535,6 +535,14 @@ private fun LogOff(state: UiState, actions: UiActions) {
  * The MCPTT system the user is in, and the partner systems the user profile lets them migrate to (TS 24.379 §7A.2): the
  * user picks one, or returns.
  */
+/** What the user has in the partner system. */
+private fun awayServices(state: UiState): String = when {
+    state.videoAway && state.dataAway -> "calls, video and messages"
+    state.videoAway -> "calls and video"
+    state.dataAway -> "calls and messages"
+    else -> "calls only"
+}
+
 @Composable
 private fun CurrentSystem(state: UiState, actions: UiActions) {
     var chosen by remember { mutableStateOf<String?>(null) }
@@ -551,7 +559,7 @@ private fun CurrentSystem(state: UiState, actions: UiActions) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("MCPTT system")
-                Text(state.migratedTo?.let { "Partner system $it (${if (state.videoAway) "calls and video" else "calls only"})" } ?: "Your own system",
+                Text(state.migratedTo?.let { "Partner system $it (${awayServices(state)})" } ?: "Your own system",
                     style = MaterialTheme.typography.bodySmall, color = Mcx.Muted, modifier = Modifier.testTag(Tags.SYSTEM))
             }
             if (state.migratedTo != null) Button(onClick = actions::returnHome, modifier = Modifier.testTag(Tags.RETURN_HOME)) { Text("Return") }

@@ -229,6 +229,8 @@ class MediaCommunication(
         @Synchronized set
     /** [state] from [from] to [to]; false when it has moved on meanwhile (the connection's coroutine, a SEND and a BYE each move it). */
     @Synchronized internal fun advance(from: String, to: String): Boolean = (state == from).also { if (it) state = to }
+    /** The MSRP connection has ended and all it brought is handled. */
+    @Volatile internal var mediaEnded = false
     @Volatile var status: Int? = null
     @Volatile var warning: String? = null
     @Volatile var error: String? = null
@@ -269,6 +271,8 @@ class MediaCommunication(
     @Volatile var extendedApplicationId: ExtendedApplicationId? = null
     val forApplication get() = applicationId != null || extendedApplicationId != null
     val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+    /** A file sent: the FD notifications received for it (TS 24.282 §12.2.1.2 2)), in the order received. */
+    val notificationLog = java.util.concurrent.CopyOnWriteArrayList<FdNotice>()
     internal var dialog: Dialog? = null
     internal var msrp: MsrpSession? = null
     internal var key: org.openmcx.client.security.KeyMessage? = null
@@ -372,6 +376,12 @@ class McdataMediaService(
     private fun changed(c: MediaCommunication) { listener?.changed(c) }
     private fun add(c: MediaCommunication) { _communications.update { (it + c).takeLast(50) }; listener?.changed(c) }
     fun communication(id: Int) = _communications.value.firstOrNull { it.id == id }
+    /** TS 24.282 §12.2.1.2 2): a recipient's notification for a file sent over the media plane; false when none sent has its ID. */
+    fun fileNotification(notice: FdNotification, from: String): Boolean {
+        val sent = _communications.value.lastOrNull { it.kind == "fd" && it.outgoing && it.messageId == notice.messageId } ?: return false
+        sent.notificationLog += FdNotice(from, notice.type, System.currentTimeMillis())
+        return true
+    }
     fun clear() { _communications.update { all -> all.filter { !it.ended } } }
 
     private fun headers(feature: String, level: String? = null): List<Pair<String, String>> {
@@ -533,8 +543,17 @@ class McdataMediaService(
         scope.launch {
             for ((contentType, body) in messages)
                 runCatching { received(c, contentType, body) }.onFailure { event("communication ${c.id}: ${it.message}") }
+            c.mediaEnded = true
+            fileLost(c)
         }
         return SessionListener(c, messages)
+    }
+
+    /** The connection ended before the offered file had come (as the Linux client): it cannot arrive any more, the communication is released. */
+    private suspend fun fileLost(c: MediaCommunication) {
+        if (!c.mediaEnded || c.kind != "fd" || c.outgoing || !c.advance("receiving", "failed")) return
+        fail(c, "the file could not be received: connection lost")
+        hangUp(c, listOf("Reason" to TRANSMISSION_FAILED))
     }
 
     private inner class SessionListener(private val c: MediaCommunication, private val messages: Channel<Pair<String, ByteArray>>) : MsrpListener {
@@ -1080,6 +1099,26 @@ class McdataMediaService(
         return s
     }
 
+    /**
+     * TS 24.282 §24.2.6.1.1: the participants of the open ad hoc group session changed by a re-INVITE: users added
+     * ([invite]) and removed ([remove]), or other [criteria]; the offer is the media as established. The server's answer.
+     */
+    suspend fun modifyAdhoc(invite: List<String> = emptyList(), remove: List<String> = emptyList(), criteria: String? = null): String {
+        val s = session?.takeIf { it.open && it.adhoc } ?: throw SdsError("no ad hoc group session is open")
+        val rules = org.openmcx.client.mcptt.GroupCallRules
+        val (entries, wanted) = try { criteria?.let(rules::adhocCriteria).let { rules.adhocModificationEntries(invite, remove, it) to it } }
+            catch (e: IllegalArgumentException) { throw SdsError(e.message ?: "invalid modification") }
+        val info = McdataInfo(requestType = "adhoc-group-sds-session", callingGroupId = s.group, clientId = peer.clientId, participantCriteria = wanted)
+        val local = if (s.preEstablished) preSession.media("actpass") else established(s)
+        val response = peer.reinvite(s.dialog ?: throw SdsError("no dialog"), listOfNotNull(sdpPart(local),
+            Part(McdataInfo.CONTENT_TYPE, info.encode().toByteArray()),
+            entries.takeIf { it.isNotEmpty() }?.let { Part(org.openmcx.client.body.ResourceLists.CONTENT_TYPE,
+                org.openmcx.client.body.ResourceLists.encode(it).toByteArray()) }), listOf("Contact" to peer.contact("sds")))
+        event("communication ${s.id}: ad hoc modification ${entries.ifEmpty { listOf("criteria $wanted") }}: ${response.status}")
+        if (!response.isSuccess) throw SdsError("ad hoc modification: ${failure(response)}", response.status)
+        return "${response.status}"
+    }
+
     // Terminating (TS 24.282 §9.2.3.2.4, §9.2.4.2.4, §10.2.5.2.4).
 
     override suspend fun handle(tx: ServerTransaction): Boolean = handle(object : MediaInvite {
@@ -1299,7 +1338,7 @@ class McdataMediaService(
             try {
                 connect(c, local, offer, listening, keep)
                 // The message or file may have come, or the communication ended, before this coroutine goes on.
-                if (c.advance("connecting", if (c.kind == "session") "open" else "receiving")) changed(c)
+                if (c.advance("connecting", if (c.kind == "session") "open" else "receiving")) { changed(c); fileLost(c) }
                 else if (c.state == "released" || c.state == "failed") c.msrp?.close()
             } catch (e: Exception) {
                 fail(c, "MSRP connection: ${e.message}")

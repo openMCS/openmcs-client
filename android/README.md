@@ -14,7 +14,7 @@ interoperability-certified implementation.
 | MCData short data service | TS 24.282 §9.2.2, one-to-one and group, with delivery and read notifications (§9.2.1.3, §12.2); over the media plane (MSRP, the phone as the active or the passive endpoint): long messages, SDS sessions, files, their emergency and imminent peril and their release (§9.2.3, §9.2.4, §10.2.5, §13.2; [CONFORMANCE.md](docs/CONFORMANCE.md#mcdata-media-plane-phase-4)) |
 | Pre-established sessions | MCPTT (TS 24.379 §8: calls by REFER, received by Connect, re-INVITE or INVITE with Replaces) and MCData (TS 24.282 §18.3, §9.2.5: SDS and SDS sessions by REFER, emergency included); host candidates only; the phone listens only for the session's MSRP connection ([CONFORMANCE.md](docs/CONFORMANCE.md#pre-established-sessions-phase-5)) |
 | MCData file distribution, MCVideo, emergency alerts, location | [ATTACHMENTS.md](docs/ATTACHMENTS.md), [VIDEO.md](docs/VIDEO.md), [ALERTS.md](docs/ALERTS.md), [LOCATION.md](docs/LOCATION.md) |
-| Migration to a partner system | MCPTT and MCVideo together: TS 24.379 and TS 24.281 §7A.2 with the tokens of TS 33.180 §5.1.4.2; the user picks the system in Settings and returns ([Partner systems](#partner-systems)) |
+| Migration to a partner system | MCPTT, MCVideo and MCData together: §7A.2 of TS 24.379, TS 24.281 and TS 24.282 with the tokens of TS 33.180 §5.1.4.2; the user picks the system in Settings and returns ([Partner systems](#partner-systems)) |
 | Start-up | OIDC with PKCE (TS 24.482), CMS user profile and GMS group documents, REGISTER, service authorisation by PUBLISH poc-settings, affiliation |
 | Floor control | TS 24.380 floor participant; AMR-WB speech (RFC 4867) through the platform codec |
 | Transport | One outbound TLS flow with mutual authentication and CRLF keepalives (RFC 5626). The phone never listens for SIP |
@@ -191,8 +191,8 @@ its documents carry when it differs from the address.
 
 **Settings** lists the partner systems the MCPTT user profile lets the user migrate to, and shows the system they are in.
 **Migrate** gets the partner IdMS's tokens first (no password is asked for or sent), so that a refusal leaves the user
-in service; then the app logs off and starts in the partner system, with MCPTT, and with MCVideo when the MCVideo user profile names
-that system too. If only MCVideo is refused there, the user stays with MCPTT and Settings says why. **Return**, or a refusal there,
+in service; then the app logs off and starts in the partner system, with MCPTT, and with MCVideo and MCData when their user
+profiles name that system too. If MCVideo or MCData is refused there, the user stays without it and Settings says why. **Return**, or a refusal there,
 brings it back with the sign-in kept. A stay lasts over a restart of the app: its configuration and refresh tokens are
 in `provisioning/migration.json`, encrypted as `bundle.json`, until the return, a log-off or a new profile. After a
 log-off in the partner system and a restart of the app the user signs in again in their own system.
@@ -213,14 +213,16 @@ bundle's `partners.<domain>`, a JSON merge patch (RFC 7396) on the configuration
 Anything else of the bundle can be set there too (`security`, `mcptt`, `media`); null removes a member. With protected
 groups, `security.gms_uri` must be the partner GMS's own XCAP root, as the GMS names itself in its key messages (TS
 33.180 clause 5.7), when the user profile gives another address, that of an HTTP proxy for example. Without `sip`
-values those of the user's own system are used. The certificates are files: `provisioning/partners/<domain>/ca.crt`,
+values those of the user's own system are used. The message store and the notification server of the partner's MCData
+service go into `mcdata` as `msgstore` and `notification`. The certificates are files: `provisioning/partners/<domain>/ca.crt`,
 `client.crt` and `client.key`, or in a `.mcxprov` file the member `"partners": {"<domain>": {"ca": "…", "cert": "…",
 "key": "…"}}` beside `bundle`. The CA, and the certificate with its key, are each optional: the profile's own are used
 otherwise. The key moves into the Android Keystore at its first use.
 
-`tests/migration.py` runs the server's migration scenario (MCPTT, or both services in a lab with MCVideo) with the app as
+`tests/migration.py` runs the server's migration scenario (MCPTT, or MCPTT and MCVideo in a lab with MCVideo) with the app as
 the user who migrates, and
 `tests/interconnect.py` those of calls, functional aliases, regroups and temporary groups of two systems, MCPTT and MCVideo,
+and the MCData ones (messages, files, aliases, regroups, ad hoc groups, and migration with all three services),
 with the app as one of the users; their docstrings have the commands. Redroid neither encodes nor decodes H.264, so
 `tests/emulator.py` runs the MCVideo ones of `interconnect.py` with the app on the Android emulator, on the lab's network
 over Wi-Fi, and compares every picture it sends and receives with the other side's.

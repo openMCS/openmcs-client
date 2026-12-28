@@ -36,6 +36,10 @@ internal fun videoPartnerProfile(groups: List<String> = emptyList()) =
             .replace("</MCPTT-Service-Details>", "</MCPTT-Service-Details><MCVideo-Service-Details><Server-URI>sip:mcvideo@b.test</Server-URI>" +
                 "<IPv6-Required>false</IPv6-Required></MCVideo-Service-Details>") + "</anyExt></OnNetwork></mcvideo-user-profile>"
 
+/** And in an MCData user profile (TS 24.484 §10.3.2.1): <MigratablePartnerMCDataSystemInfo>. */
+internal fun dataPartnerProfile(groups: List<String> = emptyList()) =
+    videoPartnerProfile(groups).replace("mcvideo", "mcdata").replace("MCVideo", "MCData")
+
 /** The UE configuration documents (TS 24.484 §7.2, §8.2, §9.2, §10.2) and the call values of §8.4 and §9.4. */
 class UeConfigurationDocumentsTest {
     private fun ue(limit: String) = "<mcptt-UE-configuration xmlns=\"urn:3gpp:mcptt:mcpttUEConfig:1.0\" domain=\"mcx.test\"><common>" +

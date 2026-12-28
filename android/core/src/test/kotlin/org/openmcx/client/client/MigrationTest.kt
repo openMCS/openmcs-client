@@ -11,6 +11,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,6 +23,9 @@ import org.openmcx.client.body.Multipart
 import org.openmcx.client.documents.UserProfile
 import org.openmcx.client.documents.partnerEntry
 import org.openmcx.client.documents.partnerProfile
+import org.openmcx.client.documents.dataPartnerProfile
+import org.openmcx.client.mcdata.McdataInfo
+import org.openmcx.client.mcdata.McdataProfile
 import org.openmcx.client.documents.videoPartnerProfile
 import org.openmcx.client.http.HttpClient
 import org.openmcx.client.http.HttpResponse
@@ -137,7 +141,8 @@ class MigrationTest {
         assertEquals(visitor to "sip:mcptt@b.test", mcptt.userId to mcptt.psi)
         assertTrue(mcptt.groups.isEmpty())
         assertEquals("sip:gms@b.test", mcptt.gmsSubscriptionPsi)
-        assertEquals(ClientConfig.Migration("b.test", alice, 3, "the MCVideo user profile does not allow it"), mcptt.migration)
+        assertEquals(ClientConfig.Migration("b.test", alice, 3, "the MCVideo user profile does not allow it",
+            "the MCData user profile does not allow it"), mcptt.migration)
         // Nothing of the user's own system goes along: no password, no other partner, no address override.
         val text = there().toString()
         for (own in listOf("secret", "\"partners\"", "10.0.0.2", "10.0.0.1", "proxy.mcx.test", "https://lms")) assertFalse(own, own in text)
@@ -153,7 +158,7 @@ class MigrationTest {
         assertEquals(videoVisitor to "sip:mcvideo@b.test", video.userId to video.psi)
         assertTrue(video.groups.isEmpty())
         assertEquals(ClientConfig.Migration("b.test", videoAlice, 2), video.migration)
-        assertEquals(ClientConfig.Migration("b.test", alice, 3), config.mcptt!!.migration)
+        assertEquals(ClientConfig.Migration("b.test", alice, 3, withoutMcdata = "the MCData user profile does not allow it"), config.mcptt!!.migration)
         val without = ClientConfig.parse(Migration.configuration(home, partner(), tokens(), 3,
             McvideoProfile.parse(videoPartnerProfile()).migratablePartners.single()).toString())
         assertNull(without.mcvideo)
@@ -223,6 +228,82 @@ class MigrationTest {
         client.stop()
     }
 
+    private val dataVisitor = "sip:visitor.mcdata@b.test"
+    private val dataAlice = "sip:alice.mcdata@mcx.test"
+    private fun thereWithData() = Migration.configuration(home, partner(), tokens().copy(mcdataId = dataVisitor), 3,
+        data = McdataProfile.parse(dataPartnerProfile()).migratablePartners.single(), dataProfileIndex = 2)
+    private fun dataInfo(request: SipRequest) = Multipart.parse(request.contentType, request.body)
+        .firstOrNull { it.mediaType == McdataInfo.CONTENT_TYPE }?.let { McdataInfo.parse(it.text) }
+
+    /** TS 24.282 §7A: MCData there too when its user profile names the partner system and the ID token the user's MCData ID. */
+    @Test
+    fun theProvisioningWithMcdata() {
+        val config = ClientConfig.parse(thereWithData().toString())
+        val data = config.mcdata!!
+        assertEquals(dataVisitor to "sip:mcdata@b.test", data.userId to data.psi)
+        assertEquals(ClientConfig.Migration("b.test", dataAlice, 2), data.migration)
+        assertNull(config.mcptt!!.migration!!.withoutMcdata)
+        assertEquals(listOf("sip:g@b.test"), McdataProfile.parse(dataPartnerProfile(listOf("sip:g@b.test"))).groups)
+        val without = ClientConfig.parse(Migration.configuration(home, partner(), tokens(), 3,
+            data = McdataProfile.parse(dataPartnerProfile()).migratablePartners.single()).toString())
+        assertNull(without.mcdata)
+        assertEquals("no MCData ID in the partner system", without.mcptt!!.migration!!.withoutMcdata)
+        // The message store there comes from `partners.b.test`, and is left out with the service.
+        val sip = Migration.overrides(home, "b.test")
+        val store = JsonObject(home + ("partners" to JsonObject(mapOf("b.test" to JsonObject(sip +
+            ("mcdata" to JsonObject(mapOf("msgstore" to JsonPrimitive("https://store.b.test")))))))))
+        fun stored(id: String?) = ClientConfig.parse(Migration.configuration(store, partner(), tokens().copy(mcdataId = id), 3,
+            data = McdataProfile.parse(dataPartnerProfile()).migratablePartners.single()).toString()).mcdata
+        assertEquals("https://store.b.test", stored(dataVisitor)!!.msgstore)
+        assertNull(stored(null))
+        val body = McdataInfo(accessToken = "PARTNER", requestUri = dataAlice, selectedProfileIndex = 2, partnerId = dataVisitor,
+            primaryId = dataAlice, forwardingReason = "migrated", forwardingTarget = dataVisitor)
+        assertEquals(body, McdataInfo.parse(body.encode()))
+    }
+
+    /** TS 24.282 §7A.2.1 and §7A.2.3: a REGISTER of its own, then the PUBLISH; its notification ends MCData only. */
+    @Test
+    fun mcdataThereAndItsEnd() = runBlocking {
+        val cores = CopyOnWriteArrayList<FakeSipCore>()
+        val client = client(cores, thereWithData())
+        waitFor("ready") { client.status.value.phase == "ready" }
+        val core = cores.single()
+        val sent = core.requests.toList()
+        val register = sent.filter(::isMigration)[1]
+        assertEquals(McdataInfo(accessToken = "PARTNER", requestUri = dataAlice, selectedProfileIndex = 2), dataInfo(register))
+        assertTrue(sent.indexOf(register) < sent.indexOfFirst { it.method == "PUBLISH" && dataInfo(it) != null })
+        assertTrue(client.status.value.mcdata.authorised)
+        core.answers.clear()
+        fun notice(primary: String) = McdataInfo(requestType = "migration-service-deauthorization-notification", partnerId = dataVisitor,
+            primaryId = primary).encode()
+        core.message(McdataInfo.CONTENT_TYPE, notice("sip:bob.mcdata@mcx.test"), "sip:mcdata@b.test")
+        assertEquals(403, core.answer().status)
+        core.message(McdataInfo.CONTENT_TYPE, notice(dataAlice), "sip:mcdata@b.test")
+        assertEquals(200, core.answer().status)
+        // §24.2.8: a participant of an ad hoc group who has migrated.
+        val sds = org.openmcx.client.mcdata.McdataService(client)
+        client.handlers.add(sds)
+        core.message(McdataInfo.CONTENT_TYPE, McdataInfo(callingGroupId = "sip:adhoc@b.test", primaryId = "sip:bob.mcdata@b.test",
+            forwardingReason = "migrated", forwardingTarget = "sip:bob@a.test").encode(), "sip:mcdata@b.test")
+        assertEquals(200, core.answer().status)
+        assertEquals(listOf(org.openmcx.client.mcdata.McdataRedirection("sip:adhoc@b.test", "sip:bob.mcdata@b.test", "sip:bob@a.test")),
+            sds.redirections.value)
+        waitFor("MCData ended") { !client.status.value.mcdata.authorised }
+        assertTrue(client.status.value.mcdataMigrationDeauthorised && client.status.value.mcptt.authorised)
+        client.stop()
+    }
+
+    /** MCData alone refused: the user stays there without it and is told. */
+    @Test
+    fun mcdataRefusedThere() = runBlocking {
+        val client = client(CopyOnWriteArrayList(), thereWithData(), statusFor = { r -> if (isMigration(r) && dataInfo(r) != null) 403 else null })
+        waitFor("told") { client.status.value.migrationWithoutMcdata != null }
+        assertTrue(client.status.value.migrationWithoutMcdata!!.startsWith("REGISTER for migration: 403"))
+        waitFor("ready") { client.status.value.phase == "ready" }
+        assertTrue(client.status.value.mcptt.authorised && !client.status.value.mcdata.authorised)
+        client.stop()
+    }
+
     @Test
     fun theLocalOverrideIsAMergePatch() {
         fun json(text: String) = Json.parseToJsonElement(text).jsonObject
@@ -275,10 +356,12 @@ class MigrationTest {
         val got = client.partnerTokens(target, other)
         assertEquals("PARTNER" to visitor, got.accessToken to got.mcpttId)
         assertEquals("https://idms.b.test/token", own.grants.last()["resource"])
-        // Without MCVideo unless its user profile names the partner system; never MCData.
+        // Without MCVideo and MCData unless their user profiles name the partner system.
         assertTrue(other.grants.last()["scope"]!!.let { "ptt" in it && "data" !in it && "video" !in it })
         client.partnerTokens(target, other, video = true)
         assertTrue(other.grants.last()["scope"]!!.let { "ptt" in it && "data" !in it && "video" in it })
+        client.partnerTokens(target, other, data = true)
+        assertTrue(other.grants.last()["scope"]!!.let { "ptt" in it && "data" in it && "video" !in it })
         assertFalse(client.status.value.loggedOff)
         client.stop()
     }

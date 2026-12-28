@@ -94,6 +94,10 @@ class BodySchemaTest {
         McdataInfo(adhocAlert = true, adhocAlertReceived = false, adhocInformation = "a < b", adhocAlertGroup = true),
         // TS 24.282 clause 24.1, annex D.1 <anyExt>: the end-to-end security of an ad hoc group.
         McdataInfo(requestType = "adhoc-group-sds-session", endToEndSecurity = true, preconfiguredGroup = group),
+        // §7A.2.1, §7A.2.3 and §24.2.8.
+        McdataInfo(accessToken = "a.b.c", requestUri = user, selectedProfileIndex = 2),
+        McdataInfo(requestType = "migration-service-deauthorization-notification", partnerId = user, primaryId = user),
+        McdataInfo(requestUri = user, callingGroupId = group, primaryId = user, forwardingReason = "migrated", forwardingTarget = user),
     )
 
     @Test fun mcdataInfo() {

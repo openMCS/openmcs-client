@@ -57,6 +57,7 @@ class FdServiceTest {
         override fun event(text: String) {}
         var alias: String? = null
         override fun aliasInUse() = alias
+        override var protection: McdataProtection? = null
         var availability: Long? = null
         var profileServer: String? = null
         override fun contentServer() = profileServer
@@ -605,5 +606,39 @@ class FdServiceTest {
         fd.send("sip:bob@mcx.test", false, file, metadata.copy(description = "the gate"))
         val plain = FileMetadata.parse(FdSignalling.decode(signalling(peer.sent.last())).metadata!!)
         assertEquals(listOf<Any?>(null, null, "the gate"), listOf(plain.modified, plain.availableUntil, plain.description))
+    }
+
+    /** TS 24.282 §9.2.2.2.1 2)c): the PCK of a file the server refused, at the upload or the request, comes again with the next one. */
+    @Test fun aPckThatWasNotDeliveredIsNotShared() = runTest {
+        val keys = ProtectionFixture()
+        val peer = FakePeer(keys.aliceId).also { it.protection = keys.alice }
+        val files = FakeFiles()
+        val service = service(backgroundScope, peer, files)
+        val (file, metadata) = staged()
+        fun brought() = peer.sent.last().any { it.mediaType == McdataProtection.MIKEY }
+
+        files.status = 413
+        assertEquals(FdState.FAILED, service.send(keys.bobId, false, file, metadata).state)
+        files.status = null
+        peer.answer = { SipResponse(480, "Temporarily Unavailable") }
+        assertEquals(FdState.FAILED, service.send(keys.bobId, false, file, metadata).state)
+        assertTrue(brought())
+        peer.answer = { SipResponse(202, "Accepted") }
+        assertEquals(FdState.SENT, service.send(keys.bobId, false, file, metadata).state)
+        assertTrue(brought())
+        assertEquals(FdState.SENT, service.send(keys.bobId, false, file, metadata).state)
+        assertFalse(brought())
+    }
+
+    /** TS 24.282 §12.2.1.2 2): a notification for a file this service has not sent goes to the media plane, which may have. */
+    @Test fun aNotificationForAMediaPlaneFileIsPassedOn() = runTest {
+        val service = service(backgroundScope, FakePeer(), FakeFiles())
+        val told = mutableListOf<Pair<UUID, String>>()
+        service.onMediaFileNotification = { notice, from -> told += notice.messageId to from; true }
+        val id = UUID.randomUUID()
+        val notice = FdNotification(FdNotificationType.COMPLETED, 1_790_000_000, UUID.randomUUID(), id)
+        service.receive(request(listOf(Part(McdataInfo.CONTENT_TYPE, McdataInfo(callingUserId = "sip:bob@mcx.test").encode().toByteArray()),
+            Part(McdataService.SIGNALLING, notice.encode()))))
+        assertEquals(listOf(id to "sip:bob@mcx.test"), told)
     }
 }

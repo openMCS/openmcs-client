@@ -250,10 +250,9 @@ Rough total: 10 to 14 weeks of work for one developer. Phases 4 and 5 are half o
 ## Out of scope
 
 The same as for the Linux client:
-- off-network;
-- interconnection and migration of MCData.
+- off-network.
 
-Migration of MCPTT and MCVideo to a partner system (TS 24.379 and TS 24.281 §7A.2), out of scope here at first, is done since ([README.md](../README.md#partner-systems)).
+Migration of the three services to a partner system (§7A.2 of TS 24.379, TS 24.281 and TS 24.282), out of scope here at first, is done since ([README.md](../README.md#partner-systems)).
 
 MCVideo pre-established sessions, out of scope here at first, are done since ("Coverage-90").
 

@@ -5,6 +5,7 @@
 package org.openmcx.client.app
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import org.openmcx.client.client.McxClient
 import org.openmcx.client.http.HttpClient
 import org.openmcx.client.mcdata.ClientMediaPeer
@@ -44,7 +45,12 @@ object McdataExtras {
         client.handlers.add(0, ipconn)
         ipcon = ipconn
         // TS 24.282 §23.2.1.3, §23.2.1.4: the participating function's regroup notices (a MESSAGE no other handler takes).
-        val notices = org.openmcx.client.mcdata.McdataRegroups(mcdata.psi) { client.event(it) }
+        val notices = org.openmcx.client.mcdata.McdataRegroups(mcdata.psi, created = { regroup ->
+            // §23.1: the payloads on the regroup are under the GMK of its preconfigured group.
+            if (mcdata.protectPayload) regroup.preconfigured?.let { group ->
+                scope.launch { runCatching { client.mcpttGroupKeyFetch?.invoke(group) }.onFailure { client.event("mcdata regroup: key of $group: ${it.message}") } } }
+        }) { client.event(it) }
+        client.mcdataProtection?.configuredGroup = notices::configuredGroup
         client.handlers.add(notices)
         regroups = notices
         // TS 24.282 §14.2.1: the operational values come from the group document at the GMS (TS 24.481 §6.3.3).
@@ -60,6 +66,10 @@ object McdataExtras {
                 { client.tokens?.accessToken }, { client.event("mcdata: $it") })
         }
     }
+
+    /** TS 24.282 §23.2.1.1, §23.2.1.2, §23.3.1.1: ask for a regroup or its removal. */
+    suspend fun regroup(regroup: org.openmcx.client.mcdata.McdataRegroup) =
+        (regroups ?: throw IllegalStateException("MCData not provisioned")).request(client!!, regroup)
 
     /**
      * TS 24.282 §21.3.2.2: enable or disable the storage of this user's private and group communications (all, or the
