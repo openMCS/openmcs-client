@@ -197,6 +197,15 @@ void Client::mcvideo_ambient_call(const std::string &target, const std::string &
     require_mcvideo_profile("allow-request-locally-initiated-ambient-viewing", "locally initiated ambient viewing call");
   else
     require_mcvideo_profile("allow-request-remote-initiated-ambient-viewing", "remotely initiated ambient viewing call");
+  // TS 33.180 clause 5.2.8.2.5: placed again after a KMS Redirect Response, as mcvideo_private_call.
+  if (!std::exchange(mcvideo_krr_retry_, false)) {
+    mcvideo_krr_count_ = 0;
+    mcvideo_redirect_kms_ = {};
+  }
+  mcvideo_private_retry_ = [this, target, type] {
+    mcvideo_krr_retry_ = true;
+    mcvideo_ambient_call(target, type);
+  };
   // TS 24.281 clause 15.2.2.1: within an established pre-established session, the call is set up by REFER.
   if (mcvideo_pre_usable()) return mcvideo_pre_ambient_call(target, type);
   auto headers = mcvideo_call_headers();
@@ -538,7 +547,11 @@ SipResponse Client::mcvideo_invite(const SipMessage &message) {
   if (replaces_pre) {
     // Step 6): the SDP answer has "the parameters used for the pre-established session": the call takes the session's
     // media; step 9): the session is released once the call is established (mcvideo_call_state).
+    // The call is a session of its own, whose transmission control is a new stream from the server: it keeps the SSRC
+    // of its own, as one used before under the CSK or the servers' SPK is not given out again (RFC 7714 section 8.4).
+    const auto control_ssrc = mcvideo_call_->local.floor_ssrc;
     mcvideo_pre_take_media(*mcvideo_call_);
+    mcvideo_call_->local.floor_ssrc = control_ssrc;
     mcvideo_pre_->replaced_by = message.dialog_id;
     event("mcvideo_pre_session_replace_offered", {{"session", mcvideo_pre_->dialog}, {"by", message.dialog_id}});
   }

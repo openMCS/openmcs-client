@@ -36,6 +36,9 @@ void Client::mcvideo_select_group(const std::string &group, bool affiliate) {
   status_["mcvideo_selected_group"] = group;
   event("mcvideo_group_selected", {{"group", group}, {"previous", previous}, {"affiliated", mcvideo_affiliated_}});
   if (affiliate && !mcvideo_groups_.contains(group) && !interested.contains(group)) mcvideo_affiliate(true, group);
+  // A member removed from the group and taken back asks for its key again.
+  if (mcvideo_affiliated_ && !mcvideo_group_keys_.contains(mcvideo_key_group_of(group)))
+    schedule([this] { mcvideo_key_subscription_.empty() ? mcvideo_subscribe_keys() : mcvideo_update_key_subscriptions(); });
 }
 
 //------------------------------------------------------------------------------

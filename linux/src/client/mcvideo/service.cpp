@@ -163,6 +163,7 @@ SipResponse Client::mcvideo_key_notify(const SipMessage &message) {
     if (const auto held = mcvideo_group_keys_.find(key_group); held != mcvideo_group_keys_.end()) {
       OPENSSL_cleanse(held->second.key.data(), held->second.key.size());
       mcvideo_group_keys_.erase(held);
+      if (status_.contains("mcvideo_group_keys")) status_["mcvideo_group_keys"].erase(key_group);
     }
     if (mcvideo_keys_ && client_rules::group_key_revoked(get_header(message.headers, "Subscription-State")))
       mcvideo_keys_->forget_group(key_group);
@@ -285,7 +286,9 @@ bool Client::mcvideo_use_group_key(const std::string &group) {
       mcvideo_group_keys_.erase(found);
     }
   }
-  if (key_group != mcvideo_key_group_ && !mcvideo_wanted_key_groups_.contains(key_group)) {
+  if (mcvideo_key_subscription_.empty() && key_group == mcvideo_key_group_of(mcvideo_group()))
+    schedule([this] { mcvideo_subscribe_keys(); }); // the selected group's subscription ended: made again
+  else if (key_group != mcvideo_key_group_ && !mcvideo_wanted_key_groups_.contains(key_group)) {
     mcvideo_wanted_key_groups_.insert(key_group);
     schedule([this] { mcvideo_update_key_subscriptions(); });
   }

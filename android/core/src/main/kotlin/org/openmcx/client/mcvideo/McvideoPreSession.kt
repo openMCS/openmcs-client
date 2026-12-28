@@ -436,7 +436,9 @@ class McvideoPreSession internal constructor(private val svc: McvideoService) {
         val (p, l) = media()
         ports = null
         publish()
-        return p to l
+        // The call is a session of its own, whose transmission control is a new stream from the server: an SSRC of its
+        // own, as one used before under the CSK or the servers' SPK is not given out again (RFC 7714 §8.4).
+        return p to l.copy(controlSsrc = McvideoSdp.newSsrc())
     }
 
     /** §6.2.3.1.1 9): the call is accepted, the session it replaces released; made again after the call, if still wanted. */
