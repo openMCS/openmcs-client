@@ -72,6 +72,9 @@ class BodySchemaTest {
         McvideoInfo(requestUri = user, callingGroupId = group, clientId = client, participantCriteria = "a,b", adhocAlertReceived = true,
             respType = "ad-hoc-emergency-alert-participant-criteria-modification"),
         McvideoInfo(requestUri = user, callingGroupId = group, partnerId = user, primaryId = user, forwardingReason = "migrated"),
+        // §22.4.2.1.1 and §7A.2.1.
+        McvideoInfo(requestUri = user, callingUserId = user, callingGroupId = group, forwardingTarget = user, forwardingReason = "migrated"),
+        McvideoInfo(accessToken = "a.b.c", requestUri = user, selectedProfileIndex = 2),
     )
 
     @Test fun mcvideoInfo() {
@@ -160,7 +163,8 @@ class BodySchemaTest {
     @Test fun encryptedBodies() {
         val key = XmlProtection.Key(ByteArray(16) { it.toByte() }, 0x20000001, user)
         val profile = XmlProtection.signallingProfile("mcvideo")
-        val bodies = videoInfos.map { it.encode() } + LocationInfo.reportXml(Report("r1", location = current), LocationService.MCVIDEO) +
+        // The schema's <selected-user-profile-index> has no place for the <EncryptedData> that §7A.2.1 asks for.
+        val bodies = videoInfos.filter { it.selectedProfileIndex == null }.map { it.encode() } + LocationInfo.reportXml(Report("r1", location = current), LocationService.MCVIDEO) +
             ResourceLists.encode(listOf(group)) + Affiliation.publish(McService.MCVIDEO, user, client, listOf(group))
         bodies.forEach { valid("encrypted", XmlProtection.encrypt(it, key, profile)) }
         assertTrue(XmlProtection.encrypt(bodies[0], key, profile).contains("EncryptedData"))

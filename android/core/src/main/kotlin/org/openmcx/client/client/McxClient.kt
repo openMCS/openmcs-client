@@ -202,6 +202,12 @@ data class ClientStatus(
     val migratableSystems: List<String> = emptyList(),
     /** TS 24.379 §7A.2.3: the user's own system no longer counts the user as migrated: logged off in this one. */
     val migrationDeauthorised: Boolean = false,
+    /** As [migratableSystems], of the MCVideo user profile (TS 24.484 §9.3.2.1). */
+    val mcvideoMigratableSystems: List<String> = emptyList(),
+    /** In a partner system: why the user is there without MCVideo; null when it is in service or not used. */
+    val migrationWithoutMcvideo: String? = null,
+    /** TS 24.281 §7A.2.3: as [migrationDeauthorised], for MCVideo: that service has ended here. */
+    val mcvideoMigrationDeauthorised: Boolean = false,
 )
 
 /**
@@ -256,7 +262,7 @@ class McxClient(
     private val session: Tokens? = null,
 ) {
     val scope = CoroutineScope(parent.coroutineContext + SupervisorJob())
-    private val _status = MutableStateFlow(ClientStatus())
+    private val _status = MutableStateFlow(ClientStatus(migrationWithoutMcvideo = config.mcptt?.migration?.withoutMcvideo))
     val status: StateFlow<ClientStatus> = _status
 
     val ua = UserAgent(scope, UaIdentity(config.sip.publicUserId, config.sip.privateUserId, config.sip.password,
@@ -826,6 +832,7 @@ class McxClient(
         affiliationEtags.clear()
         dropCsks()
         admitted = false
+        videoAdmitted = false
         // The SIP de-REGISTER ends likewise with its final response or at Timer F (RFC 3261 §17.1.2.2).
         val deregistered = runCatching { deregister() }.getOrNull()
         event("SIP de-REGISTER (REGISTER Expires 0): $deregistered")
@@ -844,7 +851,7 @@ class McxClient(
         if (!loggedOff) throw IllegalStateException("not logged off")
         loggedOff = false
         _status.update { it.copy(loggedOff = false, logOff = emptyMap(), deregistered = null, networkDeregistered = null,
-            migrationDeauthorised = false) }
+            migrationDeauthorised = false, mcvideoMigrationDeauthorised = false) }
         event("logging on")
         storeSession()
         logOnRequest.complete(Unit)
@@ -1756,6 +1763,7 @@ class McxClient(
         dropCsks()
         for (service in McService.entries) updateService(service) { ServiceState() }
         admitted = false
+        videoAdmitted = false
     }
 
     // Migration (TS 24.379 §7A.2, TS 33.180 §5.1.4.2), as the Linux client's core/migration.cpp.
@@ -1765,6 +1773,8 @@ class McxClient(
 
     /** The partner system authorised the user, since the last log-off: no REGISTER for migration is due. */
     @Volatile private var admitted = false
+    /** The same for MCVideo (TS 24.281 §7A.2.1), which has a REGISTER of its own after MCPTT's. */
+    @Volatile private var videoAdmitted = false
     private val _refusal = CompletableDeferred<String>()
     /** Completed with the reason when the partner system does not admit the user: the app then returns to the user's own. */
     val refusal: Deferred<String> get() = _refusal
@@ -1782,16 +1792,18 @@ class McxClient(
 
     /**
      * TS 33.180 §5.1.4.2: a security token of the user's own IdMS for the partner's, and with it the partner's tokens,
-     * for MCPTT only; [http] reaches the partner's IdMS. The user is still in their own system.
+     * for MCPTT and, with [video], MCVideo; [http] reaches the partner's IdMS. The user is still in their own system.
      */
-    suspend fun partnerTokens(partner: MigratablePartner, http: HttpClient): Tokens {
+    suspend fun partnerTokens(partner: MigratablePartner, http: HttpClient, video: Boolean = false): Tokens {
+        val services = listOfNotNull("ptt", "video".takeIf { video })
         val there = IdmsClient(http, partner.issuer, partner.clientId, config.idms.redirectUri,
-            IdmsClient.scope(listOf("ptt"), if (config.security == null) emptyList() else listOf("ptt")), clock)
+            IdmsClient.scope(services, if (config.security == null) emptyList() else services), clock)
         return there.partnerTokens(idms.securityToken(requireToken(), "${partner.issuer}/token"))
     }
 
     /** [authorise], in a partner system after the REGISTER for migration; there a refusal ends the attempts ([refusal]). */
     private suspend fun admit(service: McService): Boolean {
+        if (service == McService.MCVIDEO && config.mcvideo?.migration != null && !videoAdmitted) return admitVideo()
         if (migration == null || service != McService.MCPTT || admitted) return authorise(service)
         if (notStarted(service) == null) registerForMigration()
         try {
@@ -1803,33 +1815,59 @@ class McxClient(
     }
 
     /**
-     * TS 24.379 §7A.2.1: the REGISTER for migration service authorisation: the partner IdMS's access token, the user's
-     * MCPTT ID in their own system and the index of the profile selected there, with the CSK when protection is used
+     * TS 24.281 §7A.2.1: as [admit], for MCVideo: a refusal leaves the user in the partner system with MCPTT alone, who is
+     * told why ([ClientStatus.migrationWithoutMcvideo]); it is tried again as any service ([retryService]).
+     */
+    private suspend fun admitVideo(): Boolean {
+        val service = McService.MCVIDEO
+        if (_status.value.mcvideoMigrationDeauthorised) return false
+        try {
+            if (notStarted(service) == null) registerForMigration(service)
+            return authorise(service).also { if (it) {
+                videoAdmitted = true
+                _status.update { s -> s.copy(migrationWithoutMcvideo = null) }
+            } }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val reason = if (e is AuthorisationRefused) "service authorization: ${e.status}" + (e.warning?.let { " ($it)" } ?: "") else e.message ?: "$e"
+            event("migration without MCVideo: $reason")
+            _status.update { it.copy(migrationWithoutMcvideo = reason) }
+            throw e
+        }
+    }
+
+    /**
+     * TS 24.379 §7A.2.1 and TS 24.281 §7A.2.1: the REGISTER for migration service authorisation: the partner IdMS's access token, the user's
+     * MCPTT or MCVideo ID in their own system and the index of the profile selected there, with the CSK when protection is used
      * (encrypted and signed under it, [SignallingProtection]). The service authorisation that follows (§7.2.2) waits in
      * the server for the user's own system, and carries a CSK of its own (an I_MESSAGE is accepted once).
      */
-    private suspend fun registerForMigration() {
-        val migration = migration ?: return
+    private suspend fun registerForMigration(service: McService = McService.MCPTT) {
+        val video = service == McService.MCVIDEO
+        val migration = (if (video) config.mcvideo?.migration else migration) ?: return
         if (imsAka != null) {
             // The registrar's reregistrations carry no body ([authorisesByRegister]).
-            notAdmitted("registration: migration needs SIP digest, not IMS AKA")
+            if (!video) notAdmitted("registration: migration needs SIP digest, not IMS AKA")
             throw IllegalStateException("no REGISTER for migration with IMS AKA")
         }
         setPhase("registering-for-migration")
-        val service = McService.MCPTT
         val token = requireToken()
         dropCsk(service)
         if (keyed(service)) provisionKeys(service, token)
-        val info = McpttInfo(accessToken = token, requestUri = migration.primaryId, selectedProfileIndex = migration.profileIndex)
-        val (request, response) = sendRegister(registerExpires(), listOfNotNull(Part(McpttInfo.CONTENT_TYPE, info.encode().toByteArray()),
+        val info = if (video) Part(McvideoInfo.CONTENT_TYPE, McvideoInfo(accessToken = token, requestUri = migration.primaryId,
+                selectedProfileIndex = migration.profileIndex).encode().toByteArray())
+            else Part(McpttInfo.CONTENT_TYPE, McpttInfo(accessToken = token, requestUri = migration.primaryId,
+                selectedProfileIndex = migration.profileIndex).encode().toByteArray())
+        val (request, response) = sendRegister(registerExpires(), listOfNotNull(info,
             cskUploads[service]?.let { Part("application/mikey", it.toByteArray()) }))
         dropCsk(service)
         if (!response.isSuccess) {
-            notAdmitted("registration: ${response.status} ${response.reason}")
+            if (!video) notAdmitted("registration: ${response.status} ${response.reason}")
             throw IllegalStateException("REGISTER for migration: ${response.status} ${response.reason}")
         }
         registered(request, response, registerExpires())
-        event("registered for migration to ${migration.domain}")
+        event("registered for migration to ${migration.domain} (${service.name})")
     }
 
     private fun dropCsk(service: McService) { csks.remove(service); cskUploads.remove(service) }
@@ -1839,6 +1877,7 @@ class McxClient(
      * for example): the client is deauthorised here, and logs off. 403 when it names someone else. False: another MESSAGE.
      */
     private suspend fun migrationDeauthorisation(tx: ServerTransaction): Boolean {
+        if (videoMigrationDeauthorisation(tx)) return true
         val info = Multipart.parse(tx.request.contentType, tx.request.body).firstOrNull { it.mediaType == McpttInfo.CONTENT_TYPE }
             ?.let { runCatching { McpttInfo.parse(it.text) }.getOrNull() }
         if (info?.reqType != MIGRATION_DEAUTHORISATION) return false
@@ -1853,6 +1892,36 @@ class McxClient(
         scope.launch { if (!loggedOff) runCatching { logOff() }.onFailure { event("log-off: ${it.message}") } }
         return true
     }
+
+    /** TS 24.281 §7A.2.3: the same for MCVideo: that service ends here; MCPTT has a notification of its own. */
+    private suspend fun videoMigrationDeauthorisation(tx: ServerTransaction): Boolean {
+        val info = Multipart.parse(tx.request.contentType, tx.request.body).firstOrNull { it.mediaType == McvideoInfo.CONTENT_TYPE }
+            ?.let { runCatching { McvideoInfo.parse(it.text) }.getOrNull() }
+        if (info?.reqType?.trim() != MIGRATION_DEAUTHORISATION) return false
+        val migration = config.mcvideo?.migration
+        if (migration == null || info.partnerId != config.mcvideo?.userId || info.primaryId != migration.primaryId) {
+            tx.respond(403)
+            return true
+        }
+        tx.respond(200)
+        event("deauthorised from MCVideo migration service by the user's own system")
+        videoAdmitted = false
+        _status.update { it.copy(mcvideoMigrationDeauthorised = true) }
+        scope.launch {
+            if (loggedOff) return@launch
+            videoService?.leaveCalls()
+            authEtags.remove(McService.MCVIDEO); affiliationEtags.remove(McService.MCVIDEO)
+            updateService(McService.MCVIDEO) { ServiceState(refused = "MCVIDEO not authorised: the user's own system ended the migration") }
+        }
+        return true
+    }
+
+    private val videoService get() = handlers.filterIsInstance<org.openmcx.client.mcvideo.McvideoService>().firstOrNull()
+
+    /** The partner system [domain] of the MCVideo user profile, or null: the user migrates without MCVideo. */
+    fun videoMigratablePartner(domain: String): MigratablePartner? = videoService?.profile?.migratablePartners?.firstOrNull { it.domain == domain }
+
+    internal fun videoMigratable(partners: List<MigratablePartner>) = _status.update { it.copy(mcvideoMigratableSystems = partners.map { p -> p.domain }) }
 
     // Service authorisation: PUBLISH poc-settings (TS 24.379 §7.2.2, TS 24.282 §7.2.2).
 
@@ -2574,8 +2643,12 @@ class McxClient(
         // service authorisation), next to the affiliation.
         if (service == McService.MCPTT)
             scope.launch { runCatching { subscribeDocuments() }.onFailure { event("document subscriptions: ${it.message}") } }
+        // In a partner system the MCVideo groups are those of the user profile there, read once authorised.
+        val away = service == McService.MCVIDEO && config.mcvideo?.migration != null
+        if (away && videoService?.profile == null) videoService?.readProfile()
+        val wanted = if (away) wantedGroups(service) else groups
         subscribe(service)
-        if (groups.isNotEmpty()) affiliate(service, groups)
+        if (wanted.isNotEmpty()) affiliate(service, wanted)
         bindingsLost -= service
         // §9A.2.1.1: the status determination of the aliases this user may use, before any status change.
         val channel = aliasChannels[service]
@@ -2746,7 +2819,9 @@ class McxClient(
     fun baseGroups(service: McService): List<String> = when (service) {
         McService.MCPTT -> config.mcptt?.groups.orEmpty().ifEmpty { profile?.groups ?: emptyList() }
         McService.MCDATA -> config.mcdata?.groups.orEmpty()
-        McService.MCVIDEO -> config.mcvideo?.groups.orEmpty()
+        // In a partner system, whose groups no provisioning names, those of the MCVideo user profile there.
+        McService.MCVIDEO -> config.mcvideo?.let { video ->
+            video.groups.ifEmpty { if (video.migration != null) videoService?.profile?.groups.orEmpty() else emptyList() } }.orEmpty()
     }.distinct()
 
     /**

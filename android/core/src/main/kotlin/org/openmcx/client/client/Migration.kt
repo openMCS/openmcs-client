@@ -16,8 +16,9 @@ import org.openmcx.client.idms.StoredSession
 import org.openmcx.client.idms.Tokens
 
 /**
- * Migration of the MCPTT user to a partner system (TS 24.379 §7A.2, TS 23.280 §10.6.3): the client's provisioning
- * there, as the Linux client's core/migration.cpp. MCPTT only: TS 24.379 §7A has no MCVideo or MCData part.
+ * Migration of the user to a partner system (TS 24.379 §7A.2, TS 24.281 §7A.2, TS 23.280 §10.6.3): the client's
+ * provisioning there, as the Linux client's core/migration.cpp. The user migrates with MCPTT and MCVideo at once, or with
+ * MCPTT alone when MCVideo is not permitted; MCData is not used there.
  */
 object Migration {
     /** The members of the provisioning that belong to the user's own system and have no place in a partner's. */
@@ -25,6 +26,7 @@ object Migration {
     private val OWN_SIP = listOf("ims_aka_pcscf")
     private val OWN_MCPTT = listOf("groups", "profile_index", "functional_aliases", "adhoc_security_groups", "cms_subscription_psi",
         "gms_subscription_psi", "authorise_by_register", "floor_priority")
+    private val OWN_MCVIDEO = listOf("groups", "chat_groups", "functional_aliases", "adhoc_security_groups", "priority")
     private val OWN_SECURITY = listOf("kms_id", "kms_via_proxy")
 
     /** Whether [domain] is a domain name: the app names a partner system's files and Keystore entry after it. */
@@ -35,9 +37,11 @@ object Migration {
      * 24.484 §7.2.2.7), the user's identities there from the ID token ([tokens]), the groups of the user profile there,
      * and what no document gives (the SIP core's address, the SIP credential) from `partners.<domain>` of the
      * user's own provisioning [home], a JSON merge patch (RFC 7396). [profileIndex]: the "user-profile-index" of the
-     * user profile selected in the user's own system.
+     * user profile selected in the user's own system. [video] and [videoProfileIndex]: the same of the MCVideo user
+     * profile, null when it does not name the partner system.
      */
-    fun configuration(home: JsonObject, partner: MigratablePartner, tokens: Tokens, profileIndex: Int): JsonObject {
+    fun configuration(home: JsonObject, partner: MigratablePartner, tokens: Tokens, profileIndex: Int, video: MigratablePartner? = null,
+                      videoProfileIndex: Int = 1): JsonObject {
         val ue = partner.configuration
         fun address(name: String) = ue.addresses[name].orEmpty()
         val user = tokens.mcpttId ?: throw ConfigError("the partner system's ID token names no MCPTT ID")
@@ -54,12 +58,29 @@ object Migration {
         }
         next.text("cms", address("CMS-XCAP-root-URI"))
         next.text("gms", address("GMS-XCAP-root-URI"))
+        val mcvideo = home["mcvideo"] as? JsonObject
+        val videoPsi = video?.configuration?.servers?.get("mcvideo")
+        val withoutVideo = when {
+            mcvideo == null -> null
+            videoPsi.isNullOrEmpty() -> "the MCVideo user profile does not allow it"
+            tokens.mcvideoId == null -> "no MCVideo ID in the partner system"
+            else -> null
+        }
+        if (mcvideo != null && withoutVideo == null) next.section("mcvideo", mcvideo - OWN_MCVIDEO.toSet()) {
+            text("user_id", tokens.mcvideoId!!)
+            text("psi", videoPsi!!)
+            put("migration", buildJsonObject {
+                put("domain", JsonPrimitive(partner.domain))
+                put("primary_id", mcvideo["user_id"] ?: throw ConfigError("missing user_id")); put("profile_index", JsonPrimitive(videoProfileIndex))
+            })
+        }
         next.section("mcptt", mcptt - OWN_MCPTT.toSet()) {
             text("user_id", user)
             text("psi", ue.servers["mcptt"] ?: throw ConfigError("the partner system's configuration is incomplete"))
             address("GMS-URI").takeIf { it.isNotEmpty() }?.let { text("gms_subscription_psi", it) }
             put("migration", buildJsonObject {
                 put("domain", JsonPrimitive(partner.domain)); put("primary_id", JsonPrimitive(primary)); put("profile_index", JsonPrimitive(profileIndex))
+                withoutVideo?.let { put("without_mcvideo", JsonPrimitive(it)) }
             })
         }
         (home["security"] as? JsonObject)?.let { security ->

@@ -598,6 +598,11 @@ void Client::read_mcvideo_profile() {
   // TS 24.281 clauses 8.2.1.7.2 and 8.2.1.2: the affiliation rules of the <MCVideoGroupInfo> elements
   // (mcvideo/location_rules.cpp).
   take_mcvideo_profile_rules(response.body);
+  take_migratable_partners(response.body, "mcvideo");
+  // In a partner system (core/migration.cpp), as group_from_profile.
+  if (const auto &groups = profile.groups; cfg_["mcvideo"].value("group_from_profile", false) && !groups.empty() &&
+                                           std::ranges::find(groups, cfg_["mcvideo"].value("group_id", "")) == groups.end())
+    cfg_["mcvideo"]["group_id"] = groups.front();
   // TS 24.281 clause 9.2.4.2.1 1): the users whose selected group this user may change, the <entry> elements of the
   // <RemoteGroupSelectionURIList> of the MCVideo user profile (TS 24.484 clause 9.3.2).
   mcvideo_profile_["remote_selection_targets"] =
@@ -671,6 +676,8 @@ void Client::run() {
   // The system the user is in: that of a migration, or empty for the user's own (core/migration.cpp).
   status_["migrated_to"] = migrating() ? cfg_["mcptt"]["migration"]["domain"] : Json("");
   if (cfg_.contains("migration_error")) status_["migration_error"] = cfg_["migration_error"];
+  if (migrating() && cfg_["mcptt"]["migration"].contains("without_mcvideo"))
+    mcvideo_migration_failed(cfg_["mcptt"]["migration"]["without_mcvideo"]);
   cfg_.erase("migration_error");
   sip_.start();
   register_and_authorize();

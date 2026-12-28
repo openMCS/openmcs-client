@@ -34,6 +34,8 @@ data class McvideoProfile(
     val remoteSelectionTargets: List<String> = emptyList(),
     /** TS 24.484 §9.3.2.7: the <LocationUserProfileURI> of <Common>, the location user configuration data document (§7.4.1.2). */
     val locationUserProfileUri: String? = null,
+    /** <MigratablePartnerMCVideoSystemInfo>: the partner systems the user may migrate to with MCVideo; none when unreadable. */
+    val migratablePartners: List<org.openmcx.client.documents.MigratablePartner> = emptyList(),
 ) {
     /** TS 24.484 §9.3.2.3 EntryType: the "entry-info" of an <entry> and its <uri-entry> (absent for a choice naming no target). */
     data class TargetEntry(val entryInfo: String, val uri: String?)
@@ -97,7 +99,8 @@ data class McvideoProfile(
                 actions = rights(root), targets = targets,
                 remoteSelectionTargets = root.kids("OnNetwork").flatMap { it.kids("RemoteGroupSelectionURIList") }
                     .flatMap { it.kids("entry") }.mapNotNull { it.uriEntry() }.distinct(),
-                locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root))
+                locationUserProfileUri = org.openmcx.client.documents.LocationUserConfig.profileUri(root),
+                migratablePartners = runCatching { org.openmcx.client.documents.MigratablePartner.ofProfile(root, video = true) }.getOrDefault(emptyList()))
         }
 
         /**

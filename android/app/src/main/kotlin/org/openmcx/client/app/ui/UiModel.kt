@@ -244,6 +244,8 @@ data class UiState(
     val attachment: PendingItem? = null,
     /** MCVideo groups (video recordings are offered when there are any). */
     val videoGroups: List<String> = emptyList(),
+    /** In a partner system: MCVideo is used there too (TS 24.281 §7A). */
+    val videoAway: Boolean = false,
     /** The emergency alert: the group it goes to (the selected one), the services it can go through, in order. */
     val alertGroup: String? = null,
     val alertServices: List<String> = emptyList(),
@@ -625,7 +627,9 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         migratedTo = client.migration?.domain,
         migratableSystems = status.migratableSystems,
         migrationNote = if (status.migrationDeauthorised) "Your own system ended the stay here: return to it to be in service again."
-            else Engine.migrationError.value.ifEmpty { null }?.let { "The partner system did not admit you: $it" },
+            else if (status.mcvideoMigrationDeauthorised) "Your own system ended the stay here for video."
+            else status.migrationWithoutMcvideo?.let { "No video in this system: $it" }
+                ?: Engine.migrationError.value.ifEmpty { null }?.let { "The partner system did not admit you: $it" },
         identities = client.config.let { c ->
             listOfNotNull(
                 "SIP identity" to c.sip.publicUserId,
@@ -667,7 +671,8 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         filesEnabled = Engine.fd != null,
         videoChatGroups = client.config.mcvideo?.chatGroups ?: emptyList(),
         videoRecordings = Engine.mcvideo?.recordings?.value ?: emptyList(),
-        videoGroups = client.config.mcvideo?.groups ?: emptyList(),
+        videoGroups = client.baseGroups(org.openmcx.client.body.McService.MCVIDEO),
+        videoAway = client.config.mcvideo?.migration != null,
         alertGroup = Engine.selectedGroup.value,
         alertServices = Engine.alerts?.services()?.map(AlertCenter::label) ?: emptyList(),
         ownAlert = Engine.alerts?.own()?.keys?.sortedBy { it.ordinal }?.map(AlertCenter::label) ?: emptyList(),

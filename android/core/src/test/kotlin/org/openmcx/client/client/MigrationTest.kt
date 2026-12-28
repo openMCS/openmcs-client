@@ -22,6 +22,7 @@ import org.openmcx.client.body.Multipart
 import org.openmcx.client.documents.UserProfile
 import org.openmcx.client.documents.partnerEntry
 import org.openmcx.client.documents.partnerProfile
+import org.openmcx.client.documents.videoPartnerProfile
 import org.openmcx.client.http.HttpClient
 import org.openmcx.client.http.HttpResponse
 import org.openmcx.client.idms.FakeIdms
@@ -29,6 +30,8 @@ import org.openmcx.client.idms.StoredSession
 import org.openmcx.client.idms.Tokens
 import org.openmcx.client.mcptt.McpttInfo
 import org.openmcx.client.mcptt.McpttService
+import org.openmcx.client.mcvideo.McvideoInfo
+import org.openmcx.client.mcvideo.McvideoProfile
 import org.openmcx.client.media.AmrWb
 import org.openmcx.client.media.AudioDevices
 import org.openmcx.client.media.AudioSink
@@ -46,6 +49,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 class MigrationTest {
     private val visitor = "sip:visitor.mcptt@b.test"
     private val alice = "sip:alice.mcptt@mcx.test"
+    private val videoVisitor = "sip:visitor.mcvideo@b.test"
+    private val videoAlice = "sip:alice.mcvideo@mcx.test"
 
     private val home = Json.parseToJsonElement("""{
         "name": "client-a", "domain": "mcx.test", "client_id": "urn:uuid:1",
@@ -71,6 +76,10 @@ class MigrationTest {
 
     private fun partner(entry: String = partnerEntry()) = UserProfile.parse(partnerProfile(entry)).migratablePartners.single()
     private fun there(home: JsonObject = this.home) = Migration.configuration(home, partner(), tokens(), 3)
+
+    /** The provisioning of a user who migrates with MCVideo too. */
+    private fun thereWithVideo() = Migration.configuration(home, partner(), tokens().copy(mcvideoId = videoVisitor), 3,
+        McvideoProfile.parse(videoPartnerProfile()).migratablePartners.single(), 2)
 
     private val noHttp = object : HttpClient {
         override suspend fun request(method: String, url: String, headers: Map<String, String>, body: ByteArray?) =
@@ -107,6 +116,8 @@ class MigrationTest {
 
     private fun info(request: SipRequest) = McpttInfo.parse(Multipart.parse(request.contentType, request.body).first { it.mediaType == McpttInfo.CONTENT_TYPE }.text)
     private fun isMigration(request: SipRequest) = request.method == "REGISTER" && request.body.isNotEmpty()
+    private fun videoInfo(request: SipRequest) = Multipart.parse(request.contentType, request.body)
+        .firstOrNull { it.mediaType == McvideoInfo.CONTENT_TYPE }?.let { McvideoInfo.parse(it.text) }
 
     @Test
     fun theProvisioningInThePartnerSystem() {
@@ -126,12 +137,90 @@ class MigrationTest {
         assertEquals(visitor to "sip:mcptt@b.test", mcptt.userId to mcptt.psi)
         assertTrue(mcptt.groups.isEmpty())
         assertEquals("sip:gms@b.test", mcptt.gmsSubscriptionPsi)
-        assertEquals(ClientConfig.Migration("b.test", alice, 3), mcptt.migration)
+        assertEquals(ClientConfig.Migration("b.test", alice, 3, "the MCVideo user profile does not allow it"), mcptt.migration)
         // Nothing of the user's own system goes along: no password, no other partner, no address override.
         val text = there().toString()
         for (own in listOf("secret", "\"partners\"", "10.0.0.2", "10.0.0.1", "proxy.mcx.test", "https://lms")) assertFalse(own, own in text)
         assertEquals("""{"idms.b.test":"10.1.0.2"}""", there()["endpoints"].toString())
         assertNull(ClientConfig.parse(home.toString()).mcptt!!.migration)
+    }
+
+    /** TS 24.281 §7A: MCVideo there too when its user profile names the partner system and the ID token the user's MCVideo ID. */
+    @Test
+    fun theProvisioningWithMcvideo() {
+        val config = ClientConfig.parse(thereWithVideo().toString())
+        val video = config.mcvideo!!
+        assertEquals(videoVisitor to "sip:mcvideo@b.test", video.userId to video.psi)
+        assertTrue(video.groups.isEmpty())
+        assertEquals(ClientConfig.Migration("b.test", videoAlice, 2), video.migration)
+        assertEquals(ClientConfig.Migration("b.test", alice, 3), config.mcptt!!.migration)
+        val without = ClientConfig.parse(Migration.configuration(home, partner(), tokens(), 3,
+            McvideoProfile.parse(videoPartnerProfile()).migratablePartners.single()).toString())
+        assertNull(without.mcvideo)
+        assertEquals("no MCVideo ID in the partner system", without.mcptt!!.migration!!.withoutMcvideo)
+    }
+
+    @Test
+    fun theInfoBodyOfMcvideo() {
+        val register = McvideoInfo(accessToken = "PARTNER", requestUri = videoAlice, selectedProfileIndex = 2)
+        assertEquals(register, McvideoInfo.parse(register.encode()))
+        assertEquals(videoVisitor, McvideoInfo.parse(McvideoInfo(requestUri = videoAlice, forwardingTarget = videoVisitor).encode()).forwardingTarget)
+    }
+
+    /** TS 24.281 §7A.2.1: a REGISTER of its own after MCPTT's authorisation, in the same registration, then the PUBLISH. */
+    @Test
+    fun registerForMcvideoAfterMcptt() = runBlocking {
+        val cores = CopyOnWriteArrayList<FakeSipCore>()
+        val client = client(cores, thereWithVideo())
+        waitFor("ready") { client.status.value.phase == "ready" }
+        val sent = cores.single().requests.toList()
+        val (mcptt, video) = sent.filter(::isMigration)
+        assertEquals(alice, info(mcptt).requestUri)
+        assertEquals(McvideoInfo(accessToken = "PARTNER", requestUri = videoAlice, selectedProfileIndex = 2), videoInfo(video))
+        assertEquals(mcptt.callId, video.callId)
+        val publishes = sent.filter { it.method == "PUBLISH" && it.headers["Event"] == "poc-settings" }
+        assertTrue(sent.indexOf(publishes[0]) < sent.indexOf(video) && sent.indexOf(video) < sent.indexOf(publishes[1]))
+        assertTrue(client.status.value.mcvideo.authorised)
+        assertNull(client.status.value.migrationWithoutMcvideo)
+        client.stop()
+    }
+
+    /** MCVideo alone refused: the user stays there with MCPTT and is told. */
+    @Test
+    fun mcvideoRefusedThere() = runBlocking {
+        for ((refused, reason) in listOf<Pair<(SipRequest) -> Int?, String>>(
+                { r: SipRequest -> if (isMigration(r) && videoInfo(r) != null) 403 else null } to "REGISTER for migration: 403",
+                { r: SipRequest -> if (r.method == "PUBLISH" && videoInfo(r) != null) 403 else null } to "service authorization: 403")) {
+            val client = client(CopyOnWriteArrayList(), thereWithVideo(), statusFor = refused)
+            waitFor("told") { client.status.value.migrationWithoutMcvideo != null }
+            assertTrue(client.status.value.migrationWithoutMcvideo, client.status.value.migrationWithoutMcvideo!!.startsWith(reason))
+            waitFor("ready") { client.status.value.phase == "ready" }
+            assertTrue(client.status.value.mcptt.authorised)
+            assertFalse(client.status.value.mcvideo.authorised)
+            assertFalse(client.refusal.isCompleted)
+            client.stop()
+        }
+    }
+
+    /** TS 24.281 §7A.2.3: MCVideo's notification ends that service only. */
+    @Test
+    fun mcvideoDeauthorisedByTheOwnSystem() = runBlocking {
+        val cores = CopyOnWriteArrayList<FakeSipCore>()
+        val client = client(cores, thereWithVideo())
+        waitFor("ready") { client.status.value.phase == "ready" }
+        val core = cores.single()
+        core.answers.clear()
+        fun notice(primary: String) = McvideoInfo(reqType = "migration-service-deauthorization-notification", partnerId = videoVisitor,
+            primaryId = primary).encode()
+        core.message(McvideoInfo.CONTENT_TYPE, notice("sip:bob.mcvideo@mcx.test"), "sip:mcvideo@b.test")
+        assertEquals(403, core.answer().status)
+        core.message(McvideoInfo.CONTENT_TYPE, notice(videoAlice), "sip:mcvideo@b.test")
+        assertEquals(200, core.answer().status)
+        waitFor("MCVideo ended") { !client.status.value.mcvideo.authorised }
+        assertTrue(client.status.value.mcvideoMigrationDeauthorised)
+        assertTrue(client.status.value.mcptt.authorised)
+        assertFalse(client.status.value.loggedOff)
+        client.stop()
     }
 
     @Test
@@ -186,8 +275,10 @@ class MigrationTest {
         val got = client.partnerTokens(target, other)
         assertEquals("PARTNER" to visitor, got.accessToken to got.mcpttId)
         assertEquals("https://idms.b.test/token", own.grants.last()["resource"])
-        // MCPTT only (TS 24.379 §7A).
+        // Without MCVideo unless its user profile names the partner system; never MCData.
         assertTrue(other.grants.last()["scope"]!!.let { "ptt" in it && "data" !in it && "video" !in it })
+        client.partnerTokens(target, other, video = true)
+        assertTrue(other.grants.last()["scope"]!!.let { "ptt" in it && "data" !in it && "video" in it })
         assertFalse(client.status.value.loggedOff)
         client.stop()
     }

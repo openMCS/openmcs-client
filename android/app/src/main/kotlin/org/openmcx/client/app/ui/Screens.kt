@@ -542,7 +542,7 @@ private fun CurrentSystem(state: UiState, actions: UiActions) {
         AlertDialog(
             onDismissRequest = { chosen = null },
             title = { Text("Migrate to $domain?") },
-            text = { Text("You log off here and are in service in $domain, for MCPTT calls only: no video and no messages until you return.") },
+            text = { Text("You log off here and are in service in $domain, for calls, and video when $domain admits you to it: no messages until you return.") },
             confirmButton = { TextButton(onClick = { chosen = null; actions.migrate(domain) }, modifier = Modifier.testTag(Tags.MIGRATE_CONFIRM)) { Text("Migrate") } },
             dismissButton = { TextButton(onClick = { chosen = null }) { Text("Cancel") } },
         )
@@ -551,7 +551,7 @@ private fun CurrentSystem(state: UiState, actions: UiActions) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("MCPTT system")
-                Text(state.migratedTo?.let { "Partner system $it (calls only)" } ?: "Your own system",
+                Text(state.migratedTo?.let { "Partner system $it (${if (state.videoAway) "calls and video" else "calls only"})" } ?: "Your own system",
                     style = MaterialTheme.typography.bodySmall, color = Mcx.Muted, modifier = Modifier.testTag(Tags.SYSTEM))
             }
             if (state.migratedTo != null) Button(onClick = actions::returnHome, modifier = Modifier.testTag(Tags.RETURN_HOME)) { Text("Return") }

@@ -25,6 +25,17 @@ data class VideoRegroup(val action: String, val uri: String, val preconfigured: 
     val userRegroup: Boolean get() = users.isNotEmpty()
 
     companion object {
+        /**
+         * TS 33.180 §7.3.11, §7.3.12 and TS 24.581 §13.3.3, as an MCPTT call ([org.openmcx.client.mcptt.Regroup.callKeyGroup]):
+         * the group whose GMK keys a call on [group]: for a regroup its preconfigured group (a temporary group is its own);
+         * for a constituent group of one the same GMK, once [held]; else the group's own.
+         */
+        fun callKeyGroup(group: String, regroups: Map<String, VideoRegroup>, held: (String) -> Boolean): String {
+            fun keyGroup(uri: String) = regroups[uri]?.preconfigured?.trim()?.takeIf { it.isNotEmpty() } ?: uri
+            return keyGroup(group).takeIf { it != group }
+                ?: regroups.values.filter { group in it.groups }.map { keyGroup(it.uri) }.firstOrNull(held) ?: group
+        }
+
         const val NAMESPACE = "urn:3gpp:ns:preconfiguredRegroup:1.0"
         const val CONTENT_TYPE = "application/vnd.3gpp.mcvideo-regroup+xml"
 
@@ -53,6 +64,9 @@ class McvideoRegroups(private val psi: () -> String, private val event: (String)
     /** The regroups notified created and not removed since, by identity: this client is affiliated with them (4)). */
     val regroups: StateFlow<Map<String, VideoRegroup>> = _regroups
 
+    /** Called when a regroup was notified created (its identity's key group to be held) or removed. */
+    var changed: (VideoRegroup) -> Unit = {}
+
     /** §21.2.1.3, §21.2.1.4: a regroup notice; false for any other MESSAGE. */
     suspend fun handle(tx: ServerTransaction): Boolean {
         val request = tx.request
@@ -66,6 +80,7 @@ class McvideoRegroups(private val psi: () -> String, private val event: (String)
         // 3), 4): stored, then 2): 200 (OK).
         _regroups.update { if (regroup.action == "create") it + (regroup.uri to regroup) else it - regroup.uri }
         tx.respond(200)
+        changed(regroup)
         // 1): the user told.
         event("regroup ${regroup.action} ${regroup.uri}" + (regroup.preconfigured?.let { " of $it" } ?: "") +
             (if (regroup.groups.isNotEmpty()) " groups ${regroup.groups}" else "") + (if (regroup.users.isNotEmpty()) " users ${regroup.users}" else ""))

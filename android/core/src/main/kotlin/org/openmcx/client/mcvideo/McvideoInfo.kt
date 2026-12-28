@@ -91,6 +91,12 @@ data class McvideoInfo(
     val forwardingReason: String? = null,
     val partnerId: String? = null,
     val primaryId: String? = null,
+    /**
+     * In `<anyExt>`: to the user who invites one who has migrated (§22.4.2.1.1), the invited user's ID in the partner
+     * system; and, in the REGISTER for migration (§7A.2.1), the index of the user profile selected in the user's own system.
+     */
+    val forwardingTarget: String? = null,
+    val selectedProfileIndex: Int? = null,
 ) {
     fun encode(): String = Xml.document("mcvideoinfo", NAMESPACE) {
         element("mcvideo-Params") {
@@ -113,7 +119,8 @@ data class McvideoInfo(
                 functionalAlias != null || calledFunctionalAlias != null || callToFunctionalAlias != null || reqType != null ||
                 endToEndSecurity != null || preconfiguredGroupId != null || requestType != null || responseType != null || releaseReason != null ||
                 binding != null || bindingAlias != null || unbindingAlias != null || affiliationRequired != null || groupChangeOutcome != null ||
-                respType != null || forwardingReason != null || partnerId != null || primaryId != null) element("anyExt") {
+                respType != null || forwardingReason != null || partnerId != null || primaryId != null || forwardingTarget != null ||
+                selectedProfileIndex != null) element("anyExt") {
                 leaf("ambient-viewing-type", ambientViewingType)
                 leaf("call-participants-criteria", participantCriteria)
                 leaf("adhoc-emergency-ind", adhocEmergency?.toString())
@@ -142,6 +149,10 @@ data class McvideoInfo(
                 wrapped("partner-mcvideo-id", partnerId, "mcvideoURI")
                 wrapped("primary-mcvideo-id", primaryId, "mcvideoURI")
                 leaf("forwarding-reason", forwardingReason)
+                leaf("forwarding-target-id", forwardingTarget)
+                selectedProfileIndex?.let { index ->
+                    element("selected-user-profile-index") { attr("type", "Normal"); leaf("user-profile-index", index.toString()) }
+                }
             }
         }
     }
@@ -198,6 +209,7 @@ data class McvideoInfo(
                 affiliationRequired = flag("affiliation-required"), groupChangeOutcome = ext("selected-group-change-outcome"),
                 respType = ext("resp-type"), forwardingReason = ext("forwarding-reason"),
                 partnerId = ext("partner-mcvideo-id"), primaryId = ext("primary-mcvideo-id"),
+                forwardingTarget = ext("forwarding-target-id"), selectedProfileIndex = ext("selected-user-profile-index")?.toIntOrNull(),
             )
         }
     }

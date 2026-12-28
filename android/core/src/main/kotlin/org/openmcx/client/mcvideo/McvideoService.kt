@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.openmcx.client.body.Affiliation
 import org.openmcx.client.body.McService
 import org.openmcx.client.body.Multipart
 import org.openmcx.client.body.Part
@@ -263,7 +264,31 @@ class McvideoService(
     val preSession = McvideoPreSession(this)
 
     /** The regroups using a preconfigured group the server notified (TS 24.281 §21.2.1.3, §21.2.1.4). */
-    val regroups = McvideoRegroups({ config.psi }, ::event)
+    val regroups = McvideoRegroups({ config.psi }, ::event).also { r ->
+        // TS 33.180 §7.3.11, §7.3.12: the GMK of a regroup's preconfigured group, or of a temporary group, is subscribed to
+        // on the notice, so that its calls are keyed at once.
+        r.changed = { regroup ->
+            if (protectedMedia && regroup.action == "create")
+                scope.launch { withContext(NonCancellable) { obtainGroupKey(VideoRegroup.callKeyGroup(regroup.uri, mapOf(regroup.uri to regroup)) { true }) } }
+            switchCallKeys()
+        }
+    }
+
+    /** TS 24.581 §13.3.3: the group whose GMK keys a call on [group] ([VideoRegroup.callKeyGroup]). */
+    private fun callKeyGroupOf(group: String): String =
+        VideoRegroup.callKeyGroup(group, regroups.regroups.value) { groupKeys.active(it) != null }
+
+    /**
+     * §9.2.1.2.1.1 step 14 d), §9.2.2.2.1.1: the constituent group a call on [group], a group regroup or a temporary
+     * group of the GMS, is placed from, as an MCPTT call; null for any other group.
+     */
+    private fun callingConstituent(group: String): String? {
+        val constituents = regroups.regroups.value[group]?.groups?.ifEmpty { null }
+            ?: client.groupDocuments[group]?.temporaryConstituents ?: return null
+        val affiliated = client.status.value.mcvideo.affiliations.filterValues { Affiliation.counts(it) }.keys
+        return GroupCallRules.callingConstituent(constituents,
+            groupSelection.selected ?: client.wantedGroups(McService.MCVIDEO).firstOrNull { it in constituents }, affiliated)
+    }
 
     /** Each group's GMKs (TS 33.180 5.7), their CSB-IDs the GMK-IDs; from the GKTP subscriptions. */
     private val groupKeys = GroupKeys()
@@ -297,7 +322,7 @@ class McvideoService(
         val index = client.profileIndexOf(McService.MCVIDEO)
         return runCatching { McvideoProfile.parse(client.cmsDocument(McvideoProfile.path(org.openmcx.client.security.KeyClient.xcapSegment(config.userId), index))) }
             .mapCatching { if (it.userId != null && it.userId != config.userId) throw IllegalStateException("profile of ${it.userId}") else it }
-            .onSuccess { profile = it; event("user profile: priority ${it.priority}, private call KMSs ${it.privateCallKms}") }
+            .onSuccess { profile = it; client.videoMigratable(it.migratablePartners); event("user profile: priority ${it.priority}, private call KMSs ${it.privateCallKms}") }
             .onFailure { event("user profile: ${it.message}") }
             .getOrNull()
     }
@@ -351,7 +376,7 @@ class McvideoService(
 
     /** §22.1: the preconfigured groups of ad hoc calls too, so that their GMKs are held when a call names one. */
     private fun wantedKeyGroups(): Collection<String> =
-        org.openmcx.client.mcptt.AdhocSecurity.keyGroups(config.groups + config.chatGroups, config.adhocSecurityGroups)
+        org.openmcx.client.mcptt.AdhocSecurity.keyGroups(client.baseGroups(McService.MCVIDEO) + config.chatGroups, config.adhocSecurityGroups)
 
     // TS 33.180 clause 5.7 with TS 24.481 §6.3.13.2.1: a user added back to a group needs its GMK, and the subscription
     // to it ended with the removal (clause 5.7.3): made again, and refreshed again (as the Linux client).
@@ -369,6 +394,7 @@ class McvideoService(
 
     private suspend fun subscribeGroupKeys() {
         val token = client.tokens?.accessToken ?: return
+        if (config.migration != null && profile == null) readProfile() // it names the groups there
         for (group in wantedKeyGroups()) subscribeGroupKey(group, token)
     }
 
@@ -377,9 +403,44 @@ class McvideoService(
      * subscribed to now unless it is already (TS 24.481 §6.3.13.2.1), then awaited.
      */
     internal suspend fun adhocGroupKey(group: String): KeyMessage {
-        if (groupKeys.active(group) == null && group !in keySubscriptions.groupsSubscribed())
-            client.tokens?.accessToken?.let { token -> kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { subscribeGroupKey(group, token) } }
+        withContext(NonCancellable) { obtainGroupKey(group) }
         return awaitGroupKey(group)
+    }
+
+    /** [adhocGroupKey] without the wait: the GKTP subscription for [group] unless its GMK is held or subscribed to. */
+    private suspend fun obtainGroupKey(group: String) {
+        if (groupKeys.active(group) == null && group !in keySubscriptions.groupsSubscribed())
+            client.tokens?.accessToken?.let { token -> subscribeGroupKey(group, token) }
+    }
+
+    /**
+     * TS 24.581 §13.3.3: a call of a constituent group becomes part of a regroup's call, or leaves it, and sends under the
+     * GMK of its key group now ([callKeyGroupOf]); it still opens media under the earlier one.
+     */
+    private fun switchCallKeys() {
+        for (call in _calls.value) {
+            val group = call.groupId ?: continue
+            if (call.state == "released" || call.isAdhoc) continue
+            val keys = call.media?.protection as? CallProtection.Group ?: continue
+            val keyGroup = callKeyGroupOf(group)
+            if (keyGroup == (call.securityGroup ?: group)) continue
+            val key = groupKeys.active(keyGroup) ?: continue
+            try {
+                keys.useGroupKey(key)
+                call.securityGroup = keyGroup.takeIf { it != group }
+                event("call ${call.id}: sends under the GMK %08x of $keyGroup now".format(key.csbId))
+            } catch (e: Exception) {
+                event("call ${call.id}: GMK %08x of $keyGroup not taken: ${e.message}".format(key.csbId))
+            }
+        }
+    }
+
+    /** The GMK for a call on [group] (TS 24.581 §13.3.3), another group's named in the call ([VideoCall.securityGroup]). */
+    private suspend fun groupCallKey(call: VideoCall, group: String): KeyMessage {
+        val keyGroup = callKeyGroupOf(group)
+        val key = if (keyGroup == group) awaitGroupKey(group) else adhocGroupKey(keyGroup)
+        call.securityGroup = keyGroup.takeIf { it != group }
+        return key
     }
 
     /** TS 24.481 §6.3.13.2.1: the initial SIP SUBSCRIBE request for [group]'s <GKTPs>. */
@@ -480,6 +541,7 @@ class McvideoService(
         tx.respond(200)
         event("group key for $group: GMK %08x".format(key.csbId) + (if (groupKeys.active(group)?.csbId != key.csbId) ", not active yet" else ""))
         rekeyCalls(group, key)
+        switchCallKeys()
     }
 
     /** The calls under the GMK of [group]. */
@@ -975,7 +1037,7 @@ class McvideoService(
         // An ad hoc call's GMK is the one of the preconfigured group the 2xx names (§22.2.2.1.1 2xx step 3): its offer
         // is protected ([adhocProtected]) and keyed then; transmission control under the CSK when floor control is
         // protected (TS 33.180 §9.4.2).
-        val gmk = if (protectedMedia && call.isGroup && !call.isAdhoc) awaitGroupKey(call.groupId ?: throw CallError("no group")) else null
+        val gmk = if (protectedMedia && call.isGroup && !call.isAdhoc) groupCallKey(call, call.groupId ?: throw CallError("no group")) else null
         val adhocProtected = protectedMedia && call.isAdhoc
         val protection = protection(pck?.first, localInitiator = true, gmk = gmk, call = call)
         // §15.2.2.1, §22.2.2.2.1, §22.2.5.2.1: an ambient viewing or ad hoc group call goes over a free pre-established session.
@@ -1033,7 +1095,7 @@ class McvideoService(
                     // §22.2.2.1.1 step 10 d) iii): end-to-end security for a protected ad hoc call.
                     endToEndSecurity = org.openmcx.client.mcptt.AdhocSecurity.requested(adhocProtected))
                 else if (call.isGroup) McvideoInfo(sessionType = call.sessionType, requestUri = call.groupId, clientId = client.config.clientId,
-                    functionalAlias = presented)
+                    functionalAlias = presented, associatedGroupId = call.groupId?.let(::callingConstituent))
                 else McvideoInfo(sessionType = call.sessionType, callingUserId = config.userId, clientId = client.config.clientId,
                     videoPullUrl = if (call.sessionType == PULL_FROM_SERVER) call.pushUrl else null, ambientViewingType = call.ambientType,
                     functionalAlias = presented, callToFunctionalAlias = if (call.toAlias) true else null, calledFunctionalAlias = aliasCalled), call.priority, alertInd)
@@ -1243,7 +1305,7 @@ class McvideoService(
         var gmk: KeyMessage? = null
         if (remote.protected) {
             if (group != null && sessionType != ADHOC) {
-                gmk = runCatching { awaitGroupKey(group) }.getOrNull()
+                gmk = runCatching { groupCallKey(call, group) }.getOrNull()
                 if (gmk == null) { tx.respond(488); event("protected call on $group without its group key"); return }
             } else if (sessionType == ADHOC) {
                 // §22.2.2.1.2 step 8: the GMK of the preconfigured group named in <preconfigured-group-id> (TS 33.180
@@ -1500,7 +1562,8 @@ class McvideoService(
     /**
      * TS 24.281 §22.2.7.1: a "SIP MESSAGE request with notification of ad hoc group call redirection" (§6.2.0.1: <anyExt>
      * with <forwarding-reason> "migrated", §6.3.3.1.25): the user notified (step 1) and the MESSAGE answered 200 (OK)
-     * (step 2). False for any other MESSAGE.
+     * (step 2). To the inviting user (§22.4.2.1.1): <forwarding-target-id> the ID in the partner system, <mcvideo-request-uri>
+     * the one invited first. False for any other MESSAGE.
      */
     private suspend fun receiveRedirection(tx: ServerTransaction): Boolean {
         val info = Multipart.parse(tx.request.contentType, tx.request.body).firstOrNull { it.mediaType == McvideoInfo.CONTENT_TYPE }
@@ -1509,9 +1572,11 @@ class McvideoService(
         tx.respond(200)
         val group = info.callingGroupId
         val inCall = active?.let { it.isAdhoc && group != null && it.groupId == group } == true
-        _redirections.value = (_redirections.value + AdhocRedirection(group, info.partnerId, info.primaryId, inCall)).takeLast(20)
-        event("ad hoc group call ${group ?: ""} redirected: ${info.primaryId} migrated, now ${info.partnerId}")
-        active?.takeIf { inCall }?.let { note(it, "redirected: ${info.primaryId} now ${info.partnerId}") }
+        val partner = info.forwardingTarget ?: info.partnerId
+        val primary = if (info.forwardingTarget != null) info.requestUri else info.primaryId
+        _redirections.value = (_redirections.value + AdhocRedirection(group, partner, primary, inCall)).takeLast(20)
+        event("ad hoc group call ${group ?: ""} redirected: $primary migrated, now $partner")
+        active?.takeIf { inCall }?.let { note(it, "redirected: $primary now $partner") }
         return true
     }
 
@@ -1966,7 +2031,11 @@ class McvideoService(
                     moveAdhoc(call, "release requested (annex G)") { Step(AdhocPriorityTransitions.releaseRequested(it)) }
                     call.ending = AdhocPriorityTransitions.Release.BY_INITIATOR
                 }
-                val reason = "SIP;cause=200;text=\"User requested release\"".takeIf { releaseForAll && call.isAdhoc }
+                val reason = when {
+                    releaseForAll && call.isAdhoc -> "SIP;cause=200;text=\"User requested release\""
+                    client.leavingToMigrate -> org.openmcx.client.mcptt.McpttService.USER_MIGRATION // §6.2.4.1 step 4), §6.2.5.2
+                    else -> null
+                }
                 // §15.2.2.3, §22.2.3.2.1, §22.2.4.2.1: a call over the session is left by REFER, the session kept.
                 if (dialog == null) preSession.leave(call, reason)
                 else {
@@ -2053,12 +2122,16 @@ class McvideoService(
      * subscriptions end, as all dialogs are released before the SIP de-REGISTER (TS 24.229 §5.1.1.6.1).
      */
     override suspend fun logOff() {
-        _calls.value.forEach { call -> runCatching { hangup(call) }.onFailure { release(call, "logged off") } }
+        leaveCalls()
         preSession.logOff()
         for (group in gddDialogs.keys.toList()) runCatching { refreshGdd(group, resubscribe = false) }
         settingsEtag = null
         endGroupKeySubscriptions()
     }
+
+    /** Every call is left. */
+    internal suspend fun leaveCalls() =
+        _calls.value.forEach { call -> runCatching { hangup(call) }.onFailure { release(call, "logged off") } }
 
     companion object {
         /** How long a protected group call waits for the group's GMK before giving up. */

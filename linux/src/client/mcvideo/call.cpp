@@ -966,6 +966,10 @@ SipResponse Client::mcvideo_message(const SipMessage &message) {
     return response;
   }
   const auto info = message_info(message, mcvideo_service);
+  // TS 24.281 clause 7A.2.3.
+  if (const auto kind = info.service.find("req-type");
+      kind != info.service.end() && kind->second == "migration-service-deauthorization-notification")
+    return mcvideo_migration_deauthorized(info);
   // TS 24.281 clause 8.2.1.5: an affiliation status change request in negotiated mode.
   const bool command = message.content_type == "application/vnd.3gpp.mcvideo-affiliation-command+xml" ||
                        std::any_of(message.parts.begin(), message.parts.end(), [](const auto &part) {
@@ -989,12 +993,16 @@ SipResponse Client::mcvideo_message(const SipMessage &message) {
   // TS 24.281 clause 22.2.7.1: a "SIP MESSAGE request with notification of ad hoc group call redirection" (clause
   // 6.2.0.1: <anyExt> with <forwarding-reason> "migrated", from clause 6.3.3.1.25: the ad hoc group in
   // <mcvideo-calling-group-id>, the migrating user's <partner-mcvideo-id> and <primary-mcvideo-id>): the user is
-  // notified of the redirection (step 1) and the MESSAGE answered 200 (OK) (step 2).
+  // notified of the redirection (step 1) and the MESSAGE answered 200 (OK) (step 2). Clause 22.4.2.1.1, on a 302 of the
+  // invited user's system, step 2: the inviting user is told with <forwarding-target-id> the ID in the partner system and
+  // <mcvideo-request-uri> the one invited first.
   if (const auto reason = info.service.find("forwarding-reason");
       reason != info.service.end() && reason->second == "migrated") {
+    const auto target = info.service.find("forwarding-target-id");
+    const bool invited = target != info.service.end();
     Json entry{{"group", info.calling_group},
-               {"partner_id", info.partner_mcvideo_id},
-               {"primary_id", info.primary_mcvideo_id},
+               {"partner_id", invited ? target->second : info.partner_mcvideo_id},
+               {"primary_id", invited ? info.request_uri : info.primary_mcvideo_id},
                {"in_call", mcvideo_call_ && mcvideo_call_->type == "adhoc" && mcvideo_call_->group == info.calling_group}};
     mcvideo_adhoc_redirections_.push_back(entry);
     status_["mcvideo_adhoc_redirections"] = mcvideo_adhoc_redirections_;
@@ -1541,11 +1549,9 @@ void Client::mcvideo_private_call(const std::string &target, std::string mode, b
     call.priority = "emergency";
     for (const auto &header : mcvideo_priority_headers(info)) headers.push_back(header);
   }
-  // The PCK is for the user called; a call to a functional alias learns that user
-  // only from the 300, so it is not protected.
-  if (to_alias && protected_media())
-    throw std::runtime_error("a protected call to a functional alias is not supported");
-  const auto pck = mcvideo_offer_pck(target);
+  // The PCK is for the user called: a call to a functional alias learns that user only from the 300, and the call then
+  // placed to them has it, as in MCPTT.
+  const auto pck = to_alias ? std::nullopt : mcvideo_offer_pck(target);
   std::vector<BodyPart> parts{{mcvideo_service.info_mime, service_info_xml(info, mcvideo_service)},
                               {resource_lists_mime, private_call_resource_list(target)}};
   if (with_alert) {

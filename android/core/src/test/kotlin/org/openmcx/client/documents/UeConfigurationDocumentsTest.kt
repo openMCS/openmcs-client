@@ -27,6 +27,15 @@ internal fun partnerEntry(idm: String = "<MCIdM-Service-Details><Server-URI>http
     "<MCPTT-Service-Details><Server-URI>sip:mcptt@b.test</Server-URI><IPv6-Required>false</IPv6-Required></MCPTT-Service-Details>$idm" +
     "</anyExt></on-network></mcptt-UE-initial-configuration></MigratablePartnerMCPTTSystemInfo>"
 
+/** The same entry in an MCVideo user profile (TS 24.484 §9.3.2.1): <MigratablePartnerMCVideoSystemInfo>. */
+internal fun videoPartnerProfile(groups: List<String> = emptyList()) =
+    "<mcvideo-user-profile xmlns=\"urn:3gpp:ns:mcvideo:user-profile:1.0\" XUI-URI=\"sip:alice.mcvideo@mcx.test\" user-profile-index=\"1\">" +
+        "<OnNetwork index=\"1\">" + groups.joinToString("") { "<MCVideoGroupInfo><MCVideo-Group-ID><uri-entry>$it</uri-entry></MCVideo-Group-ID></MCVideoGroupInfo>" } +
+        "<anyExt>" + partnerEntry().replace("MigratablePartnerMCPTTSystemInfo", "MigratablePartnerMCVideoSystemInfo")
+            .replace("PartnerMCPTTSystemId", "PartnerMCVideoSystemId")
+            .replace("</MCPTT-Service-Details>", "</MCPTT-Service-Details><MCVideo-Service-Details><Server-URI>sip:mcvideo@b.test</Server-URI>" +
+                "<IPv6-Required>false</IPv6-Required></MCVideo-Service-Details>") + "</anyExt></OnNetwork></mcvideo-user-profile>"
+
 /** The UE configuration documents (TS 24.484 §7.2, §8.2, §9.2, §10.2) and the call values of §8.4 and §9.4. */
 class UeConfigurationDocumentsTest {
     private fun ue(limit: String) = "<mcptt-UE-configuration xmlns=\"urn:3gpp:mcptt:mcpttUEConfig:1.0\" domain=\"mcx.test\"><common>" +

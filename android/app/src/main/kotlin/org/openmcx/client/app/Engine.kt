@@ -559,9 +559,11 @@ object Engine {
                     ?.mapValues { (it.value as kotlinx.serialization.json.JsonPrimitive).content }.orEmpty())
                 val revocation = CrlRevocation(HttpCrlFetcher(endpoints), events = { kind, uri, detail -> log.add("$kind $uri: $detail") })
                 val index = c.profileIndexOf(org.openmcx.client.body.McService.MCPTT)
-                val tokens = c.partnerTokens(partner, SocketHttpClient(provisioning.partnerIdmsSslContext(domain, revocation), endpoints))
+                val video = c.videoMigratablePartner(domain)
+                val tokens = c.partnerTokens(partner, SocketHttpClient(provisioning.partnerIdmsSslContext(domain, revocation), endpoints), video != null)
                 log.add("tokens of $domain held")
-                val next = Migration.configuration(bundle, partner, tokens, index)
+                val next = Migration.configuration(bundle, partner, tokens, index, video,
+                    c.profileIndexOf(org.openmcx.client.body.McService.MCVIDEO))
                 val config = ClientConfig.parse(next.toString())
                 provisioning.partnerSslContext(domain, revocation) // its certificates are usable
                 val own = c.config.idms
@@ -695,7 +697,7 @@ object Engine {
         return when (service) {
             org.openmcx.client.location.LocationService.MCPTT -> config.mcptt?.groups?.ifEmpty { client?.profile?.groups ?: emptyList() } ?: emptyList()
             org.openmcx.client.location.LocationService.MCDATA -> config.mcdata?.groups ?: emptyList()
-            org.openmcx.client.location.LocationService.MCVIDEO -> config.mcvideo?.groups ?: emptyList()
+            org.openmcx.client.location.LocationService.MCVIDEO -> client?.baseGroups(org.openmcx.client.body.McService.MCVIDEO) ?: emptyList()
         }
     }
 

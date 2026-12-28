@@ -362,6 +362,7 @@ void Client::mcvideo_pre_release_call(const std::string &reason, bool release_fo
   if (!ids || identity.empty()) return mcvideo_end_call(reason, true);
   auto headers = release_for_all ? adhoc_refer::release_refer_headers(identity, *ids, mcvideo_service)
                                  : pre_established_refer_headers(bye_refer_to(identity), *ids, mcvideo_service);
+  for (auto &header : migration_reason()) headers.push_back(std::move(header));
   call.state = "releasing";
   sip_.refer(mcvideo_pre_->uri, {}, mcvideo_pre_refer_headers(std::move(headers)),
              [this, generation = call.generation, reason, release_for_all](const SipResponse &response) {

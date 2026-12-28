@@ -264,7 +264,7 @@ void Client::service_authorized() {
   location_logon_pending_ = !location_.configured();
   location_signal(location::Event::InitialLogOn);
   if (mcdata_enabled()) schedule([this] { mcdata_authorize(); });
-  if (mcvideo_enabled()) schedule([this] { mcvideo_authorize(); });
+  if (mcvideo_enabled()) schedule([this] { mcvideo_service_start(); });
   // Authorised by REGISTER (clause 7.2.1), which carries no service settings: the client sets them with the PUBLISH
   // for the MCPTT service settings only (clause 7.2.3, "to set ... the MCPTT service settings").
   if (authorise_by_register()) schedule([this] {

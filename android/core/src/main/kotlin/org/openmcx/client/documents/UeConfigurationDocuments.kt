@@ -128,19 +128,21 @@ data class MigratablePartner(val domain: String, val configuration: InitialConfi
         /** More entries than this are refused, as the Linux client. */
         private const val MAX = 64
 
-        /** The partner systems of the user profile [root]. */
-        fun ofProfile(root: Element): List<MigratablePartner> {
+        /** The partner systems of the MCPTT user profile [root], or of an MCVideo one ([video], TS 24.484 §9.3.2.1). */
+        fun ofProfile(root: Element, video: Boolean = false): List<MigratablePartner> {
+            val ns = if (video) org.openmcx.client.mcvideo.McvideoProfile.NS else UserProfile.NS
+            val service = if (video) "MCVideo" else "MCPTT"
             fun Element.kids(name: String, ns: String) = children(name).filter { it.namespaceURI == ns }
             fun Element.kid(name: String, ns: String) = kids(name, ns).firstOrNull()
-            val entries = root.kids("OnNetwork", UserProfile.NS).flatMap { it.kids("anyExt", UserProfile.NS) }
-                .flatMap { it.kids("MigratablePartnerMCPTTSystemInfo", UserProfile.NS) }
+            val entries = root.kids("OnNetwork", ns).flatMap { it.kids("anyExt", ns) }
+                .flatMap { it.kids("MigratablePartner${service}SystemInfo", ns) }
             if (entries.size > MAX) throw DocumentError("more than $MAX partner systems")
             return entries.map { entry ->
                 val ue = entry.kid("mcptt-UE-initial-configuration", InitialConfiguration.NS)
                     ?: throw DocumentError("no <mcptt-UE-initial-configuration> in <${entry.localName}>")
                 val idm = ue.kid("on-network", InitialConfiguration.NS)?.kid("anyExt", InitialConfiguration.NS)
                     ?.kid("MCIdM-Service-Details", InitialConfiguration.NS)
-                MigratablePartner(entry.required("PartnerMCPTTSystemId").text().trim().removePrefix("sip:"), InitialConfiguration.parse(ue),
+                MigratablePartner(entry.required("Partner${service}SystemId").text().trim().removePrefix("sip:"), InitialConfiguration.parse(ue),
                     idm?.required("Server-URI")?.text()?.trim() ?: "",
                     idm?.kid("anyExt", InitialConfiguration.NS)?.required("Idm-Client-Id")?.text()?.trim() ?: "")
             }

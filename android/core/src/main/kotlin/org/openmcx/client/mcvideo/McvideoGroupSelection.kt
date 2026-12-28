@@ -44,7 +44,7 @@ class McvideoGroupSelection internal constructor(private val client: McxClient, 
     var listener: ((ServiceRecord) -> Unit)? = null
 
     /** The selected group: the group a call or an alert goes to unless another is named; the first configured one until one is selected. */
-    val selected: String? get() = _state.value.selectedGroup ?: config.groups.firstOrNull()
+    val selected: String? get() = _state.value.selectedGroup ?: client.baseGroups(McService.MCVIDEO).firstOrNull()
 
     private fun event(text: String) = client.event("mcvideo: $text")
 

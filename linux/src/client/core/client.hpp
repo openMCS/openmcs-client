@@ -1222,9 +1222,9 @@ class Client {
   void log_on_command();
   // Migration (TS 24.379 clause 7A.2, core/migration.cpp): the partner systems the user profile names, the
   // configuration of the system the client goes on in after this run, and that change waiting for the log-off.
-  std::vector<MigratablePartner> migratable_;
+  std::vector<MigratablePartner> migratable_, mcvideo_migratable_; // of the MCPTT and of the MCVideo user profile
   std::optional<Json> next_system_, leaving_for_;
-  void take_migratable_partners(const std::string &profile);
+  void take_migratable_partners(const std::string &profile, const std::string &service);
   [[nodiscard]] Json partner_configuration(const MigratablePartner &partner, const Json &tokens) const;
   void migrate_command(const std::string &domain);
   void return_command(const std::string &reason);
@@ -1236,6 +1236,14 @@ class Client {
   void leave_when_logged_off();
   [[nodiscard]] bool migrating() const { return cfg_.at("mcptt").contains("migration"); }
   void register_for_migration();
+  // TS 24.281 clause 7A.2: the MCVideo part of the migration, after that of MCPTT. When it fails, the user has migrated
+  // with MCPTT alone (status migration_without_mcvideo, the reason).
+  [[nodiscard]] bool mcvideo_migrating() const { return cfg_.contains("mcvideo") && cfg_["mcvideo"].contains("migration"); }
+  void mcvideo_service_start();
+  void mcvideo_register_for_migration();
+  void mcvideo_migration_failed(const std::string &reason);
+  SipResponse mcvideo_migration_deauthorized(const McpttInfo &info);
+  void mcvideo_leave_to_migrate();
   SipResponse migration_deauthorized(const SipMessage &message, const McpttInfo &info);
   // RFC 3261 section 10.2 and TS 24.379 clause 7.2.2: SIP registration, then the service authorisation.
   void register_and_authorize();
@@ -1921,6 +1929,9 @@ private:
   std::set<std::string> mcvideo_wanted_key_groups_;                          // groups called without a key yet
   std::set<std::string> mcvideo_closing_key_subscriptions_;                  // ended, until their final NOTIFY
   std::string mcvideo_key_group_of(const std::string &group) const;
+  // TS 24.581 clause 13.3.3: the group whose GMK keys the media of a call on [group]: mcvideo_key_group_of, but for a
+  // constituent group of a regroup or temporary group the GMK of that one's call, once this client holds it.
+  std::string mcvideo_call_key_group_of(const std::string &group) const;
   bool mcvideo_use_group_key(const std::string &group);
   void mcvideo_update_key_subscriptions();
   // TS 24.281 clauses 22.2.2.1.1 (2xx step 3) and 22.2.2.1.2 step 8 with TS 33.180 clause 5.7: the preconfigured

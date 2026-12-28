@@ -57,6 +57,7 @@ void Client::mcvideo_regroup_command(const std::string &action, const std::strin
 // TS 24.281 clauses 21.2.1.3 and 21.2.1.4: a notification of the creation or removal of a regroup using a
 // preconfigured group: store or forget the regroup.
 void Client::mcvideo_regroup_notified(const Regroup &regroup) {
+  const auto keyed_before = mcvideo_call_key_group();
   if (regroup.action == "create") {
     const auto seen = mcvideo_regroups_.contains(regroup.regroup_uri)
                           ? mcvideo_regroups_.at(regroup.regroup_uri).value("notifications", 0u)
@@ -75,6 +76,11 @@ void Client::mcvideo_regroup_notified(const Regroup &regroup) {
   event("mcvideo_regroup_notification", {{"regroup", regroup.regroup_uri}, {"action", regroup.action}});
   // TS 33.180 clause 5.7: the GMK of a new regroup or temporary group, before a call on it.
   schedule([this] { mcvideo_update_key_subscriptions(); });
+  // A call of a constituent group becomes part of the regroup's call, or leaves it, and changes its key (TS 24.581
+  // clause 13.3.3); a GMK received later is taken by mcvideo_key_notify.
+  if (protected_media() && mcvideo_call_ && (mcvideo_call_->type == "prearranged" || mcvideo_call_->type == "chat") &&
+      mcvideo_call_key_group() != keyed_before)
+    (void)mcvideo_use_group_key(mcvideo_call_->group);
 }
 
 //------------------------------------------------------------------------------
@@ -353,15 +359,19 @@ void Client::mcvideo_group_call(bool implicit, const std::string &chat_group, co
   info.functional_alias = mcvideo_presented_alias();
 
   // TS 24.281 clause 9.2.1.2.1.1 step 14 d) i): a call on a group regroup names, in <associated-group-id>, the
-  // constituent group it is placed from: this user's own group if it is one of them, else the first.
+  // constituent group it is placed from: the group selected if it is one of them, else one this user is affiliated to
+  // (the regroup itself may be the group selected), else the first.
   {
     auto groups = mcvideo_regroups_.contains(call.group)
                       ? mcvideo_regroups_.at(call.group).value("groups", std::vector<std::string>{})
                       : std::vector<std::string>{};
     if (groups.empty()) groups = constituents; // a temporary group of the GMS (TS 24.481 clause 6.3.14)
-    if (!groups.empty())
-      info.associated_group =
-          std::find(groups.begin(), groups.end(), mcvideo_group()) != groups.end() ? mcvideo_group() : groups.front();
+    if (!groups.empty()) {
+      auto from = std::find(groups.begin(), groups.end(), mcvideo_group());
+      if (from == groups.end())
+        from = std::find_if(groups.begin(), groups.end(), [this](const auto &id) { return mcvideo_groups_.contains(id); });
+      info.associated_group = from == groups.end() ? groups.front() : *from;
+    }
   }
   // TS 24.281 clauses 6.2.8.1.1 and 6.2.8.1.9: an emergency or imminent peril group call. Clause 6.2.8.1.1 steps 2
   // and 3: with the user's emergency alert, when the alert is authorised (clause 6.2.8.1.6: <allow-activate-emergency-

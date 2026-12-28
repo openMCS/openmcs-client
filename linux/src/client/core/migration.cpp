@@ -2,11 +2,12 @@
 // OpenMCS Licence Information : AGPL-3.0-or-later
 //
 
-// Migration of the user to a partner MCPTT system and the way back (commands "migrate <domain>" and "return"): the
-// partner IdMS's tokens without a password, the client's configuration in the partner system, the registration for
-// migration service authorisation, and the deauthorisation.
+// Migration of the user to a partner system and the way back (commands "migrate <domain>" and "return"): the partner
+// IdMS's tokens without a password, the client's configuration in the partner system, the registration for migration
+// service authorisation, and the deauthorisation. The user migrates with MCPTT and MCVideo at once, or with MCPTT alone
+// when MCVideo is not permitted; MCData and the message store are not used there.
 //
-// Specifications: TS 24.379 V19.7.0 (Rel-19), TS 24.484 V19.7.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19), TS 23.280
+// Specifications: TS 24.379 V19.7.0 (Rel-19), TS 24.281 V19.6.0 (Rel-19), TS 24.484 V19.7.0 (Rel-19), TS 33.180 V19.4.0 (Rel-19), TS 23.280
 // V19.10.1 (Rel-19).
 
 #include "client.hpp"
@@ -14,30 +15,33 @@
 namespace mcx {
 
 //------------------------------------------------------------------------------
-// Helper: the partner systems of the user profile (TS 24.484 <MigratablePartnerMCPTTSystemInfo>); a profile that cannot
-// be read for them leaves none.
-void Client::take_migratable_partners(const std::string &profile) {
+// Helper: the partner systems of a service's user profile (TS 24.484 <MigratablePartnerMCPTTSystemInfo> and
+// <MigratablePartnerMCVideoSystemInfo>); a profile that cannot be read for them leaves none.
+void Client::take_migratable_partners(const std::string &profile, const std::string &service) {
+  const bool video = service == "mcvideo";
+  auto &partners = video ? mcvideo_migratable_ : migratable_;
   try {
-    migratable_ = parse_migratable_partners(profile);
+    partners = parse_migratable_partners(profile);
   } catch (const std::exception &error) {
-    migratable_.clear();
-    event("profile_warning", {{"reason", std::string("MigratablePartnerMCPTTSystemInfo: ") + error.what()}});
+    partners.clear();
+    event("profile_warning", {{"service", service}, {"reason", std::string("migratable partner systems: ") + error.what()}});
   }
   auto domains = Json::array();
-  for (const auto &partner : migratable_) domains.push_back(partner.domain);
-  status_["migratable_systems"] = std::move(domains);
+  for (const auto &partner : partners) domains.push_back(partner.domain);
+  status_[video ? "mcvideo_migratable_systems" : "migratable_systems"] = std::move(domains);
 }
 
 //------------------------------------------------------------------------------
 // The configuration of this client in a partner system: the addresses of its UE initial configuration (TS 24.484 clause
 // 7.2.2.7), the user's identities there from the ID token, and what no document gives (the SIP core's address, the SIP
 // credential, the certificates) from partners.<domain>, a JSON merge patch (RFC 7396). The user's own configuration is
-// kept in it for the return, with the refresh token instead of a new sign-in. MCPTT only (TS 24.379 clause 7A).
+// kept in it for the return, with the refresh token instead of a new sign-in. MCVideo is in it when the MCVideo user
+// profile permits this partner and the user has an MCVideo ID there; else migration.without_mcvideo is the reason.
 Json Client::partner_configuration(const MigratablePartner &partner, const Json &tokens) const {
   auto home = cfg_;
   if (!refresh_token_.empty()) home["oauth"]["session"] = {{"refresh_token", refresh_token_}, {"nonce", auth_nonce_}};
   auto next = cfg_;
-  for (const auto *name : {"mcdata", "mcvideo", "msgstore", "partners", "endpoints", "gms", "address_map"}) next.erase(name);
+  for (const auto *name : {"mcdata", "msgstore", "partners", "endpoints", "gms", "address_map"}) next.erase(name);
   const auto &claims = tokens.at("claims");
   const auto &addresses = partner.configuration.addresses;
   const auto root = [&addresses](const char *name) { return addresses.at(name); };
@@ -52,6 +56,27 @@ Json Client::partner_configuration(const MigratablePartner &partner, const Json 
   next["mcptt"].erase("profile_index");
   next["mcptt"]["group_from_profile"] = true;
   next["mcptt"]["migration"] = {{"domain", partner.domain}, {"primary_id", user()}, {"profile_index", profile_index_}};
+  if (mcvideo_enabled()) {
+    const auto video = std::ranges::find(mcvideo_migratable_, partner.domain, &MigratablePartner::domain);
+    std::string missing;
+    if (video == mcvideo_migratable_.end() || !video->configuration.servers.contains("mcvideo"))
+      missing = "the MCVideo user profile does not allow it";
+    else if (claims.value("mcvideo_id", "").empty())
+      missing = "no MCVideo ID in the partner system";
+    if (missing.empty()) {
+      auto &service = next["mcvideo"];
+      service["migration"] = {{"primary_id", mcvideo_user()},
+                              {"profile_index", mcvideo_profile_index_.value_or(configured_profile_index())}};
+      service["user_id"] = claims.at("mcvideo_id");
+      service["service_uri"] = video->configuration.servers.at("mcvideo");
+      service["group_from_profile"] = true;
+      service["group_id"] = "";
+      service.erase("pre_established_uri");
+    } else {
+      next.erase("mcvideo");
+      next["mcptt"]["migration"]["without_mcvideo"] = missing;
+    }
+  }
   next["endpoints"] = {{"cms", root("CMS-XCAP-root-URI")}, {"gms", root("GMS-XCAP-root-URI")}};
   next["gms"]["subscription_psi"] = root("GMS-URI");
   if (next.contains("security")) {
@@ -81,10 +106,11 @@ void Client::migrate_command(const std::string &domain) {
     Json tokens;
     std::string error;
   };
-  // The scope of MCPTT alone, which is all the client uses there (partner_configuration).
+  // The scope of the services the client uses there (partner_configuration).
+  const bool video = mcvideo_enabled() && std::ranges::find(mcvideo_migratable_, domain, &MigratablePartner::domain) != mcvideo_migratable_.end();
   Json there{{"issuer", partner->issuer},
              {"client_id", partner->client_id},
-             {"scope", client_rules::oidc_scope(false, false, cfg_.contains("security"), false)}};
+             {"scope", client_rules::oidc_scope(false, video, cfg_.contains("security"), false)}};
   event("migration_started", {{"partner", domain}});
   migration_job_.start(
       [&idms = idms_http_, own = oauth_settings(cfg_), there, token = access_token()] {
@@ -138,15 +164,27 @@ void Client::leave_for(Json next) {
     else
       sip_.bye(dialog_, {}, migration_reason());
   }
+  mcvideo_leave_to_migrate();
   log_off_when_left(100);
 }
 
 //------------------------------------------------------------------------------
-// Helper: logs off once the call has ended, or after `waits` looks 20 ms apart.
+// Helper: logs off once the calls have ended, or after `waits` looks 20 ms apart.
 void Client::log_off_when_left(unsigned waits) {
   if (logged_off_ || !leaving_for_) return;
-  if (dialog_.empty() || waits == 0) return log_off_command();
+  if ((dialog_.empty() && !mcvideo_call_ && mcvideo_closing_.empty()) || waits == 0) return log_off_command();
   schedule_after(20, [this, waits] { log_off_when_left(waits - 1); });
+}
+
+//------------------------------------------------------------------------------
+// Helper: the MCVideo call of a user who goes to another system is left, not released for the others (TS 24.281 clause
+// 6.2.4.1 step 4, and clause 6.2.5.2 over the pre-established session).
+void Client::mcvideo_leave_to_migrate() {
+  if (!mcvideo_call_) return;
+  if (mcvideo_call_->over_pre) return mcvideo_pre_release_call("hangup", false);
+  const auto dialog = mcvideo_call_->dialog;
+  mcvideo_end_call("hangup");
+  if (!dialog.empty()) sip_.bye(dialog, {}, migration_reason());
 }
 
 //------------------------------------------------------------------------------
@@ -202,6 +240,74 @@ SipResponse Client::migration_deauthorized(const SipMessage &, const McpttInfo &
   event("migration_deauthorized", {{"primary_id", info.primary_mcvideo_id}});
   status_["migration_deauthorized"] = true;
   if (!logged_off_) schedule([this] { if (!logged_off_) log_off_command(); });
+  return response;
+}
+
+//------------------------------------------------------------------------------
+// The MCVideo service authorisation, after that of MCPTT. In a partner system the first one follows a REGISTER for
+// migration of its own (TS 24.281 clause 7A.2.1), as does each attempt until one succeeds.
+void Client::mcvideo_service_start() {
+  if (!mcvideo_migrating() || mcvideo_authorized_) return mcvideo_authorize();
+  if (!cfg_["mcvideo"]["migration"].value("ended", false)) mcvideo_register_for_migration();
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 7A.2.1, as register_for_migration. The SIP registration is the one of MCPTT, renewed with the body
+// for the MCVideo server.
+void Client::mcvideo_register_for_migration() {
+  if (!mcvideo_enabled() || logged_off_) return;
+  const auto &migration = cfg_["mcvideo"]["migration"];
+  McpttInfo info;
+  info.access_token = token_;
+  info.request_uri = migration["primary_id"];
+  info.service["selected-user-profile-index"] = std::to_string(migration["profile_index"].get<unsigned>());
+  std::vector<BodyPart> parts{{mcvideo_service.info_mime, service_info_xml(info, mcvideo_service)}};
+  if (mcvideo_csk_upload_.empty() && mcvideo_keys_ && mcvideo_csk_) {
+    auto [csk, upload] = mcvideo_keys_->make_csk(mcvideo_service_uri());
+    mcvideo_protection_.set_floor(csk, mcvideo_floor_streams());
+    mcvideo_csk_upload_ = std::move(upload);
+    mcvideo_csk_ = csk;
+    status_["mcvideo_csk_id"] = csk.csb_id;
+  }
+  if (!mcvideo_csk_upload_.empty()) parts.push_back({"application/mikey", mcvideo_csk_upload_});
+  const auto [type, body] = message_body(parts, "mcvideo-" + random_id());
+  event("mcvideo_migration_registration", {{"primary_id", info.request_uri}});
+  queue_register(type, body, [this](const SipResponse &response) {
+    mcvideo_csk_upload_.clear(); // an I_MESSAGE is accepted once: the PUBLISH has a new CSK
+    if (response.status_code == 200) return mcvideo_authorize();
+    mcvideo_migration_failed("registration: " + std::to_string(response.status_code));
+  });
+}
+
+//------------------------------------------------------------------------------
+// The user is in the partner system without MCVideo, and is told why.
+void Client::mcvideo_migration_failed(const std::string &reason) {
+  status_["migration_without_mcvideo"] = reason;
+  failure("migration without MCVideo: " + reason);
+  event("migration_without_mcvideo", {{"reason", reason}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.281 clause 7A.2.3: the user's own system no longer counts the user as migrated with MCVideo: the MCVideo service
+// ends here. That of MCPTT ends with its own notification (migration_deauthorized).
+SipResponse Client::mcvideo_migration_deauthorized(const McpttInfo &info) {
+  SipResponse response;
+  response.status_code = 200;
+  if (!mcvideo_migrating() || info.partner_mcvideo_id != mcvideo_user() ||
+      info.primary_mcvideo_id != cfg_["mcvideo"]["migration"]["primary_id"].get<std::string>()) {
+    response.status_code = 403;
+    return response;
+  }
+  event("mcvideo_migration_deauthorized", {{"primary_id", info.primary_mcvideo_id}});
+  cfg_["mcvideo"]["migration"]["ended"] = true;
+  status_["mcvideo_migration_deauthorized"] = true;
+  schedule([this] {
+    if (logged_off_) return;
+    mcvideo_leave_to_migrate();
+    mcvideo_authorized_ = mcvideo_affiliated_ = false;
+    mcvideo_auth_etag_.clear();
+    mcvideo_affiliation_etag_.clear();
+  });
   return response;
 }
 

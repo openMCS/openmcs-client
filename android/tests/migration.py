@@ -11,6 +11,8 @@
   python3 ../openmcs-server/tools/interconnect-lab.py up --directory DIR
   tests/migration.py run --directory DIR         the app on it, then the steps of interconnect_migration_scenario.py
 
+In a lab prepared with --mcvideo the steps are those of interconnect_video_migration_scenario.py.
+
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server. The other clients are Linux clients.
 """
 
@@ -19,6 +21,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +34,8 @@ sys.path[:0] = [str(ANDROID / 'lab'), str(SERVER / 'tests/integration')]
 
 import androidlab  # noqa: E402
 import interconnect_migration_scenario as scenario  # noqa: E402
-from interconnect_lab import InterconnectLab  # noqa: E402
+import interconnect_video_migration_scenario as video_scenario  # noqa: E402
+from interconnect_lab import InterconnectLab, InterconnectVideoLab  # noqa: E402
 
 THERE = 'b.test'
 
@@ -191,11 +195,90 @@ class AndroidLab(InterconnectLab):
 
 
 # ------------------------------------------------------------------------------
+class AndroidVideoLab(InterconnectVideoLab, AndroidLab):
+    """The same with --mcvideo: alice's MCVideo commands and status are the app's too."""
+
+    # What a Linux client calls the app's debug commands of the same arguments.
+    COMMANDS = {'mcvideo-call': 'video-group', 'mcvideo-chat': 'video-chat', 'mcvideo-hangup': 'video-hangup',
+                'mcvideo-end': 'video-release', 'mcvideo-pre-establish': 'video-pre-establish', 'mcvideo-adhoc': 'video-adhoc',
+                'mcvideo-deaffiliate': 'video-deaffiliate'}  # fmt: skip
+
+    def __init__(self, name, description):
+        super().__init__(name, description)
+        self.video_group, self.failed_call = None, None
+
+    # ------------------------------------------------------------------------------
+    def status(self, user):
+        """As InterconnectLab.status."""
+        status = AndroidLab.status(self, user)
+        if user != 'alice' or not status:
+            return status
+        try:
+            app, video, hashes = self.app('status'), self.app('video-status'), self.app('video-hashes')
+            keys, session = self.app('video-keys').get('group_keys') or {}, self.app('video-pre-session')
+        except (OSError, RuntimeError, ValueError):
+            return {}
+        service, call = app.get('mcvideo') or {}, video.get('active') or {}
+        affiliated = [group for group, state in (service.get('affiliations') or {}).items() if state == 'affiliated']
+        state = {'incoming': 'ringing', 'alerting': 'ringing', 'established': 'active'}.get(call.get('state'), call.get('state') or 'idle')
+        own = scenario.GROUPS['b' if app.get('migrated_to') else 'a'][0]
+        status |= dict(
+            mcvideo_authorized=service.get('authorised'), mcvideo_affiliations=affiliated, mcvideo_affiliated=bool(affiliated),
+            mcvideo_selected_group=self.video_group or own, mcvideo_group_key_id=keys.get(self.video_group or own),
+            mcvideo_migratable_systems=app.get('mcvideo_migratable_systems'),
+            mcvideo_call_state='idle' if state in ('released', 'ended') else state,
+            mcvideo_transmitting=call.get('transmission') == 'HAS_PERMISSION', mcvideo_transmitter=call.get('transmitter'),
+            mcvideo_frames_received=call.get('pictures_received') or 0, mcvideo_sent_frames=hashes.get('sent') or {},
+            mcvideo_received_frames=hashes.get('received') or {}, mcvideo_pre_session=session,
+            mcvideo_last_call=self.failed_call,
+            mcvideo_adhoc_redirections=[dict(primary_id=one.get('primary'), partner_id=one.get('partner'))
+                                        for one in video.get('adhoc_redirections') or []])  # fmt: skip
+        if app.get('migration_without_mcvideo'):
+            status['migration_without_mcvideo'] = app['migration_without_mcvideo']
+        return status
+
+    # ------------------------------------------------------------------------------
+    def place(self, name, args):
+        """A call or a transmission, which the app answers for once it is over or has failed."""
+        try:
+            self.app(name, *args)
+        except RuntimeError as error:
+            code = re.search(r'\b[3-6]\d\d\b', str(error))
+            self.failed_call = dict(status=int(code[0]) if code else 0, warning=str(error))
+
+    # ------------------------------------------------------------------------------
+    def command(self, user, text):
+        """As InterconnectLab.command."""
+        name, *args = text.split()
+        if user != 'alice' or not name.startswith('mcvideo-'):
+            if user == 'alice' and name in ('migrate', 'return'):
+                self.video_group = None
+            AndroidLab.command(self, user, text)
+        elif name == 'mcvideo-group':
+            self.video_group = args[0]
+            self.app('video-select', args[0])
+            if 'affiliate' in args:
+                self.app('video-affiliate', args[0])
+        elif name == 'mcvideo-private':
+            threading.Thread(target=self.place, args=('video-call', args[:1]), daemon=True).start()
+        elif name == 'mcvideo-transmit':
+            threading.Thread(target=self.place, args=('video-transmit', ['20']), daemon=True).start()
+        elif name in ('mcvideo-call', 'mcvideo-adhoc', 'mcvideo-chat'):
+            if name == 'mcvideo-call':
+                args = [self.status('alice')['mcvideo_selected_group'], *args]
+            threading.Thread(target=self.place, args=(self.COMMANDS[name], args), daemon=True).start()
+        elif name in self.COMMANDS:
+            self.app(self.COMMANDS[name], *args)
+        else:
+            raise ValueError(f'the app has no command for {name}')
+
+
+# ------------------------------------------------------------------------------
 def body(lab):
     """The app on the container, then the scenario."""
     lab.device.connect()
     lab.device.install(lab.directory / 'android/client-a', lab.directory / 'a/artifacts/speech')
-    scenario.body(lab)
+    (video_scenario if isinstance(lab, AndroidVideoLab) else scenario).body(lab)
 
 
 # ------------------------------------------------------------------------------
@@ -209,7 +292,9 @@ def main():
         install(args.directory.resolve())
         return
     sys.argv.remove('run')
-    AndroidLab('android-migration', __doc__).run(body)
+    video = json.loads((args.directory / 'interconnect.json').read_text()).get('mcvideo')
+    lab = AndroidVideoLab('android-video-migration', __doc__) if video else AndroidLab('android-migration', __doc__)
+    lab.run(body)
 
 
 if __name__ == '__main__':

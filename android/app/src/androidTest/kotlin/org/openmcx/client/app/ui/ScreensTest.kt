@@ -615,6 +615,8 @@ class ScreensTest {
         compose.onNodeWithTag(Tags.MIGRATE_CONFIRM).performClick()
         state = state.copy(migratedTo = "b.test")
         compose.onNodeWithTag(Tags.SYSTEM).assertTextEquals("Partner system b.test (calls only)")
+        state = state.copy(videoAway = true)
+        compose.onNodeWithTag(Tags.SYSTEM).assertTextEquals("Partner system b.test (calls and video)")
         compose.onNodeWithTag(Tags.RETURN_HOME).performClick()
         state = state.copy(migratedTo = null, migrationNote = "The partner system did not admit you: registration: 403 Forbidden")
         compose.onNodeWithTag(Tags.SYSTEM_NOTE).assertExists()

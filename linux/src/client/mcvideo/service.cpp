@@ -157,7 +157,7 @@ SipResponse Client::mcvideo_key_notify(const SipMessage &message) {
     response.status_code = 481; // RFC 6665 section 4.1.3
     return response;
   }
-  const auto in_use = mcvideo_call_key_group();
+  auto in_use = mcvideo_call_key_group();
   if (get_header(message.headers, "Subscription-State").starts_with("terminated")) {
     // TS 33.180 clause 5.7.3: the GMK is deleted, also in the key client when the user was removed from the group.
     if (const auto held = mcvideo_group_keys_.find(key_group); held != mcvideo_group_keys_.end()) {
@@ -168,7 +168,12 @@ SipResponse Client::mcvideo_key_notify(const SipMessage &message) {
     if (mcvideo_keys_ && client_rules::group_key_revoked(get_header(message.headers, "Subscription-State")))
       mcvideo_keys_->forget_group(key_group);
     mcvideo_wanted_key_groups_.erase(key_group); // asked again only when called again
-    if (key_group == in_use) mcvideo_protection_.clear_group();
+    if (key_group == in_use) {
+      mcvideo_protection_.clear_group();
+      // A call of a constituent group goes on under that group's own GMK.
+      if (mcvideo_call_ && !mcvideo_call_->group.empty() && mcvideo_call_key_group() != key_group)
+        (void)mcvideo_use_group_key(mcvideo_call_->group);
+    }
     if (selected) {
       mcvideo_key_subscription_.clear();
     } else {
@@ -197,6 +202,7 @@ SipResponse Client::mcvideo_key_notify(const SipMessage &message) {
   }
   mcvideo_group_keys_[key_group] = key;
   mcvideo_wanted_key_groups_.erase(key_group);
+  in_use = mcvideo_call_key_group(); // the GMK received may be that of the regroup the call became part of
   if (key_group == in_use) mcvideo_protection_.set_group(key);
   if (selected) status_["mcvideo_group_key_id"] = key.csb_id;
   Json held = Json::object();
@@ -221,13 +227,28 @@ std::string Client::mcvideo_key_group_of(const std::string &group) const {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.581 clause 13.3.3, as TS 24.380 clause 13.3.3 (call_key_group_of): a call on a constituent group of a regroup
+// or temporary group is part of that one's call, under its GMK, once received; until then under the group's own.
+std::string Client::mcvideo_call_key_group_of(const std::string &group) const {
+  const auto key_group = mcvideo_key_group_of(group);
+  if (key_group != group) return key_group;
+  for (const auto &[tgi, regroup] : mcvideo_regroups_.items()) {
+    const auto groups = regroup.value("groups", std::vector<std::string>{});
+    if (std::find(groups.begin(), groups.end(), group) == groups.end()) continue;
+    if (const auto candidate = mcvideo_key_group_of(tgi); mcvideo_group_keys_.contains(candidate)) return candidate;
+  }
+  return key_group;
+}
+
+//------------------------------------------------------------------------------
 // TS 33.180 clause 5.7: the group whose GMK keys the call in progress: for an end-to-end protected ad hoc group call
 // the preconfigured group of its <preconfigured-group-id> (TS 24.281 clauses 22.2.2.1.1 2xx step 3 and 22.2.2.1.2
-// step 8), otherwise that of the call's group (mcvideo_key_group_of); without a call, the selected group's.
+// step 8), otherwise that of the call's group (mcvideo_call_key_group_of); without a call, the selected group's.
 std::string Client::mcvideo_call_key_group() const {
   if (mcvideo_call_ && mcvideo_call_->type == "adhoc" && !mcvideo_call_->security_group.empty())
     return mcvideo_call_->security_group;
-  return mcvideo_key_group_of(mcvideo_call_ && !mcvideo_call_->group.empty() ? mcvideo_call_->group : mcvideo_group());
+  return mcvideo_call_key_group_of(mcvideo_call_ && !mcvideo_call_->group.empty() ? mcvideo_call_->group
+                                                                                  : mcvideo_group());
 }
 
 //------------------------------------------------------------------------------
@@ -276,7 +297,7 @@ bool Client::mcvideo_use_adhoc_security(const std::string &received) {
 // TS 24.281 clause 4.7.1: select the GMK of [group] for the media; false when it is not held (it is then subscribed
 // to, so that a later call finds it).
 bool Client::mcvideo_use_group_key(const std::string &group) {
-  const auto key_group = mcvideo_key_group_of(group);
+  const auto key_group = mcvideo_call_key_group_of(group);
   if (const auto found = mcvideo_group_keys_.find(key_group); found != mcvideo_group_keys_.end()) {
     try {
       mcvideo_protection_.set_group(found->second);
@@ -495,6 +516,8 @@ void Client::mcvideo_authorize(const std::string &token, std::uint64_t csk_outli
       // TS 24.281 clause 7.2.2: not authorised, and so not affiliated.
       mcvideo_authorized_ = mcvideo_affiliated_ = false;
       failure("MCVideo service authorisation: " + std::to_string(response.status_code));
+      if (mcvideo_migrating() && !refresh)
+        mcvideo_migration_failed("service authorisation: " + std::to_string(response.status_code));
       // RFC 3903 section 5: after a 412 to a refresh, discard the entity-tag and publish anew; the affiliation
       // status subscription and the affiliation follow the new authorisation.
       // A refresh refused for a reason that can be transient (the SIP core answering while the server restarts, for
@@ -510,7 +533,7 @@ void Client::mcvideo_authorize(const std::string &token, std::uint64_t csk_outli
       } else if (!refresh || transient) {
         // A refused publication is published again when the refusal can be transient.
         retry_authorization(mcvideo_authorization_retry_, "mcvideo", response, [this] {
-          if (!mcvideo_authorized_) mcvideo_authorize();
+          if (!mcvideo_authorized_) mcvideo_service_start();
         });
       }
       return;
@@ -523,6 +546,7 @@ void Client::mcvideo_authorize(const std::string &token, std::uint64_t csk_outli
       return;
     }
     mcvideo_authorized_ = true;
+    status_.erase("migration_without_mcvideo");
     event("mcvideo_service_authorized");
     // Authorised by REGISTER (clause 7.2.1), which carries no service settings: the client sets them with the PUBLISH
     // for the MCVideo service settings only (clause 7.2.3; TS 37.579-1 table 5.3.2.5.1-1 step 1a1).
@@ -678,7 +702,7 @@ void Client::mcvideo_publish_affiliation(bool affiliate, const std::vector<std::
   // de-affiliation from every group, affiliating another group does not bring it back).
   const bool selected_wanted =
       std::find(added.begin(), added.end(), mcvideo_group()) != added.end() || mcvideo_desired_affiliation_;
-  if (!mcvideo_left_selected_ && selected_wanted) affiliation.groups.push_back(mcvideo_group());
+  if (!mcvideo_left_selected_ && selected_wanted && !mcvideo_group().empty()) affiliation.groups.push_back(mcvideo_group());
   for (const auto &extra : mcvideo_extra_groups_)
     if (extra != mcvideo_group() && !listed(extra)) affiliation.groups.push_back(extra);
   for (const auto &each : added)
