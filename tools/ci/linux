@@ -28,7 +28,8 @@ cmake -S /client -B /tmp/build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DOPENMCX_SERVE
 mapfile -t targets < <(cmake --build /tmp/build --target help | grep -oE "\btest_[a-z0-9_]+\b" | sort -u)
 [ ${#targets[@]} -gt 0 ] || { echo "no test targets found" >&2; exit 1; }
 cmake --build /tmp/build -j"${JOBS:-$(nproc)}" --target "${targets[@]}"
-ctest --test-dir /tmp/build -j"${JOBS:-$(nproc)}" --output-on-failure
+# One at a time: the tests choose their UDP ports by process number, and two at once can choose the same.
+ctest --test-dir /tmp/build --output-on-failure
 '
 linux/tools/build-image -t "openmcx-client:$tag" --server "$server" --build-arg "DEV_IMAGE=$dev" \
   --build-arg "RUNTIME_BASE=$base" --build-arg "UBUNTU=$release"

@@ -17,5 +17,5 @@ import sys
 for path in sys.argv[1:]:
     compile(open(path, encoding="utf-8").read(), path, "exec")
 print(f"compiled: {len(sys.argv) - 1} Python files")'
-(cd android && python3 -m unittest tests/test_*.py)
+(cd android && python3 -m unittest -v tests/test_*.py)
 echo "regression units: $(android/tools/regress.py --list | grep -c ' run: ')"
