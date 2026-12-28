@@ -162,9 +162,11 @@ def command(line):
         if fake.get("floor") == "deny":
             st["last_floor_reject_cause"] = 1
             return event("floor_denied", reject_cause=1)
+        # Read before the grant is told, as the engine does: the agent may delete the file once it has the floor.
+        seconds = wav_seconds(rest[0])
         st["floor_state"] = "HasPermission"
         event("floor_granted")
-        talk["timer"] = threading.Timer(wav_seconds(rest[0]), end_talk)
+        talk["timer"] = threading.Timer(seconds, end_talk)
         talk["timer"].start()
     elif verb == "release":
         end_talk()
