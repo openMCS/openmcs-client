@@ -179,14 +179,7 @@ std::string Client::mcdata_upload(const std::string &path, const std::string &gr
 // is verified and a protected one-to-one file opened with its PCK.
 bool Client::mcdata_download(Json &file) {
   const auto url = file.at("file_url").get<std::string>();
-  // A file stored by another system's media storage function is fetched through
-  // this system's own, which forwards the request (TS 24.282 clause 10.2.3.1 NOTE 2; TS 24.482
-  // annex A is not supplied).
-  // the own content server (TS 24.282 clause 10.2.2.1 p2: the user profile's <MCDataContentServerURI> first)
-  const auto own = !mcdata_profile_content_server_.empty() ? mcdata_profile_content_server_
-                                                          : cfg_.at("endpoints").value("content", std::string{});
-  const auto source = own.empty() || url.starts_with(own) ? url : own + "/mcdata/remote-files?url=" + url_encode(url);
-  const auto response = http_.request("GET", source, {}, {{"Authorization", bearer()}});
+  const auto response = http_.request("GET", url, {}, {{"Authorization", bearer()}});
   file["download_status"] = response.status;
   if (response.status != 200) {
     event("mcdata_file_download_failed", {{"file_url", url}, {"status", response.status}});
@@ -366,9 +359,11 @@ void Client::mcdata_send_file(const FdRequest &request) {
   FdRequest retry = request;
   retry.conversation = signalling.conversation;
   retry.url_override = url;
+  FdRequest redirected = request; // stored again, protected with the key of another KMS
+  redirected.conversation = signalling.conversation;
   mcdata_request(
       "", parts, mcdata_fd_headers(),
-      [this, id, retry](const SipResponse &response) {
+      [this, id, retry, redirected](const SipResponse &response) {
         mcdata_fd_last_result_ = {{"message_id", id},
                                   {"status", response.status_code},
                                   {"warning", std::string(get_header(response.headers, "Warning"))}};
@@ -392,6 +387,20 @@ void Client::mcdata_send_file(const FdRequest &request) {
             });
             return;
           }
+        }
+        // TS 33.180 clause 5.2.8.2.5: a KMS Redirect Response: the file again, its PCK made for the KMS selected.
+        if (response.status_code == 488 && !redirected.group &&
+            mcdata_kms_selected(response, redirected.target, redirected.redirections)) {
+          FdRequest next = redirected;
+          ++next.redirections;
+          schedule([this, next] {
+            try {
+              mcdata_send_file(next);
+            } catch (const std::exception &error) {
+              failure(std::string("file after a KMS Redirect Response: ") + error.what());
+            }
+          });
+          return;
         }
         if (response.status_code >= 300) failure("FD request: " + std::to_string(response.status_code));
       },

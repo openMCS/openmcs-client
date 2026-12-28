@@ -708,6 +708,9 @@ void Client::mcdata_send_file_media(const std::string &target, bool group, const
     require_mcdata_profile({"allow-emergency-private-call"});
   if (imminent) require_mcdata_group_priority(false, target); // TS 24.282 clause 6.2.8.1.8 (imminent peril) 1)
   if (mcdata_media_) throw std::runtime_error("an MCData media plane session is already open");
+  mcdata_media_retry_ = [=, this] {
+    mcdata_send_file_media(target, group, path, mandatory, completion, application_metadata, priority, ids);
+  };
   std::ifstream file(path, std::ios::binary);
   if (!file) throw std::runtime_error("cannot read " + path);
   std::string contents((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());

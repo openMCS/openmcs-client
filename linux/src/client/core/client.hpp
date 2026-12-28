@@ -3390,6 +3390,7 @@ private:
     std::uint64_t available_for = 0; // seconds; 0 leaves the availability to the server
     std::optional<std::string> application_metadata; // TS 24.282 clause 6.2.2.2 12), 15.2.28
     std::string description; // TS 24.282 clause 15.2.17: the file-description ("" for the file name)
+    unsigned redirections = 0; // KMS Redirect Responses followed (TS 33.180 clause 5.2.8.2.5)
   };
   static std::uint64_t mcdata_file_mtime(const std::string &path);
 
