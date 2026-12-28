@@ -159,6 +159,64 @@ class VideoMediaSessionTest {
         server.forEach { it.close() }
     }
 
+    /** A speech encoder that is [behind] frames late, each frame's number in its first octets. */
+    private class LateCodecs(val behind: Int, val real: SpeechCodecFactory) : SpeechCodecFactory by real {
+        val given = java.util.concurrent.atomic.AtomicInteger()
+        override fun encoder(mode: Int) = object : SpeechEncoder {
+            private val held = ArrayDeque<AmrWb.Frame>()
+            override fun encode(pcm: ShortArray): AmrWb.Frame {
+                val n = given.getAndIncrement()
+                held += AmrWb.Frame(2, true, ByteArray((AmrWb.frameBits(2) + 7) / 8).also { it[0] = (n shr 8).toByte(); it[1] = n.toByte() })
+                return if (held.size > behind) held.removeFirst() else AmrWb.Frame(AmrWb.FT_NO_DATA, false, ByteArray(0))
+            }
+            override fun remaining() = held.removeFirstOrNull()
+            override fun discard() = held.clear()
+            override fun close() {}
+        }
+    }
+
+    /** Transmits with an encoder ten frames behind until [end], and returns the numbers of the frames given to it and sent. */
+    private fun lateSpeech(end: suspend (VideoMediaSession, (TransmissionMessage) -> Unit) -> Unit): Pair<Int, List<Int>> = runBlocking {
+        val server = List(3) { DatagramSocket(0, loopback) }
+        val ports = VideoPorts.bind(loopback, 30000..30400)
+        val local = LocalVideoMedia("127.0.0.1", ports.audio.localPort, ports.video.localPort, ports.control.localPort, 111, 222, 333)
+        val late = LateCodecs(10, codecs)
+        val session = VideoMediaSession(scope, ports, local, VideoFormat(320, 240, 15, 300_000), devices, late, silence, 2)
+        session.start(RemoteVideoMedia("127.0.0.1", server[0].localPort, 96, true, server[1].localPort, 97, server[2].localPort, 4242, null), 97)
+        delay(100)
+        session.control.request()
+        val (_, from) = receive(server[2])!!
+        fun control(m: TransmissionMessage) { val b = m.encode(); server[2].send(DatagramPacket(b, b.size, from)) }
+        control(TransmissionMessage(TxType.GRANTED, 111, fields = listOf(
+            TxField.AUDIO_SSRC to TransmissionMessage.ssrcValue(0xaaaa), TxField.VIDEO_SSRC to TransmissionMessage.ssrcValue(0xbbbb))))
+        withTimeout(5000) { while (late.given.get() < 25) delay(5) }
+        end(session, ::control)
+        withTimeout(5000) { while (session.control.state.value == TxState.HAS_PERMISSION) delay(5) }
+        val sent = mutableListOf<Int>()
+        var last = -1L
+        while (true) {
+            val rtp = RtpPacket.parse((receive(server[0], 300) ?: break).first)!!
+            assertTrue(rtp.timestamp > last || last < 0); last = rtp.timestamp
+            // Octet-aligned (RFC 4867 §4.4): the CMR and one table of contents octet, then the frame.
+            sent += ((rtp.payload[2].toInt() and 0xff) shl 8) or (rtp.payload[3].toInt() and 0xff)
+        }
+        session.stop()
+        server.forEach { it.close() }
+        late.given.get() to sent
+    }
+
+    /** The user ends the transmission while the speech encoder is behind: all they said is sent, in order, before the end. */
+    @Test fun theUsersLastWordsAreSentBeforeTheEnd() {
+        val (given, sent) = lateSpeech { session, _ -> session.control.release() }
+        assertEquals((0 until given).toList(), sent)
+    }
+
+    /** The server revokes the permission: what the encoder still holds is not sent any more. */
+    @Test fun nothingIsSentAfterARevocation() {
+        val (given, sent) = lateSpeech { _, control -> control(TransmissionMessage(TxType.REVOKED, 111)) }
+        assertEquals((0 until given - 10).toList(), sent)
+    }
+
     @Test fun receptionIsAcceptedAndVideoDecodedFromTheKeyPicture() = runBlocking {
         val server = listOf(DatagramSocket(0, loopback), DatagramSocket(0, loopback), DatagramSocket(0, loopback))
         val ports = VideoPorts.bind(loopback, 30000..30400)

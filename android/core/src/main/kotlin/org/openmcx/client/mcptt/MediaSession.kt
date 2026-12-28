@@ -20,6 +20,7 @@ import org.openmcx.client.media.AudioSink
 import org.openmcx.client.media.AudioSource
 import org.openmcx.client.media.JitterBuffer
 import org.openmcx.client.media.SpeechPacketizer
+import org.openmcx.client.media.finish
 import org.openmcx.client.media.RtpPacket
 import org.openmcx.client.media.SpeechCodecFactory
 import java.net.DatagramPacket
@@ -370,10 +371,19 @@ class MediaSession(
                 if (limit != null && System.currentTimeMillis() >= limit) break
                 val at = timestamp
                 timestamp = (timestamp + AmrWb.FRAME_SAMPLES) and 0xffffffffL
-                send(if (muted) packets.pause() else packets.add(encoder.encode(pcm), at))
+                send(if (muted) encoder.remaining()?.let { packets.add(it, at) } ?: packets.pause() else packets.add(encoder.encode(pcm), at))
             }
-            if (duplex || floor.state.value == FloorState.HAS_PERMISSION) send(packets.flush())
+            if (duplex || floor.state.value == FloorState.HAS_PERMISSION) {
+                // What a codec that is behind still holds of the user's speech goes out before the floor is released.
+                val inTime = limit == null || System.currentTimeMillis() < limit
+                if (inTime && (currentCoroutineContext().isActive || floor.endedByUser)) encoder.finish { frame ->
+                    send(packets.add(frame, timestamp))
+                    timestamp = (timestamp + AmrWb.FRAME_SAMPLES) and 0xffffffffL
+                }
+                send(packets.flush())
+            }
         } finally {
+            encoder.discard() // it goes on with the next talk burst: nothing of this one may come out in that
             source.close()
         }
         // The source ended (a file) or the granted time is up: release the floor, from outside

@@ -255,7 +255,8 @@ has it: the lab scenarios run each server feature through this client.
   (`mcvideo.transmission_timers`); automatic and manual commencement (`Answer-Mode`, `mcvideo.answer_mode`) for
   group and private calls; private calls with and without transmission control
 - Ad hoc group calls, also emergency and imminent peril (`mcvideo-adhoc emergency|imminent`), with participant list or
-  criteria modification (`mcvideo-adhoc-modify`)
+  criteria modification (`mcvideo-adhoc-modify`); the call on the group of an ad hoc group emergency alert, this user's
+  own or a received one (`mcvideo-adhoc [emergency|imminent] alert-group`)
 - End-to-end protected ad hoc group calls (TS 24.281 clauses 22.2.2.1.1 step 10 d) iii) and 2xx step 3, 22.2.2.1.2
   step 8; TS 33.180 clause 5.7): with protected media the offer (a re-join's too) is RTP/SAVP with
   `<end-to-end-security>` "true"; the video is keyed with the GMK of the preconfigured group named in

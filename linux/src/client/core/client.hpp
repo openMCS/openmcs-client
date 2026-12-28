@@ -2573,7 +2573,8 @@ private:
 
   // [rejoin_uri]: TS 24.281 clause 22.2.5.1.1, the INVITE re-joins the ongoing ad hoc session of that identity.
   void mcvideo_adhoc_call(const std::vector<std::string> &targets, const std::string &criteria,
-                          const std::string &priority = {}, const std::string &rejoin_uri = {});
+                          std::string priority = {}, const std::string &rejoin_uri = {},
+                          const std::string &alert_group = {});
 
   void mcvideo_ambient_call(const std::string &target, const std::string &type);
   // TS 24.281 clauses 15.2.1.1 p6 3), 15.2.1.2 8), 15.2.1.3 p3 2) and 15.2.1.4 p2 2): whether the MCVideo call is an

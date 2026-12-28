@@ -101,15 +101,24 @@ void Client::mcvideo_regroup_notified(const Regroup &regroup) {
 // <mcvideo-calling-group-id> (2xx step 4). With priority "emergency" or "imminent": an MCVideo emergency (TS 24.281
 // clause 6.2.8.1.19) or imminent peril (clause 6.2.8.1.23) ad hoc group call, authorised by clause 6.2.8.1.22.
 void Client::mcvideo_adhoc_call(const std::vector<std::string> &targets, const std::string &criteria,
-                                const std::string &priority, const std::string &rejoin_uri) {
+                                std::string priority, const std::string &rejoin_uri,
+                                const std::string &alert_group) {
   if (!mcvideo_authorized_) throw std::runtime_error("MCVideo call requires authorisation");
   if (mcvideo_call_) throw std::runtime_error("an MCVideo call is in progress");
   // A re-join (TS 24.281 clause 22.2.5.1.1) names the session, not its participants: steps 11) and 12) apply only to
   // a user's list or criteria.
-  if (targets.empty() && criteria.empty() && rejoin_uri.empty())
+  // Neither has a call that follows an ad hoc group emergency alert (NOTE 5): it names the alert's group.
+  if (targets.empty() && criteria.empty() && rejoin_uri.empty() && alert_group.empty())
     throw std::runtime_error("an ad hoc call needs MCVideo IDs or criteria");
   if (!priority.empty() && priority != "emergency" && priority != "imminent")
     throw std::runtime_error("an ad hoc call's priority is emergency or imminent");
+  // TS 24.281 clause 22.2.2.1.1 step 15): "or is originating an MCVideo adhoc group call and the MCVideo emergency state
+  // is already set", when authorised (clause 6.2.8.1.22): an emergency call.
+  if (priority.empty() && rejoin_uri.empty() && mcvideo_emergency_state_) try {
+      require_mcvideo_profile("allow-emergency-adhoc-group-call", "emergency ad hoc group call");
+      priority = "emergency";
+    } catch (const std::runtime_error &) {
+    }
   // TS 24.281 clause 6.2.8.1.22: <allow-emergency-adhoc-group-call> / <allow-imminent-peril-adhoc-group-call>.
   if (priority == "emergency")
     require_mcvideo_profile("allow-emergency-adhoc-group-call", "emergency ad hoc group call");
@@ -136,6 +145,11 @@ void Client::mcvideo_adhoc_call(const std::vector<std::string> &targets, const s
   if (!rejoin_uri.empty() && !mcvideo_rejoin_group_.empty()) {
     info.request_uri = mcvideo_rejoin_group_;
     call.group = mcvideo_rejoin_group_;
+  }
+  // Steps 10 b) NOTE 1 and 10 d) iv): the group learned in the ad hoc group emergency alert procedures.
+  if (!alert_group.empty()) {
+    info.request_uri = call.group = alert_group;
+    info.adhoc_emergency_alert_group = true;
   }
   info.participant_criteria = criteria; // step 12
   call.adhoc_criteria = criteria;
@@ -195,7 +209,11 @@ void Client::mcvideo_adhoc_call(const std::vector<std::string> &targets, const s
       },
       headers);
   event("mcvideo_adhoc_call_requested",
-        {{"targets", targets}, {"criteria", criteria}, {"priority", priority}, {"rejoin", rejoin_uri}});
+        {{"targets", targets},
+         {"criteria", criteria},
+         {"priority", priority},
+         {"rejoin", rejoin_uri},
+         {"alert_group", alert_group}});
 }
 
 //------------------------------------------------------------------------------
@@ -1263,7 +1281,9 @@ void Client::mcvideo_end_transmission() {
 // server (TS 24.581 clause 9.2).
 void Client::mcvideo_control_packet(const Datagram &datagram) {
   auto &call = *mcvideo_call_;
-  if (!call.remote) {
+  // Over a pre-established session the server's address is known before the answer to the REFER, but the participant's
+  // state machine (the timers) starts with that answer (mcvideo_media): a message that overtakes it waits as well.
+  if (!call.remote || (call.over_pre && call.remote->control != MediaControl::none && !call.timers)) {
     if (call.early_control.size() < 8) call.early_control.push_back(datagram);
     return;
   }

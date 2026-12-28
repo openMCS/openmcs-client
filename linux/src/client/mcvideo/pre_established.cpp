@@ -291,6 +291,14 @@ void Client::mcvideo_pre_adhoc_refer(const std::vector<std::string> &targets, co
     request.target = criteria.empty() ? adhoc_refer::Target::list : adhoc_refer::Target::criteria;
     request.users = targets;
     request.info_xml = info_xml;
+    if (info.adhoc_emergency_alert_group == true) {
+      // Step 9) b): the alert's group is the single entry of the resource list, not in <mcvideo-request-uri>.
+      auto unnamed = info;
+      unnamed.request_uri.clear();
+      request.target = adhoc_refer::Target::alert_group;
+      request.users = {info.request_uri};
+      request.info_xml = service_info_xml(unnamed, mcvideo_service);
+    }
     refer = adhoc_refer::setup_refer(request, *ids, new_content_id(), sip_.contact_target(), mcvideo_service);
     if (!resource_priority.empty()) refer.headers.push_back({"Resource-Priority", resource_priority});
   }

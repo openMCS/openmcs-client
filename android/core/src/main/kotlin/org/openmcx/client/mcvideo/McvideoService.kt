@@ -80,6 +80,8 @@ class VideoCall internal constructor(
     /** An ad hoc call (§22.2.2.1.1): the MCVideo IDs to call (step 11) or the participant criteria (step 12). */
     internal var adhocTargets: List<String> = emptyList()
     @Volatile var adhocCriteria: String? = null
+    /** The call follows the ad hoc group emergency alert of [groupId] (step 10 b) NOTE 1): no targets, no criteria. */
+    internal var adhocAlertGroup = false
     /**
      * An end-to-end protected ad hoc group call (§22.2.2.1.1 2xx step 3, §22.2.2.1.2 step 8): the preconfigured group
      * named in <preconfigured-group-id>, whose GMK keys its media (TS 33.180 §5.7, §7.3); null in the clear.
@@ -774,12 +776,16 @@ class McvideoService(
     /**
      * An ad hoc group call (TS 24.281 §22.2.2.1.1) to [targets] (step 11) or to the users [criteria] select (step 12);
      * with [priority] `emergency` (§6.2.8.1.19) or `imminent` (§6.2.8.1.23). The server names the ad hoc group in its 2xx.
+     * [alertGroup]: the call follows the ad hoc group emergency alert of that group (steps 10 b) NOTE 1, 10 d) iv)), whose
+     * participants the server invites, or whose ongoing call the user joins.
      */
     suspend fun adhocCall(targets: List<String> = emptyList(), criteria: String? = null, priority: String = "normal",
-                          implicit: Boolean = false): VideoCall {
-        if (targets.isEmpty() && criteria.isNullOrBlank()) throw CallError("an ad hoc call needs MCVideo IDs or criteria")
+                          implicit: Boolean = false, alertGroup: String? = null): VideoCall {
+        if (alertGroup != null) require(targets.isEmpty() && criteria.isNullOrBlank()) { "a call on an alert's group names no users and no criteria" }
+        else if (targets.isEmpty() && criteria.isNullOrBlank()) throw CallError("an ad hoc call needs MCVideo IDs or criteria")
         val used = priorityOf(null, priority, adhoc = true)
-        return originate(VideoCall(ids.incrementAndGet(), true, null, true, null, ADHOC).also {
+        return originate(VideoCall(ids.incrementAndGet(), true, null, true, alertGroup, ADHOC).also {
+            it.adhocAlertGroup = alertGroup != null
             it.adhocTargets = targets; it.adhocCriteria = criteria; it.priority = used; it.priorityAsked = used == priority; it.implicitAsked = implicit }, null)
     }
 
@@ -1120,6 +1126,7 @@ class McvideoService(
             val info = priorityInfo(if (call.isAdhoc) McvideoInfo(sessionType = ADHOC, requestUri = call.groupId, clientId = client.config.clientId,
                     // §22.2.2.1.1 steps 10 b), 12: the ad hoc group when known (a re-join), the criteria when asked.
                     functionalAlias = presented, participantCriteria = call.adhocCriteria,
+                    adhocEmergencyAlertGroup = if (call.adhocAlertGroup && call.rejoinUri == null) true else null,
                     // §22.2.2.1.1 step 10 d) iii): end-to-end security for a protected ad hoc call.
                     endToEndSecurity = org.openmcx.client.mcptt.AdhocSecurity.requested(adhocProtected))
                 else if (call.isGroup) McvideoInfo(sessionType = call.sessionType, requestUri = call.groupId, clientId = client.config.clientId,

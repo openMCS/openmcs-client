@@ -47,17 +47,46 @@ object MediaCodecAmrWb : SpeechCodecFactory {
          * output is that of an earlier one, or none yet; taking it is what frees the codec's buffers again.
          */
         protected fun process(input: ByteArray): ByteArray? {
-            var timeout = TIMEOUT_US // for the first only: the microphone goes on meanwhile
-            feed.push(input) { frame ->
-                val index = codec.dequeueInputBuffer(timeout)
-                timeout = 0
-                if (index >= 0) {
-                    codec.getInputBuffer(index)!!.apply { clear(); put(frame) }
-                    codec.queueInputBuffer(index, 0, frame.size, presentationUs, 0)
-                    presentationUs += 20_000
-                }
-                index >= 0
-            }
+            timeout = TIMEOUT_US // for the first only: the microphone goes on meanwhile
+            feed.push(input, ::take)
+            return output()
+        }
+
+        private var timeout = 0L
+        /** Inputs taken whose output is still to come, and how often in a row there was none when it was asked for. */
+        private var inside = 0
+        private var misses = 0
+
+        private fun take(frame: ByteArray): Boolean {
+            val index = codec.dequeueInputBuffer(timeout)
+            timeout = 0
+            if (index < 0) return false
+            codec.getInputBuffer(index)!!.apply { clear(); put(frame) }
+            codec.queueInputBuffer(index, 0, frame.size, presentationUs, 0)
+            presentationUs += 20_000
+            inside++
+            return true
+        }
+
+        /** After the last input: the next output still to come, empty when it is not ready yet, null when none is. */
+        protected fun rest(): ByteArray? {
+            timeout = 0
+            val handed = feed.hand(::take)
+            if (handed && inside == 0) return null
+            output()?.let { misses = 0; return it }
+            // A codec that gave fewer outputs than it had inputs is not waited for.
+            if (handed && ++misses >= 5) { inside = 0; misses = 0; return null }
+            return ByteArray(0)
+        }
+
+        protected fun forget() {
+            if (inside > 0) codec.flush()
+            feed.clear()
+            inside = 0
+            misses = 0
+        }
+
+        private fun output(): ByteArray? {
             repeat(10) {
                 val out = codec.dequeueOutputBuffer(info, TIMEOUT_US)
                 when {
@@ -67,7 +96,10 @@ object MediaCodecAmrWb : SpeechCodecFactory {
                         buffer.position(info.offset); buffer.get(data)
                         val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
                         codec.releaseOutputBuffer(out, false)
-                        if (!config && data.isNotEmpty()) return data
+                        if (!config && data.isNotEmpty()) {
+                            if (inside > 0) inside--
+                            return data
+                        }
                     }
                     out == MediaCodec.INFO_TRY_AGAIN_LATER -> return null
                 }
@@ -92,6 +124,12 @@ object MediaCodecAmrWb : SpeechCodecFactory {
             val out = process(bytes.array()) ?: return AmrWb.Frame(AmrWb.FT_NO_DATA, false, ByteArray(0))
             return AmrWb.Frame.fromStorage(out)
         }
+
+        override fun remaining(): AmrWb.Frame? = rest()?.let {
+            if (it.isEmpty()) AmrWb.Frame(AmrWb.FT_NO_DATA, false, it) else AmrWb.Frame.fromStorage(it)
+        }
+
+        override fun discard() = forget()
     }
 
     private class Decoder : Codec(false, { c -> c.configure(format(), null, null, 0) }), SpeechDecoder {

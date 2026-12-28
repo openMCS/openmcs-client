@@ -1077,11 +1077,20 @@ void Client::mcvideo_regroup_request_command(const std::string &argument, std::i
 void Client::mcvideo_adhoc_command(const std::string &argument, std::istringstream &words) {
   std::vector<std::string> targets;
   std::string criteria, priority, first = argument;
-  // mcvideo-adhoc [emergency|imminent] <MCVideo ID>... | criteria <criteria> (TS 24.281 clauses 6.2.8.1.19, 6.2.8.1.23)
+  // mcvideo-adhoc [emergency|imminent] <MCVideo ID>... | criteria <criteria> | alert-group (TS 24.281 clauses
+  // 6.2.8.1.19, 6.2.8.1.23)
   if (first == "emergency" || first == "imminent") {
     priority = first;
     first.clear();
     words >> first;
+  }
+  if (first == "alert-group") {
+    // The group of this user's own alert, else of a received one (clause 22.2.2.1.1 step 10 b) NOTE 1).
+    const auto group = !mcvideo_adhoc_alert_group_.empty() ? mcvideo_adhoc_alert_group_
+                       : mcvideo_adhoc_alerts_.empty()     ? std::string{}
+                                                           : mcvideo_adhoc_alerts_.begin().key();
+    if (group.empty()) throw std::runtime_error("no MCVideo ad hoc emergency alert group known");
+    return mcvideo_adhoc_call({}, {}, priority, {}, group);
   }
   if (first == "criteria")
     std::getline(words >> std::ws, criteria);

@@ -40,4 +40,14 @@ class CodecFeedTest {
         assertEquals(listOf(2, 3, 4, 5), taken)
         assertEquals(2, feed.dropped)
     }
+
+    @Test fun whatWaitsIsHandedOverAtTheEnd() {
+        val feed = CodecFeed()
+        for (n in 0..2) feed.push(n)
+        free = 2
+        assertEquals(false, feed.hand(::take))
+        free = 2
+        assertEquals(true, feed.hand(::take))
+        assertEquals(listOf(0, 1, 2), taken)
+    }
 }

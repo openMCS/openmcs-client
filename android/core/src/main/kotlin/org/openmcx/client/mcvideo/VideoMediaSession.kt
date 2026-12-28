@@ -18,6 +18,7 @@ import org.openmcx.client.media.AmrWb
 import org.openmcx.client.media.AudioDevices
 import org.openmcx.client.media.JitterBuffer
 import org.openmcx.client.media.SpeechPacketizer
+import org.openmcx.client.media.finish
 import org.openmcx.client.media.RtpPacket
 import org.openmcx.client.media.SpeechCodecFactory
 import org.openmcx.client.media.VideoCapture
@@ -356,6 +357,14 @@ class VideoMediaSession(
         val pcm = ShortArray(AmrWb.FRAME_SAMPLES)
         val limit = durationSeconds?.let { System.currentTimeMillis() + it * 1000L }
         val packets = SpeechPacketizer(r.ptime, r.octetAligned)
+        fun send(speech: SpeechPacketizer.Packet?) {
+            speech ?: return
+            val clear = RtpPacket(r.audioPayloadType, audioSeq, speech.timestamp, audioSsrc, speech.payload, marker = speech.marker).encode()
+            val bytes = protection.let { if (it == null) clear else it.protectRtp(clear) }
+            if (bytes != null) runCatching { ports.audio.send(DatagramPacket(bytes, bytes.size, audioTarget)) }
+            stats.audioSent.incrementAndGet()
+            audioSeq = (audioSeq + 1) and 0xffff
+        }
         try {
             while (currentCoroutineContext().isActive) {
                 if (r.transmissionControl && control.state.value != TxState.HAS_PERMISSION) break
@@ -363,12 +372,18 @@ class VideoMediaSession(
                 if (!source.read(pcm)) { delay(20); continue }
                 val at = audioTs
                 audioTs = (audioTs + AmrWb.FRAME_SAMPLES) and 0xffffffffL
-                val speech = packets.add(encoder.encode(pcm), at) ?: continue
-                val clear = RtpPacket(r.audioPayloadType, audioSeq, speech.timestamp, audioSsrc, speech.payload, marker = speech.marker).encode()
-                val bytes = protection.let { if (it == null) clear else it.protectRtp(clear) }
-                if (bytes != null) runCatching { ports.audio.send(DatagramPacket(bytes, bytes.size, audioTarget)) }
-                stats.audioSent.incrementAndGet()
-                audioSeq = (audioSeq + 1) and 0xffff
+                send(packets.add(encoder.encode(pcm), at))
+            }
+            // What a codec that is behind still holds of the user's speech goes out before the transmission ends.
+            val inTime = limit == null || System.currentTimeMillis() < limit
+            if (inTime && (!r.transmissionControl || control.state.value == TxState.HAS_PERMISSION) &&
+                (currentCoroutineContext().isActive || control.endedByUser)) {
+                cam?.close()
+                encoder.finish { frame ->
+                    send(packets.add(frame, audioTs))
+                    audioTs = (audioTs + AmrWb.FRAME_SAMPLES) and 0xffffffffL
+                }
+                send(packets.flush())
             }
         } finally {
             source.close(); encoder.close()

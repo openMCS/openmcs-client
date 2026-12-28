@@ -514,10 +514,11 @@ class DebugControl(private val context: Context) {
         else { mcvideo().setPriority(emergency = true, enabled = args.firstOrNull() != "off",
             cancelAlertOf = args.firstOrNull { it.startsWith("alert=") }?.removePrefix("alert="), alert = "alert" in args)
             mcvideo().active?.priority ?: "none" }
-        // TS 24.281 §22.2.2.1.1: video-adhoc <MCVideo ID>... | criteria=<criteria> [emergency|imminent] [implicit]
+        // TS 24.281 §22.2.2.1.1: video-adhoc <MCVideo ID>... | criteria=<criteria> | alert-group [emergency|imminent] [implicit]
         "video-adhoc" -> videoJson(mcvideo().adhocCall(args.filter { it.startsWith("sip:") }.map { Engine.mcvideoId(it) },
             args.firstOrNull { it.startsWith("criteria=") }?.removePrefix("criteria="),
-            when { "emergency" in args -> "emergency"; "imminent" in args -> "imminent"; else -> "normal" }, implicit = "implicit" in args))
+            when { "emergency" in args -> "emergency"; "imminent" in args -> "imminent"; else -> "normal" }, implicit = "implicit" in args,
+            alertGroup = if ("alert-group" in args) adhocAlertGroup(org.openmcx.client.location.LocationService.MCVIDEO) else null))
         // §22.2.3.1.1: release the ad hoc group call for everyone; video-hangup leaves it (§22.2.4.1.1).
         "video-adhoc-release" -> { mcvideo().hangup(releaseForAll = true); "released" }
         "video-rejoin" -> videoJson(mcvideo().rejoin())
@@ -1131,10 +1132,10 @@ class DebugControl(private val context: Context) {
     }
 
     /** The ad hoc group of this user's own MCPTT ad hoc group emergency alert, else of the one received alert. */
-    private fun adhocAlertGroup(): String {
-        val mcptt = Engine.alertHandlers.firstOrNull { it.service == org.openmcx.client.location.LocationService.MCPTT }
-        mcptt?.adhoc?.value?.group?.let { return it }
-        val received = Engine.alerts?.received().orEmpty().filter { it.adhoc && org.openmcx.client.location.LocationService.MCPTT in it.services }
+    private fun adhocAlertGroup(service: org.openmcx.client.location.LocationService = org.openmcx.client.location.LocationService.MCPTT): String {
+        val own = Engine.alertHandlers.firstOrNull { it.service == service }
+        own?.adhoc?.value?.group?.let { return it }
+        val received = Engine.alerts?.received().orEmpty().filter { it.adhoc && service in it.services }
             .mapNotNull { it.group }.distinct()
         return received.singleOrNull() ?: throw IllegalStateException(if (received.isEmpty()) "no ad hoc emergency alert group known"
             else "several ad hoc alerts: name the ad hoc group")

@@ -254,6 +254,21 @@ class McvideoPreSessionTest {
         assertEquals(refer.headers["Refer-To"], parts[1].headers.first { it.first.equals("Content-ID", true) }.second.replace("<", "<cid:"))
     }
 
+    /** §22.2.2.2.1 step 9: a call on the group of an ad hoc group emergency alert: the group is the list's single entry. */
+    @Test
+    fun adhocOnAnAlertsGroup() = runBlocking {
+        val lab = established()
+        lab.answerRefer()
+        lab.video.adhocCall(alertGroup = "sip:alert1@mcx.test")
+        val refer = refers(lab).single()
+        checkRefer(lab, refer)
+        val parts = Multipart.parse(refer.contentType, refer.body)
+        assertEquals(listOf(ResourceLists.CONTENT_TYPE, McvideoInfo.CONTENT_TYPE), parts.map { it.mediaType })
+        assertEquals(listOf("sip:alert1@mcx.test"), ResourceLists.parse(parts[0].text).map { it.substringBefore('?') })
+        val info = McvideoInfo.parse(parts[1].text)
+        assertEquals(true to null, info.adhocEmergencyAlertGroup to info.requestUri)
+    }
+
     /** §22.2.2.2.1, §6.2.8.1.24: the server's re-INVITE grants the priority of an emergency ad hoc call, not the REFER's 2xx. */
     @Test
     fun emergencyAdhocGrantedByReinvite() = runBlocking {

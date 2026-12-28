@@ -194,6 +194,13 @@ class TransmissionParticipant(
     }
 
     /**
+     * The user ends their own transmission: what they said before goes out first. False when the server ends it: nothing
+     * more may be sent then.
+     */
+    @Volatile var endedByUser = false
+        private set
+
+    /**
      * The user released Transmit, or cancelled a pending or queued request: §6.2.4.5.3 (with the media stopped first),
      * §6.2.4.4.7 (T100 stopped) and §6.2.4.9.4: Transmission end request, T101 started with C101 at 1, 'U: pending end
      * of transmission'. On-network the participant never sends Transmission Release (§9.2.7): no state of §6.2.4 does.
@@ -201,7 +208,10 @@ class TransmissionParticipant(
     suspend fun release() = lock.withLock {
         when (_state.value) {
             TxState.HAS_PERMISSION, TxState.PENDING_REQUEST, TxState.QUEUED -> {
-                if (_state.value == TxState.HAS_PERMISSION) listener.stopTransmitting()
+                if (_state.value == TxState.HAS_PERMISSION) {
+                    endedByUser = true
+                    try { listener.stopTransmitting() } finally { endedByUser = false }
+                }
                 startEnd()
             }
             else -> Unit

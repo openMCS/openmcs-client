@@ -340,6 +340,20 @@ class McvideoPriorityStatesTest {
         assertEquals(Triple(false, CAROL, group), lab.info(lab.sent("MESSAGE").last())!!.let { Triple(it.adhocAlert, it.originatedBy, it.requestUri) })
     }
 
+    /** §22.2.2.1.1 steps 10 b) NOTE 1, 10 d) iv), 11, 12: a call on the group of an ad hoc group emergency alert. */
+    @Test fun adhocCallOnAnAlertsGroup() = runBlocking {
+        val lab = lab()
+        val group = "sip:alert1@mcx.test"
+        lab.answer = { if (it.method == "INVITE") VideoAnswer(info = McvideoInfo(callingGroupId = group)) else VideoAnswer() }
+        val call = lab.video.adhocCall(alertGroup = group, priority = "emergency")
+        val info = lab.info(lab.sent("INVITE").last())!!
+        assertEquals(Triple(group, true, true), Triple(info.requestUri, info.adhocEmergencyAlertGroup, info.adhocEmergency))
+        assertNull(info.participantCriteria)
+        assertFalse("resource-lists" in String(lab.sent("INVITE").last().body))
+        assertEquals(group, call.groupId)
+        lab.video.hangup()
+    }
+
     /** V37, §6.2.8.1.19 to .25: an ad hoc group call's states. */
     @Test fun adhocCallStates() = runBlocking {
         val lab = lab()

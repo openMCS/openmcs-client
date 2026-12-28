@@ -61,7 +61,7 @@ class BodySchemaTest {
         McvideoInfo(sessionType = "ambient-viewing", ambientViewingType = "remote-init", functionalAlias = user, callToFunctionalAlias = true, calledFunctionalAlias = user),
         McvideoInfo(sessionType = "ambient-viewing", ambientViewingType = "local-init", releaseReason = "call-request-for-viewed-to-client"),
         McvideoInfo(sessionType = "adhoc", participantCriteria = "a,b", adhocEmergency = true, endToEndSecurity = true, preconfiguredGroupId = group,
-            adhocAlert = true, adhocAlertReceived = true),
+            adhocAlert = true, adhocAlertReceived = true, adhocEmergencyAlertGroup = true),
         McvideoInfo(associatedGroupId = group, originatedBy = user, emergencyAlertArea = true, groupGeoArea = false),
         McvideoInfo(requestUri = user, clientId = client, reqType = "functional-alias-status-determination"),
         McvideoInfo(clientId = client, requestType = "fa-group-binding-req", binding = true, bindingAlias = user, unbindingAlias = user),

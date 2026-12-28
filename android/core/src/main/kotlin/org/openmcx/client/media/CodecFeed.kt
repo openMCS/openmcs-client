@@ -19,7 +19,15 @@ class CodecFeed(private val limit: Int = 25) {
     /** Add [frame], and hand over what waits, oldest first, while [take] accepts it (false: no input buffer is free). */
     fun push(frame: ByteArray, take: (ByteArray) -> Boolean) {
         waiting.addLast(frame)
-        while (waiting.isNotEmpty() && take(waiting.first())) waiting.removeFirst()
+        hand(take)
         while (waiting.size > limit) { waiting.removeFirst(); dropped++ }
     }
+
+    /** Hand over what waits, with nothing new to add. True when nothing waits any more. */
+    fun hand(take: (ByteArray) -> Boolean): Boolean {
+        while (waiting.isNotEmpty() && take(waiting.first())) waiting.removeFirst()
+        return waiting.isEmpty()
+    }
+
+    fun clear() = waiting.clear()
 }

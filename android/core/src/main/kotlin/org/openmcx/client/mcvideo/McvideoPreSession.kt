@@ -313,7 +313,9 @@ class McvideoPreSession internal constructor(private val svc: McvideoService) {
             parts += Part(ResourceLists.CONTENT_TYPE, ResourceLists.encode(listOf(entry)).toByteArray(), named)
         } else {
             if (offered.implicitRequest) parts += sdp
-            val xml = info.encode().toByteArray()
+            // §22.2.2.2.1 step 9: the alert's group is the resource list's single entry, not in <mcvideo-request-uri>.
+            val alertGroup = c.groupId.takeIf { c.adhocAlertGroup && rejoin == null }
+            val xml = (if (alertGroup != null) info.copy(requestUri = null) else info).encode().toByteArray()
             when {
                 rejoin != null -> {
                     val sealed = svc.client.protection.mcvideoBodies(listOf(Part(McvideoInfo.CONTENT_TYPE, xml))).single()
@@ -322,7 +324,7 @@ class McvideoPreSession internal constructor(private val svc: McvideoService) {
                 }
                 c.adhocCriteria != null && c.adhocTargets.isEmpty() -> parts += Part(McvideoInfo.CONTENT_TYPE, xml, named)
                 else -> {
-                    parts += Part(ResourceLists.CONTENT_TYPE, ResourceLists.encode(c.adhocTargets.map {
+                    parts += Part(ResourceLists.CONTENT_TYPE, ResourceLists.encode((alertGroup?.let(::listOf) ?: c.adhocTargets).map {
                         McpttPreSession.uriWithHeaders(it, ACCEPT_CONTACTS) }).toByteArray(), named)
                     parts += Part(McvideoInfo.CONTENT_TYPE, xml)
                 }
@@ -330,7 +332,7 @@ class McvideoPreSession internal constructor(private val svc: McvideoService) {
         }
         val request = newRefer(referTo)
         request.headers.add("Require", "multiple-refer")
-        if (c.isAdhoc && rejoin == null && c.adhocTargets.isEmpty()) ACCEPT_CONTACTS.forEach { (k, v) -> request.headers.add(k, v) }
+        if (c.isAdhoc && rejoin == null && c.adhocTargets.isEmpty() && !c.adhocAlertGroup) ACCEPT_CONTACTS.forEach { (k, v) -> request.headers.add(k, v) }
         if (c.isAdhoc) resourcePriority?.let { request.headers.add("Resource-Priority", it) }
         val body = if (parts.isEmpty()) ByteArray(0) else Multipart.encode(parts).let { (type, bytes) -> request.headers.add("Content-Type", type); bytes }
         event("call ${c.id}: REFER")

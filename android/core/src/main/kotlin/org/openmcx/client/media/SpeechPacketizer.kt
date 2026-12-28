@@ -38,3 +38,13 @@ class SpeechPacketizer(ptime: Int, private val octetAligned: Boolean) {
     /** The microphone is muted: the next packet starts a talkspurt. */
     fun pause(): Packet? = flush().also { talkspurt = true }
 }
+
+/**
+ * The end of the speech: what a codec that is behind still holds of it goes to [send], which is told each frame's place in
+ * the stream by its call; for [limitMs] at most, then the rest is given up.
+ */
+fun SpeechEncoder.finish(limitMs: Long = 500, send: (AmrWb.Frame) -> Unit) {
+    val end = System.nanoTime() + limitMs * 1_000_000
+    while (System.nanoTime() < end) send(remaining() ?: return)
+    discard()
+}

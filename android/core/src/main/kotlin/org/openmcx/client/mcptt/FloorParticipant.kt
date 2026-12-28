@@ -169,12 +169,25 @@ class FloorParticipant(
         true
     }
 
+    /**
+     * The user ends their own speech: what they said before goes out first. False when the server ends it: nothing
+     * more may be sent then.
+     */
+    @Volatile var endedByUser = false
+        private set
+
+    /** Stop the media because the user is done. */
+    private suspend fun stopTalkingByUser() {
+        endedByUser = true
+        try { listener.stopTalking() } finally { endedByUser = false }
+    }
+
     /** The user released PTT (or cancelled a pending request, or left the queue). */
     suspend fun release() = lock.withLock {
         when (_state.value) {
             FloorState.HAS_PERMISSION, FloorState.PENDING_REQUEST -> {
                 if (_state.value == FloorState.HAS_PERMISSION) {
-                    listener.stopTalking()
+                    stopTalkingByUser()
                     // The last speech packet and the Floor Release go on different ports: give the packet a head start
                     // so that the server has relayed it before it takes the floor back.
                     delay(RELEASE_AFTER_SPEECH_MS)
@@ -259,7 +272,7 @@ class FloorParticipant(
         val talking = _state.value == FloorState.HAS_PERMISSION
         try {
             if (talking) {
-                listener.stopTalking()
+                stopTalkingByUser()
                 delay(RELEASE_AFTER_SPEECH_MS) // as [release]
                 sendOnce(FloorMessage.release(serverSsrc, indicator = indicator()))
             }
