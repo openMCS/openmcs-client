@@ -37,6 +37,14 @@ tests everything.
 When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request. GitHub starts that
 workflow from `main` only.
 
+### Required checks
+
+The ruleset `Main: required checks` (`.github/rulesets/main.json`, applied with
+`gh api -X POST repos/openMCS/openmcs-client/rulesets --input .github/rulesets/main.json`) makes `main` take changes
+only through a pull request whose CI passed: the check `7 · Summary`, which passes only when the six other jobs
+passed, from GitHub Actions. It has no bypass, so it holds for maintainers and administrators too; a pull request
+behind `main` need not be updated first. The regressions on the lab machine are not a required check.
+
 ## 2. The same checks by hand
 
 With openmcs-server checked out beside this repository, or `OPENMCS_SERVER` set to its path:
