@@ -2074,8 +2074,8 @@ private:
     // accept (TS 24.581 clause 14.3.1: an answer has no fmtp parameter the offer had not).
     bool request_on_active = false;
     std::uint32_t video_ssrc = 0, frame = 0;
-    // TS 24.581 clause 6.2.4.4.6 step 2: the Audio SSRC of the Transmitting User a Transmission Granted gave (this
-    // client sends no audio RTP; kept for the status).
+    // TS 24.581 clause 6.2.4.4.6 step 2: the Audio SSRC of the Transmitting User a Transmission Granted gave, of the
+    // sound this client sends on command (mcvideo-sound).
     std::uint32_t audio_ssrc = 0;
     // TS 24.581 clause 14.4: the "mc_audio_ssrc" and "mc_video_ssrc" of the SDP answer, the SSRCs to use when the
     // implicit transmission request is granted (TS 24.281 clause 6.2.1 NOTEs 2 and 3); 0 when the answer gave none.
@@ -2125,9 +2125,18 @@ private:
     std::uint16_t revoke_cause = 0;
     // "<SSRC>:<RTP timestamp>" -> checksum of the picture, sent or received.
     Json sent_frames = Json::object(), received_frames = Json::object();
+    // The sound of the call (TS 26.281 clause 4.1.2, AMR-WB): the encoder, the next 20 ms frame and when it is due,
+    // what was sent and received, and "<SSRC>:<RTP timestamp>" -> checksum of the encoded frame.
+    std::unique_ptr<AmrWbCodec> sound_encoder;
+    std::uint32_t sound_frame = 0;
+    std::uint16_t sound_sequence = 0;
+    std::uint64_t next_sound = 0;
+    unsigned sound_sent = 0, sound_received = 0;
+    Json sent_sound = Json::object(), received_sound = Json::object();
   };
 
   std::optional<McvideoCall> mcvideo_call_;
+  bool mcvideo_sound_ = false; // "mcvideo-sound on": a tone goes with this client's pictures
   // Live video for an agent (mcvideo.live, mcvideo/live_video.cpp; off unless configured): I420 pictures of the
   // configured size written to a FIFO are transmitted in place of the test pattern, the latest one at each frame.
   int live_video_fd_ = -1;
@@ -2664,6 +2673,8 @@ private:
   void mcvideo_control_message(const transmission::Packet &packet);
 
   void mcvideo_tick(std::uint64_t now);
+  void mcvideo_sound_tick(McvideoCall &call, std::uint64_t now);
+  void mcvideo_sound_packet(const Datagram &datagram);
 
   void mcvideo_poll();
 

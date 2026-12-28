@@ -293,7 +293,10 @@ has it: the lab scenarios run each server feature through this client.
 - Subscription to group dynamic data (`mcvideo-gdd-subscribe`, TS 24.281 clause 8.2.1.6)
 - `<gw-mcvideo-usage>` in the service authorisation when configured (`mcvideo.via_gateway_ue`)
 - Video pull and push, one-to-one and to or from the server with its recording; ambient viewing; remote transmission
-- Functional aliases, regroups, remote group selection, location
+- Sound (AMR-WB) with the pictures: a test tone on command (`mcvideo-sound on`, off at first); received sound is counted
+  (`mcvideo_sound_received`), not played
+- Functional aliases, regroups, remote group selection, location; another user's affiliations seen and changed
+  (`mcvideo-affiliation-subscribe`, `mcvideo-affiliate-remote`)
 - End-to-end protected video (GMK, PCK), protected transmission control and XML signalling
 
 ## What is not supported

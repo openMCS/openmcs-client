@@ -759,6 +759,9 @@ void Client::mcvideo_publish_affiliation(bool affiliate, const std::vector<std::
 //   [emergency|imminent]   mcvideo-private <MCVideo ID> [auto|manual|force-auto] [no-control] [emergency] [alert]
 //   [implicit]
 //   mcvideo-answer   mcvideo-reject   mcvideo-transmit   mcvideo-end (also mcvideo-release)
+//   mcvideo-sound on|off   (a tone sent with the pictures; off at first)
+//   mcvideo-affiliation-subscribe <MCVideo ID> [fetch]   mcvideo-affiliation-unsubscribe <MCVideo ID>
+//   mcvideo-affiliate-remote <MCVideo ID> <group> affiliate|deaffiliate mandatory|negotiated
 //   mcvideo-emergency on|off [alert|alert=<MCVideo ID>]   mcvideo-imminent on|off   mcvideo-alert on
 //   mcvideo-alert off [user=<MCVideo ID>] [group=<group>] [emergency]   mcvideo-group <group> [affiliate]
 //   mcvideo-imminent-cancel [group]   mcvideo-queue-position
@@ -964,6 +967,11 @@ void Client::mcvideo_command(const std::string &cmd) {
     return mcvideo_group_call(implicit, argument, priority);
   }
   if (verb == "mcvideo-transmit") return mcvideo_request_transmission();
+  if (verb == "mcvideo-sound") {
+    if (argument != "on" && argument != "off") throw std::runtime_error("mcvideo-sound on|off");
+    mcvideo_sound_ = argument == "on";
+    return;
+  }
   if (verb == "mcvideo-remote-transmit" || verb == "mcvideo-remote-cancel")
     return mcvideo_remote_transmission(argument, verb == "mcvideo-remote-transmit");
   if (verb == "mcvideo-end" || verb == "mcvideo-release") return mcvideo_end_transmission();

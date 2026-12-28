@@ -165,7 +165,8 @@ class AndroidVideoLab(migration.AndroidVideoLab, AndroidLab):
     COMMANDS = migration.AndroidVideoLab.COMMANDS | {
         'mcvideo-rejoin': 'video-rejoin', 'mcvideo-receive': 'video-receive', 'mcvideo-stop-receiving': 'video-reception-end',
         'mcvideo-emergency': 'video-emergency', 'mcvideo-imminent': 'video-imminent', 'mcvideo-fa': 'mcvideo-fa',
-        'mcvideo-remote-transmit': 'video-remote'}  # fmt: skip
+        'mcvideo-remote-transmit': 'video-remote', 'mcvideo-affiliation-subscribe': 'video-affiliation-subscribe',
+        'mcvideo-affiliate-remote': 'video-affiliate-remote', 'mcvideo-select-remote': 'video-remote-select'}  # fmt: skip
     CALLS = {'mcvideo-private': 'video-call', 'mcvideo-private-fa': 'video-call-fa', 'mcvideo-push': 'video-push',
              'mcvideo-pull': 'video-pull', 'mcvideo-ambient': 'video-ambient'}  # fmt: skip
 
@@ -205,6 +206,7 @@ class AndroidVideoLab(migration.AndroidVideoLab, AndroidLab):
             mcvideo_priority=call.get('priority') or 'normal', mcvideo_participants=call.get('participants') or {},
             mcvideo_receiving=call.get('receiving'), mcvideo_alerts=self.app('video-alerts'),
             mcvideo_pre_session=dict(session, in_use=bool(session.get('call'))) if session.get('state') == 'established' else None,
+            mcvideo_target_affiliations=self.app('video-procedures').get('target_affiliations') or {},
             mcvideo_adhoc_alert_state=int(number[0]) if number else 0,
             mcvideo_adhoc_alert_group=(adhoc.get('mcvideo') or adhoc.get('video') or {}).get('group'),
             mcvideo_received_adhoc_alerts={one['group']: one for one in alerts.get('received') or [] if one['adhoc']},

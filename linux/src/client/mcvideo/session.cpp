@@ -11,9 +11,21 @@
 
 #include "client.hpp"
 
+#include <array>
+#include <cmath>
 #include <cstring>
 
 namespace mcx {
+
+namespace {
+//------------------------------------------------------------------------------
+// Helper: the checksum of an encoded speech frame (FNV-1a, as video::checksum of a picture).
+std::uint32_t sound_checksum(const std::vector<std::uint8_t> &frame) {
+  std::uint32_t hash = 2166136261u;
+  for (const auto byte : frame) hash = (hash ^ byte) * 16777619u;
+  return hash;
+}
+} // namespace
 
 //------------------------------------------------------------------------------
 // TS 24.281 clauses 21.2.1.1, 21.3.1.1 and 21.2.1.2: request or remove a group or user regroup using a preconfigured
@@ -1587,6 +1599,7 @@ void Client::mcvideo_tick(std::uint64_t now) {
   mcvideo_timers_tick(now);
   if (!mcvideo_call_) return;
   auto &call = *mcvideo_call_;
+  mcvideo_sound_tick(call, now);
   if (!call.granted || !call.remote || !call.remote->video || !call.encoder || now < call.next_frame) return;
   const auto rate = call.encoder->options().frame_rate;
   call.next_frame = now + 1000 / rate;
@@ -1615,6 +1628,58 @@ void Client::mcvideo_tick(std::uint64_t now) {
 }
 
 //------------------------------------------------------------------------------
+// TS 26.281 clause 4.1.2 with RFC 4867: with "mcvideo-sound on", a tone of changing pitch as AMR-WB in RTP, 20 ms a
+// packet, with the Audio SSRC of the Transmission Granted, while this client has the permission to transmit.
+void Client::mcvideo_sound_tick(McvideoCall &call, std::uint64_t now) {
+  if (!mcvideo_sound_ || !call.granted || !call.remote || !call.audio_ssrc) return;
+  if (!call.sound_encoder) call.sound_encoder = std::make_unique<AmrWbCodec>();
+  if (call.next_sound + 200 < now) call.next_sound = now;
+  for (; call.next_sound <= now; call.next_sound += 20) {
+    std::array<std::int16_t, 320> samples{};
+    const double pitch = 300.0 + 20.0 * (call.sound_frame % 50);
+    for (std::size_t index = 0; index < samples.size(); ++index)
+      samples[index] = static_cast<std::int16_t>(8000.0 * std::sin(2.0 * 3.14159265358979 * pitch * index / 16000.0));
+    const auto timestamp = call.sound_frame * 320;
+    const auto frame = call.sound_encoder->encode(samples, amr_wb_send_mode(0, call.remote->mode_set));
+    RtpPacket rtp{call.remote->payload_type, call.sound_frame == 0, call.sound_sequence++, timestamp, call.audio_ssrc,
+                  pack_amr_wb(frame, call.remote->octet_aligned)};
+    ++call.sound_frame;
+    auto bytes = encode_rtp(rtp);
+    if (call.local.protected_media) try {
+        bytes = mcvideo_protection_.protect_media(bytes, mcvideo_user());
+      } catch (const PacketKeyExpired &) {
+        // TS 33.180 annex E.6.10: not sent, as the pictures (mcvideo_tick).
+        status_["mcvideo_key_expired_packets"] = status_.value("mcvideo_key_expired_packets", 0ULL) + 1;
+        continue;
+      }
+    call.audio->send(bytes, server_target(call.remote->address, call.remote->audio_port), call.remote->audio_port);
+    ++call.sound_sent;
+    if (call.sent_sound.size() < 400)
+      call.sent_sound[std::to_string(rtp.ssrc) + ":" + std::to_string(timestamp)] = sound_checksum(frame);
+  }
+}
+
+//------------------------------------------------------------------------------
+// TS 26.281 clause 4.1.2 with RFC 4867: a received packet of the call's sound: counted and its encoded frame recorded,
+// not played. As the pictures (mcvideo_video_packet): from the server only, and only in 'U: has permission to
+// receive' (TS 24.581 clause 6.2.5.1); SRTP under the key of the user who transmits.
+void Client::mcvideo_sound_packet(const Datagram &datagram) {
+  auto &call = *mcvideo_call_;
+  if (!call.remote || !sent_by_server(datagram.source, call.remote->address, call.remote->audio_port)) return;
+  if (call.timers && call.timers->reception_state() != transmission::ReceptionState::HasPermission) return;
+  const auto sender = call.type == "private" ? call.peer : call.transmitter;
+  if (call.local.protected_media && sender.empty()) throw std::runtime_error("protected sound from an unknown sender");
+  const auto packet = decode_rtp(
+      call.local.protected_media ? mcvideo_protection_.unprotect_media(datagram.bytes, sender) : datagram.bytes);
+  if (packet.payload_type != call.local.payload_type) throw std::runtime_error("unexpected sound payload type");
+  const auto frames = unpack_amr_wb_frames(packet.payload, call.local.octet_aligned);
+  ++call.sound_received;
+  if (!frames.empty() && call.received_sound.size() < 400)
+    call.received_sound[std::to_string(packet.ssrc) + ":" + std::to_string(packet.timestamp)] =
+        sound_checksum(frames.front());
+}
+
+//------------------------------------------------------------------------------
 // Helper: read the call's transmission control, video and audio sockets.
 void Client::mcvideo_poll() {
   for (int index = 0; mcvideo_call_ && index < 16; ++index) {
@@ -1635,8 +1700,15 @@ void Client::mcvideo_poll() {
       event("mcvideo_video_rejected", {{"reason", error.what()}});
     }
   }
-  for (int index = 0; mcvideo_call_ && index < 64; ++index)
-    if (!mcvideo_call_->audio->receive()) break; // the audio component is not played
+  for (int index = 0; mcvideo_call_ && index < 64; ++index) {
+    auto datagram = mcvideo_call_->audio->receive();
+    if (!datagram) break;
+    try {
+      mcvideo_sound_packet(*datagram);
+    } catch (const std::exception &error) {
+      event("mcvideo_sound_rejected", {{"reason", error.what()}});
+    }
+  }
 }
 
 //------------------------------------------------------------------------------
@@ -1649,6 +1721,10 @@ void Client::mcvideo_call_status() {
                             "mcvideo_frames_received",
                             "mcvideo_sent_frames",
                             "mcvideo_received_frames",
+                            "mcvideo_sound_sent",
+                            "mcvideo_sound_received",
+                            "mcvideo_sent_sound",
+                            "mcvideo_received_sound",
                             "mcvideo_undecoded",
                             "mcvideo_queue_position",
                             "mcvideo_queue_cancellations",
@@ -1706,6 +1782,10 @@ void Client::mcvideo_call_status() {
     status_["mcvideo_frames_received"] = call.received;
     status_["mcvideo_sent_frames"] = call.sent_frames;
     status_["mcvideo_received_frames"] = call.received_frames;
+    status_["mcvideo_sound_sent"] = call.sound_sent;
+    status_["mcvideo_sound_received"] = call.sound_received;
+    status_["mcvideo_sent_sound"] = call.sent_sound;
+    status_["mcvideo_received_sound"] = call.received_sound;
     status_["mcvideo_undecoded"] = call.undecoded;
     status_["mcvideo_skipped_before_key"] = call.skipped_before_key;
     status_["mcvideo_queue_position"] = call.queue_position ? Json(*call.queue_position) : Json();
