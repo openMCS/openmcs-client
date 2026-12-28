@@ -51,7 +51,7 @@ This directory is `android/` of the openmcs-client repository; the openmcs-serve
 | `tools` | `gradle-docker.sh` (Dockerised Gradle), `build-image/` (the build image), `instrumented-test.sh` |
 | `lab/androidlab.py` | Builds a lab: the OpenMCS servers with redroid (Android 15) containers as the MC UEs, or real phones |
 | `lab/nettools`, `lab/capture` | Helper images: nftables and tc for coverage loss and impairment in a client's network namespace; packet capture |
-| `tests/` | `scenarios.py` (end-to-end S1-S24), `video.py`, `attachments.py` (phone labs), `migration.py` and `interconnect.py` (a partner system, below) and `test_androidlab.py` (unit tests of the lab tool) |
+| `tests/` | `scenarios.py` (end-to-end S1-S24), `video.py`, `attachments.py` (phone labs), `migration.py`, `interconnect.py` and `emulator.py` (a partner system, below) and `test_androidlab.py` (unit tests of the lab tool) |
 | `docs/` | Feature documents, wire contracts, conformance matrix and test report |
 
 ## Build
@@ -221,7 +221,9 @@ otherwise. The key moves into the Android Keystore at its first use.
 `tests/migration.py` runs the server's migration scenario (MCPTT, or both services in a lab with MCVideo) with the app as
 the user who migrates, and
 `tests/interconnect.py` those of calls, functional aliases, regroups and temporary groups of two systems, MCPTT and MCVideo,
-with the app as one of the users; their docstrings have the commands.
+with the app as one of the users; their docstrings have the commands. Redroid neither encodes nor decodes H.264, so
+`tests/emulator.py` runs the MCVideo ones of `interconnect.py` with the app on the Android emulator, on the lab's network
+over Wi-Fi, and compares every picture it sends and receives with the other side's.
 
 Signalling protection follows each service's service configuration document, as the Linux client: XML confidentiality
 and integrity under the service's CSK (uploaded with the service authorisation) when its `<confidentiality-protection>`

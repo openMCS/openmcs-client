@@ -2125,6 +2125,8 @@ private:
     std::uint16_t revoke_cause = 0;
     // "<SSRC>:<RTP timestamp>" -> checksum of the picture, sent or received.
     Json sent_frames = Json::object(), received_frames = Json::object();
+    // The same of the coded pictures (coded_picture_hash), as the Android app has them.
+    Json sent_units = Json::object(), received_units = Json::object();
     // The sound of the call (TS 26.281 clause 4.1.2, AMR-WB): the encoder, the next 20 ms frame and when it is due,
     // what was sent and received, and "<SSRC>:<RTP timestamp>" -> checksum of the encoded frame.
     std::unique_ptr<AmrWbCodec> sound_encoder;
@@ -3352,6 +3354,7 @@ private:
 
   // ---- MCData file distribution over HTTP, mcdata/file_distribution.cpp (TS 24.282 clauses 10.2.2 to 10.2.4).
   static std::string sha256_hex(const std::string &data);
+  static std::string coded_picture_hash(const video::AccessUnit &unit);
 
   static bool save_file(const std::filesystem::path &target, const std::string &contents);
 

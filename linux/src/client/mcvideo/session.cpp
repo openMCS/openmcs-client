@@ -1584,10 +1584,21 @@ void Client::mcvideo_video_packet(const Datagram &datagram, bool multicast) {
       continue;
     }
     ++call.received;
+    if (call.received_units.size() < 400)
+      call.received_units[std::to_string(packet.ssrc) + ":" + std::to_string(packet.timestamp)] = coded_picture_hash(unit);
     if (call.received_frames.size() < 400)
       call.received_frames[std::to_string(packet.ssrc) + ":" + std::to_string(packet.timestamp)] =
           video::checksum(*picture);
   }
+}
+
+//------------------------------------------------------------------------------
+// Helper: the fingerprint of a coded picture, the first eight octets of the SHA-256 of its NAL units, as the Android
+// app's (VideoMediaSession.kt): two clients with different decoders are compared by it.
+std::string Client::coded_picture_hash(const video::AccessUnit &unit) {
+  std::string octets;
+  for (const auto &nal : unit) octets.append(nal.begin(), nal.end());
+  return sha256_hex(octets).substr(0, 16);
 }
 
 //------------------------------------------------------------------------------
@@ -1622,6 +1633,8 @@ void Client::mcvideo_tick(std::uint64_t now) {
     call.video->send(bytes, server_target(call.remote->address, call.remote->video->port), call.remote->video->port);
   }
   ++call.sent;
+  if (call.sent_units.size() < 400)
+    call.sent_units[std::to_string(call.video_ssrc) + ":" + std::to_string(timestamp)] = coded_picture_hash(unit);
   // The sender's own reconstruction: what a receiver must show for this timestamp.
   if (const auto local = call.reference->decode(unit); local && call.sent_frames.size() < 400)
     call.sent_frames[std::to_string(call.video_ssrc) + ":" + std::to_string(timestamp)] = video::checksum(*local);
@@ -1721,6 +1734,8 @@ void Client::mcvideo_call_status() {
                             "mcvideo_frames_received",
                             "mcvideo_sent_frames",
                             "mcvideo_received_frames",
+                            "mcvideo_sent_units",
+                            "mcvideo_received_units",
                             "mcvideo_sound_sent",
                             "mcvideo_sound_received",
                             "mcvideo_sent_sound",
@@ -1782,6 +1797,8 @@ void Client::mcvideo_call_status() {
     status_["mcvideo_frames_received"] = call.received;
     status_["mcvideo_sent_frames"] = call.sent_frames;
     status_["mcvideo_received_frames"] = call.received_frames;
+    status_["mcvideo_sent_units"] = call.sent_units;
+    status_["mcvideo_received_units"] = call.received_units;
     status_["mcvideo_sound_sent"] = call.sound_sent;
     status_["mcvideo_sound_received"] = call.sound_received;
     status_["mcvideo_sent_sound"] = call.sent_sound;

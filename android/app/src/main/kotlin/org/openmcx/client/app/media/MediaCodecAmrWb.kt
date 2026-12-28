@@ -39,12 +39,16 @@ object MediaCodecAmrWb : SpeechCodecFactory {
         private val info = MediaCodec.BufferInfo()
         private var presentationUs = 0L
 
-        /** Queue one input buffer and wait for the matching output. */
+        /**
+         * Queue one input buffer and wait for the matching output. A codec that is behind (a busy device) and has no input
+         * buffer free costs this frame, not the call's speech: its output is taken, which frees one for the next.
+         */
         protected fun process(input: ByteArray): ByteArray? {
             val index = codec.dequeueInputBuffer(TIMEOUT_US)
-            check(index >= 0) { "codec input not available" }
-            codec.getInputBuffer(index)!!.apply { clear(); put(input) }
-            codec.queueInputBuffer(index, 0, input.size, presentationUs, 0)
+            if (index >= 0) {
+                codec.getInputBuffer(index)!!.apply { clear(); put(input) }
+                codec.queueInputBuffer(index, 0, input.size, presentationUs, 0)
+            }
             presentationUs += 20_000
             repeat(10) {
                 val out = codec.dequeueOutputBuffer(info, TIMEOUT_US)
