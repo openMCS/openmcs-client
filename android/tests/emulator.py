@@ -15,7 +15,7 @@ where redroid cannot: the pictures alice sends and receives between two systems 
 
 The Wi-Fi is needed because the app does not register by SIP digest on mobile data. The guest gets a fixed address,
 which the servers' configuration names as alice's. MCX_ANDROID_AVD names the virtual device (mcx36), MCX_ANDROID_APK
-the APK: the emulator's encoder refuses KEY_PREPEND_HEADER_TO_SYNC_FRAMES, so an app that sets it sends no pictures.
+another APK than the build's.
 """
 
 import argparse

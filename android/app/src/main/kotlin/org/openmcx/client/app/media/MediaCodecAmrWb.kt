@@ -7,6 +7,7 @@ package org.openmcx.client.app.media
 import android.media.MediaCodec
 import android.media.MediaFormat
 import org.openmcx.client.media.AmrWb
+import org.openmcx.client.media.CodecFeed
 import org.openmcx.client.media.SpeechCodecFactory
 import org.openmcx.client.media.SpeechDecoder
 import org.openmcx.client.media.SpeechEncoder
@@ -39,17 +40,24 @@ object MediaCodecAmrWb : SpeechCodecFactory {
         private val info = MediaCodec.BufferInfo()
         private var presentationUs = 0L
 
+        private val feed = CodecFeed()
+
         /**
-         * Queue one input buffer and wait for the matching output. A codec that is behind (a busy device) and has no input
-         * buffer free costs this frame, not the call's speech: its output is taken, which frees one for the next.
+         * Queue the input and wait for the matching output. While the codec is behind, the input waits (CodecFeed) and the
+         * output is that of an earlier one, or none yet; taking it is what frees the codec's buffers again.
          */
         protected fun process(input: ByteArray): ByteArray? {
-            val index = codec.dequeueInputBuffer(TIMEOUT_US)
-            if (index >= 0) {
-                codec.getInputBuffer(index)!!.apply { clear(); put(input) }
-                codec.queueInputBuffer(index, 0, input.size, presentationUs, 0)
+            var timeout = TIMEOUT_US // for the first only: the microphone goes on meanwhile
+            feed.push(input) { frame ->
+                val index = codec.dequeueInputBuffer(timeout)
+                timeout = 0
+                if (index >= 0) {
+                    codec.getInputBuffer(index)!!.apply { clear(); put(frame) }
+                    codec.queueInputBuffer(index, 0, frame.size, presentationUs, 0)
+                    presentationUs += 20_000
+                }
+                index >= 0
             }
-            presentationUs += 20_000
             repeat(10) {
                 val out = codec.dequeueOutputBuffer(info, TIMEOUT_US)
                 when {
