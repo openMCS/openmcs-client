@@ -543,7 +543,8 @@ SipResponse Client::mcvideo_invite(const SipMessage &message) {
     event("mcvideo_pre_session_replace_offered", {{"session", mcvideo_pre_->dialog}, {"by", message.dialog_id}});
   }
   auto answer = mcvideo_answer_invite(message, info);
-  if (answer.status_code >= 300) {
+  // Refused for its key (mcvideo_accept_protection), the call has ended already (mcvideo_end_call).
+  if (answer.status_code >= 300 && mcvideo_call_) {
     if (mcvideo_call_->pck_id) mcvideo_protection_.end_private(mcvideo_call_->pck_id);
     mcvideo_pre_return_media(*mcvideo_call_);
     mcvideo_call_.reset();
