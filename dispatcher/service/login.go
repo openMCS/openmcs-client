@@ -5,6 +5,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/json"
@@ -112,7 +113,9 @@ func (p *position) startBrowserLogin(w http.ResponseWriter) (string, error) {
 		Nonce        string `json:"nonce"`
 		CodeVerifier string `json:"code_verifier"`
 	}
-	if err := json.Unmarshal(out, &request); err != nil || request.URL == "" || request.State == "" || request.CodeVerifier == "" {
+	// The request is the last line; the engine's events (a CRL fetched for IdMS's certificate) may come before it.
+	lines := bytes.Split(bytes.TrimSpace(out), []byte("\n"))
+	if err := json.Unmarshal(lines[len(lines)-1], &request); err != nil || request.URL == "" || request.State == "" || request.CodeVerifier == "" {
 		return "", errors.New("the engine gave no authorization request")
 	}
 	binding := randomHex(32)
