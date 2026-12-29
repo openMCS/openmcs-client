@@ -7,6 +7,7 @@
 tests/test_binary.py [path/to/mcx-client]     (default: build/mcx-client)
 """
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -21,6 +22,14 @@ class Binary(unittest.TestCase):
         result = subprocess.run([str(BINARY)], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('--config', result.stderr)
+
+    def test_sigpipe_does_not_stop_it(self):
+        """A write on a connection the peer has closed is an error, not the end of the program."""
+        reader, writer = os.pipe()
+        os.close(reader)
+        result = subprocess.run([str(BINARY), '--config', '/nonexistent'], stderr=writer, timeout=20)
+        os.close(writer)
+        self.assertEqual(result.returncode, 1)
 
 
 if __name__ == '__main__':

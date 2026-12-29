@@ -15,6 +15,9 @@
 // Helper: parse the arguments, activate from MCX Admin once when asked, run a control command, print an authorization
 // request or else run the client.
 int main(int argc, char **argv) {
+  // A peer closing its connection (a SIP core that refuses the client's certificate) is a write error, not a reason
+  // to stop: OpenSSL writes with write(), which would raise SIGPIPE.
+  std::signal(SIGPIPE, SIG_IGN);
   try {
     auto args = mcx::arguments(argc, argv);
     // MCX Admin activation: once, then the activated configuration is used. Without --password-file the user is
