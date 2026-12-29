@@ -444,26 +444,25 @@ void Client::mcdata_group_fd_allowed(const std::string &group, std::uint64_t siz
 }
 
 //------------------------------------------------------------------------------
-// TS 24.282 clause 9.2.2.2.1 3)b)iii): "if the group identity identifies a temporary group ..., the <anyExt> element
-// with the <associated-group-id> element set to the MCData group ID of a constituent group the MCData client is member
-// of": the constituents of the group's <on-network-temporary> (TS 24.481 clause 7.2.4.2); the user's configured MCData
-// group or one it is affiliated to first, else the first listed (the GMS forms the group of the user's groups).
+// TS 24.282 clause 9.2.2.2.1 3)b)iii): "if the group identity identifies a temporary group or a group regroup based on a
+// preconfigured group ..., the <anyExt> element with the <associated-group-id> element set to the MCData group ID of a
+// constituent group the MCData client is member of" (mcdata_constituent): the groups of the regroup this client was told
+// of, or the constituents of the group's <on-network-temporary> (TS 24.481 clause 7.2.4.2). A regroup of users has none.
 std::string Client::mcdata_associated_group(const std::string &group) {
-  const auto response = http_.request("GET", groups_xcap() + "/global/byGroupID/" + xcap_segment(group), {},
-                                      {{"Authorization", bearer()}});
-  if (response.status != 200) return {};
   std::vector<std::string> constituents;
-  try {
-    constituents = group_temporary_constituents(response.body);
-  } catch (const std::exception &) {
-    return {};
+  if (mcdata_regroups_.contains(group)) {
+    constituents = mcdata_regroups_.at(group).value("groups", constituents);
+  } else {
+    const auto response = http_.request("GET", groups_xcap() + "/global/byGroupID/" + xcap_segment(group), {},
+                                        {{"Authorization", bearer()}});
+    if (response.status != 200) return {};
+    try {
+      constituents = group_temporary_constituents(response.body);
+    } catch (const std::exception &) {
+      return {};
+    }
   }
-  if (constituents.empty()) return {};
-  for (const auto &id : constituents)
-    if (id == mcdata_group()) return id;
-  for (const auto &id : constituents)
-    if (mcdata_groups_.contains(id)) return id;
-  return constituents.front();
+  return client_rules::mcdata_constituent(constituents, mcdata_group(), mcdata_groups_, mcdata_user());
 }
 
 //------------------------------------------------------------------------------
@@ -493,27 +492,8 @@ bool Client::mcdata_kms_selected(const SipResponse &response, const std::string 
                    {"receiver_kms", krr.receiver_kms},
                    {"initiator_list", krr.initiator_any ? Json("ANY") : Json(krr.initiator_list)},
                    {"receiver_list", krr.receiver_any ? Json("ANY") : Json(krr.receiver_list)}});
-    if (krr.initiator != mcdata_user() || krr.receiver != target)
-      throw std::runtime_error("a KMS Redirect Response for another MIKEY message");
-    if (earlier >= 3) throw std::runtime_error("too many KMS Redirect Responses");
     const auto known = mcdata_keys_->known_kms();
-    if (known.empty()) throw std::runtime_error("KMS identity not provisioned");
-    const auto &home = known.front();
-    const auto listed = [](const std::vector<std::string> &list, const std::string &uri) {
-      return std::find(list.begin(), list.end(), uri) != list.end();
-    };
-    if (!krr.initiator_any && !listed(krr.initiator_list, home))
-      throw std::runtime_error("no acceptable initiator KMS");
-    std::vector<std::string> receivers;
-    if (krr.receiver_any)
-      receivers = known;
-    else
-      for (const auto &uri : krr.receiver_list)
-        if (listed(known, uri)) receivers.push_back(uri);
-    if (receivers.empty()) throw std::runtime_error("no acceptable receiver KMS");
-    chosen = listed(receivers, home) ? home : receivers.front();
-    if (chosen == krr.receiver_kms && home == krr.initiator_kms)
-      throw std::runtime_error("the KMS Redirect Response selects the KMSs already used");
+    chosen = client_rules::redirected_receiver_kms(krr, mcdata_user(), target, known, earlier, 3);
     record["selected_receiver_kms"] = chosen;
     record["result"] = "new MIKEY message";
   } catch (const std::exception &error) {

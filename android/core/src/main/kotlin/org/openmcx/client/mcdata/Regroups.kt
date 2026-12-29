@@ -98,6 +98,9 @@ class McdataRegroups(private val psi: String, private val created: (McdataRegrou
     /** §23.2.1.3 4): the client is affiliated with the regroups it was told were created. */
     fun affiliated(group: String): Boolean = group in _state.value.regroups
 
+    /** §23.2.1.3 3): the constituent groups of the regroup [group], none for a regroup of users; null when it is no regroup. */
+    fun constituents(group: String): List<String>? = _state.value.regroups[group]?.groups
+
     /** §23.1: the group whose configuration, keys included, a communication on [group] uses: a regroup's preconfigured group. */
     fun configuredGroup(group: String): String = _state.value.regroups[group]?.preconfigured ?: group
 

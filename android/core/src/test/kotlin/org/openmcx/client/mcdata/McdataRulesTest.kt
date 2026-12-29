@@ -78,10 +78,14 @@ class McdataRulesTest {
 
     @Test fun theAssociatedGroupOfATemporaryGroup() {
         val a = "sip:operations@mcx.test"; val b = "sip:operations-noemergency@mcx.test"
-        assertEquals(b, McdataGroupRules.associatedGroup(listOf(a, b), b, listOf(a, b)))
-        assertEquals(a, McdataGroupRules.associatedGroup(listOf("sip:x@mcx.test", a), null, listOf(a)))
-        assertEquals("sip:x@mcx.test", McdataGroupRules.associatedGroup(listOf("sip:x@mcx.test"), null, emptyList()))
-        assertNull(McdataGroupRules.associatedGroup(emptyList(), a, listOf(a)))
+        val partner = "sip:shared@b.test"; val user = "sip:alice@mcx.test"
+        assertEquals(b, McdataGroupRules.associatedGroup(listOf(a, b), b, listOf(a, b), user))
+        assertEquals(a, McdataGroupRules.associatedGroup(listOf("sip:x@mcx.test", a), null, listOf(a), user))
+        assertEquals("sip:x@mcx.test", McdataGroupRules.associatedGroup(listOf("sip:x@mcx.test"), null, emptyList(), user))
+        assertNull(McdataGroupRules.associatedGroup(emptyList(), a, listOf(a), user))
+        // A regroup with a partner's group: the user's own system first, but only a group the user is affiliated to.
+        assertEquals(a, McdataGroupRules.associatedGroup(listOf(partner, a), null, listOf(partner, a), user))
+        assertEquals(partner, McdataGroupRules.associatedGroup(listOf(a, partner), a, listOf(partner), user))
     }
 
     @Test fun theDefaultFileAvailabilityOfTheServiceConfiguration() {

@@ -750,6 +750,60 @@ inline bool mcdata_adhoc_key_agreed(std::string_view expected, std::string_view 
 }
 
 //------------------------------------------------------------------------------
+// TS 33.180 clause 5.2.8.2.5: the receiver KMS a KMS Redirect Response (redirect: keying::KmsRedirect) selects for a new
+// MIKEY message of this user to the target; throws when the communication fails. known: the KMSs whose certificates this
+// client holds, its Home KMS first. The Home KMS signs (the only identity keys held) and must be an acceptable initiator
+// KMS; the receiver KMS is the Home KMS if acceptable, else the first listed one that is known ("ANY": any known one).
+// Not followed: a redirect for another MIKEY message (its IDRi, IDRr), one that selects the KMSs just used, and one after
+// `earlier` reached `most` for this communication.
+template <typename Redirect>
+std::string redirected_receiver_kms(const Redirect &redirect, const std::string &user, const std::string &target,
+                                    const std::vector<std::string> &known, unsigned earlier, unsigned most) {
+  if (redirect.initiator != user || redirect.receiver != target)
+    throw std::runtime_error("a KMS Redirect Response for another MIKEY message");
+  if (earlier >= most) throw std::runtime_error("too many KMS Redirect Responses");
+  if (known.empty()) throw std::runtime_error("KMS identity not provisioned");
+  const auto &home = known.front();
+  const auto listed = [](const std::vector<std::string> &list, const std::string &uri) {
+    return std::find(list.begin(), list.end(), uri) != list.end();
+  };
+  if (!redirect.initiator_any && !listed(redirect.initiator_list, home))
+    throw std::runtime_error("no acceptable initiator KMS");
+  std::vector<std::string> receivers;
+  if (redirect.receiver_any)
+    receivers = known;
+  else
+    for (const auto &uri : redirect.receiver_list)
+      if (listed(known, uri)) receivers.push_back(uri);
+  if (receivers.empty()) throw std::runtime_error("no acceptable receiver KMS");
+  const auto chosen = listed(receivers, home) ? home : receivers.front();
+  if (chosen == redirect.receiver_kms && home == redirect.initiator_kms)
+    throw std::runtime_error("the KMS Redirect Response selects the KMSs already used");
+  return chosen;
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 9.2.2.2.1 3) b) iii): the <associated-group-id> of an SDS to a temporary group or a regroup: "a
+// constituent group the MCData client is member of", whose server then checks the affiliation to it (clause 9.2.2.5.2
+// step 3 g)). Of the groups the user is affiliated to: the preferred one (the configured group), one of the user's own system
+// (domain of user), any; without one the first of the constituents. Empty for no constituents.
+inline std::string mcdata_constituent(const std::vector<std::string> &constituents, const std::string &preferred,
+                                      const std::set<std::string> &affiliated, const std::string &user) {
+  const auto at = user.find('@');
+  const auto domain = at == user.npos ? std::string{} : user.substr(at);
+  const auto first = [&](const auto &fits) {
+    return std::find_if(constituents.begin(), constituents.end(),
+                        [&](const auto &group) { return affiliated.contains(group) && fits(group); });
+  };
+  auto chosen = first([&](const std::string &group) { return group == preferred; });
+  if (chosen == constituents.end())
+    chosen = first([&](const std::string &group) { return !domain.empty() && group.ends_with(domain); });
+  if (chosen == constituents.end()) chosen = first([](const std::string &) { return true; });
+  if (chosen != constituents.end()) return *chosen;
+  return constituents.empty() ? std::string{} : constituents.front();
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clause 9.2.2.2.1 3A) a) iv) A) with clause 24.2.7.2: an ad hoc group standalone SDS of a client that
 // protects its payloads and is configured with preconfigured groups for ad hoc groups, to users or criteria (no ad hoc
 // group yet): the ad hoc group determination comes first, which gives the ad hoc group identity and the preconfigured

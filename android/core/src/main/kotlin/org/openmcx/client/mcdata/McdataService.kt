@@ -205,9 +205,9 @@ class McdataService(private val client: McxClient) : ServiceHandler {
         // §9.2.2.2.1 steps 2b ii and 3b v: an alias presented only while it is active for this user, and a one-to-one
         // SDS to an alias (<call-to-functional-alias-ind>), or to the MCData ID the server selected for it.
         val presented = client.aliasesOf(McService.MCDATA).value.let { a -> a.inUse?.takeIf { it in a.active } }
-        // §9.2.2.2.1 3)b)iii): to a temporary group, the constituent group of the user in <associated-group-id>.
+        // §9.2.2.2.1 3)b)iii): to a temporary group or a regroup, the constituent group of the user in <associated-group-id>.
         val info = if (group) McdataInfo(requestType = "group-sds", requestUri = target, clientId = client.config.clientId, functionalAlias = presented,
-            associatedGroupId = groupDocument?.let(::associatedGroup))
+            associatedGroupId = associatedGroup(target, groupDocument))
         else McdataInfo(requestType = "one-to-one-sds", functionalAlias = presented, callToFunctionalAlias = if (toAlias) true else null,
             calledFunctionalAlias = calledAlias)
         val parts = mutableListOf(Part(McdataInfo.CONTENT_TYPE, info.encode().toByteArray()))
@@ -253,14 +253,16 @@ class McdataService(private val client: McxClient) : ServiceHandler {
         McdataTransmission.groupSds(client, group, size, mediaPlane, session)
 
     /**
-     * TS 24.282 §9.2.2.2.1 3)b)iii): the constituent group the user belongs to of the temporary group whose document is
-     * [text] (its <on-network-temporary>, TS 24.481 §7.2.4.2), or null for a group that is not temporary.
+     * TS 24.282 §9.2.2.2.1 3)b)iii): the constituent group the user belongs to of the regroup [group] the user was told of,
+     * or of the temporary group whose document is [text] (its <on-network-temporary>, TS 24.481 §7.2.4.2); null for any
+     * other group and a regroup of users.
      */
-    internal fun associatedGroup(text: String): String? {
-        val constituents = runCatching { org.openmcx.client.documents.GroupDocument.parse(text).temporaryConstituents }.getOrNull()
+    internal fun associatedGroup(group: String, text: String?): String? {
+        val constituents = client.mcdataRegroupGroups(group) ?: text?.let {
+            runCatching { org.openmcx.client.documents.GroupDocument.parse(it).temporaryConstituents }.getOrNull() }
         if (constituents.isNullOrEmpty()) return null
         return McdataGroupRules.associatedGroup(constituents, config.groups.firstOrNull(),
-            config.groups + client.status.value.mcdata.affiliations.keys)
+            client.status.value.mcdata.affiliations.filterValues { org.openmcx.client.body.Affiliation.counts(it) }.keys, config.userId)
     }
 
     /**

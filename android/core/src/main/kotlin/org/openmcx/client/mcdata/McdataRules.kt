@@ -132,12 +132,17 @@ class McdataGroupRules(
         }
 
         /**
-         * TS 24.282 §9.2.2.2.1 3)b)iii): the <associated-group-id> of an SDS to a temporary group: a constituent group
-         * (TS 24.481 §7.2.4.2 <on-network-temporary>) the user is a member of: [preferred] first, then one of [groups],
-         * else the first listed (the GMS forms the temporary group of the user's groups); null for no constituents.
+         * TS 24.282 §9.2.2.2.1 3)b)iii): the <associated-group-id> of an SDS to a temporary group or a regroup: a
+         * constituent group the user is a member of, whose server checks the affiliation to it (§9.2.2.5.2 3)g)). Of the
+         * [affiliated] ones: [preferred], one of the own system of [user], any; without one the first listed; null for no
+         * constituents.
          */
-        fun associatedGroup(constituents: List<String>, preferred: String?, groups: Collection<String>): String? =
-            constituents.firstOrNull { it == preferred } ?: constituents.firstOrNull { it in groups } ?: constituents.firstOrNull()
+        fun associatedGroup(constituents: List<String>, preferred: String?, affiliated: Collection<String>, user: String): String? {
+            val own = constituents.filter { it in affiliated }
+            val domain = user.substringAfter('@', "")
+            return own.firstOrNull { it == preferred } ?: own.firstOrNull { domain.isNotEmpty() && it.endsWith("@$domain") }
+                ?: own.firstOrNull() ?: constituents.firstOrNull()
+        }
     }
 }
 

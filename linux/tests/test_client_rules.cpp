@@ -585,6 +585,60 @@ void test_call_key_group() {
 }
 
 //------------------------------------------------------------------------------
+// TS 33.180 clause 5.2.8.2.5: the KMS a KMS Redirect Response selects, for the three services.
+void test_kms_redirect() {
+  struct Redirect {
+    std::string initiator = "sip:alice@a", initiator_kms = "kms.a", receiver = "sip:bob@b", receiver_kms = "kms.a";
+    std::vector<std::string> initiator_list, receiver_list{"kms.unknown", "kms.b", "kms.c"};
+    bool initiator_any = true, receiver_any = false;
+  };
+  const std::vector<std::string> known{"kms.a", "kms.c", "kms.b"};
+  const auto selected = [&](const Redirect &redirect, unsigned earlier = 0) -> std::string {
+    try {
+      return mcx::client_rules::redirected_receiver_kms(redirect, "sip:alice@a", "sip:bob@b", known, earlier, 1);
+    } catch (const std::exception &) {
+      return "";
+    }
+  };
+  Redirect redirect;
+  check(selected(redirect) == "kms.b", "the first listed KMS this client knows");
+  check(selected(redirect, 1).empty(), "a second redirect of one call");
+  redirect.receiver = "sip:carol@b";
+  check(selected(redirect).empty(), "a redirect for another user");
+  redirect = {};
+  redirect.initiator = "sip:mallory@a";
+  check(selected(redirect).empty(), "a redirect for another initiator");
+  redirect = {};
+  redirect.initiator_any = false;
+  check(selected(redirect).empty(), "an empty initiator list accepts no KMS");
+  redirect.initiator_list = {"kms.b", "kms.a"};
+  check(selected(redirect) == "kms.b", "the home KMS is an acceptable initiator KMS");
+  redirect = {};
+  redirect.receiver_list = {"kms.unknown"};
+  check(selected(redirect).empty(), "no listed KMS known");
+  redirect.receiver_any = true;
+  redirect.receiver_list.clear();
+  check(selected(redirect).empty(), "ANY selects the home KMS, which was refused just now");
+  redirect.receiver_kms = "kms.b";
+  check(selected(redirect) == "kms.a", "ANY: the home KMS");
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 9.2.2.2.1 3) b) iii): the constituent group an SDS on a regroup or a temporary group names.
+void test_mcdata_constituent() {
+  using mcx::client_rules::mcdata_constituent;
+  const std::vector<std::string> groups{"sip:theirs@b", "sip:ours@a", "sip:more@a"};
+  const std::string alice = "sip:alice@a";
+  const std::set<std::string> all(groups.begin(), groups.end());
+  check(mcdata_constituent(groups, "sip:more@a", all, alice) == "sip:more@a", "the configured group first");
+  check(mcdata_constituent(groups, "sip:none@a", all, alice) == "sip:ours@a", "then one of the user's own system");
+  check(mcdata_constituent(groups, "sip:ours@a", {"sip:theirs@b"}, alice) == "sip:theirs@b",
+        "a group the user is not affiliated to speaks for nobody: the partner's");
+  check(mcdata_constituent(groups, "sip:none@a", {}, alice) == "sip:theirs@b", "without an affiliation the first");
+  check(mcdata_constituent({}, "sip:ours@a", all, alice).empty(), "a regroup of users has no constituent group");
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clauses 24.1, 24.2.2.1.1 (2xx step 3), 24.2.2.1.2 step 6, 24.2.7.2 and 9.2.2.2.1 3A) a) iv) A) with TS
 // 33.180 clause 8.4: the preconfigured group whose GMK protects the payloads of an MCData ad hoc group.
 void test_mcdata_adhoc_security() {
@@ -1275,6 +1329,8 @@ int main() {
   test_floor_multiplexing();
   test_call_key_group();
   test_adhoc_security();
+  test_kms_redirect();
+  test_mcdata_constituent();
   test_mcdata_adhoc_security();
   test_data_pck_end();
   test_notifiers();

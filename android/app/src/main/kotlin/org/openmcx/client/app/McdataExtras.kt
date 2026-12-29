@@ -51,6 +51,7 @@ object McdataExtras {
                 scope.launch { runCatching { client.mcpttGroupKeyFetch?.invoke(group) }.onFailure { client.event("mcdata regroup: key of $group: ${it.message}") } } }
         }) { client.event(it) }
         client.mcdataProtection?.configuredGroup = notices::configuredGroup
+        client.mcdataRegroupGroups = notices::constituents
         client.handlers.add(notices)
         regroups = notices
         // TS 24.282 §14.2.1: the operational values come from the group document at the GMS (TS 24.481 §6.3.3).

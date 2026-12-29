@@ -503,7 +503,9 @@ class McxClient(
      * it last acquired the MCData service; null: none.
      */
     @Volatile var mcdataLastGroup: String? = null
-        internal set
+
+    /** TS 24.282 §23.2.1.3 3): the constituent groups of an MCData regroup the user was told of (McdataRegroups); null for none. */
+    @Volatile var mcdataRegroupGroups: (String) -> List<String>? = { null }
     /** TS 24.282 §24.2.2.1.1 p1: whether the MCData service configuration allows ad hoc group communications (null: not read). */
     @Volatile var mcdataAdhocSupported: Boolean? = null
         internal set
