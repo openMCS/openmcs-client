@@ -125,19 +125,12 @@ class McdataProtection(
 
     /**
      * TS 33.180 clause 5.2.8.2.5: after the KMS Redirect Response [krr] to the PCK this user ([self]) sent [peer], a new
-     * PCK under the selected KMSs, the refused one forgotten. 1: the home KMS must be a listed initiator KMS (this client
-     * has no migration KMS); 2: of the listed receiver KMSs whose certificate it holds, the home KMS, else the first; the
-     * pair just refused is not tried again (as the Linux client). Throws [KeyError] when the communication fails.
+     * PCK under the selected KMSs ([KmsRedirect.choose]), the refused one forgotten. Throws [KeyError] when the
+     * communication fails.
      */
     suspend fun redirectedPck(krr: KmsRedirect, self: String, peer: String): Pair<KeyMessage, String> {
         val keys = keyClient()
-        if (krr.initiator != self || krr.receiver != peer) throw KeyError("a KMS Redirect Response for another MIKEY message")
-        val home = keys.ownKmsUri ?: throw KeyError("KMS identity not provisioned")
-        fun same(a: String, b: String) = a.trimEnd('/') == b.trimEnd('/')
-        if (!krr.initiatorAny && krr.initiatorList.none { same(it, home) }) throw KeyError("no acceptable initiator KMS")
-        val receivers = if (krr.receiverAny) listOf(home) else krr.receiverList.filter(keys::knowsKms)
-        val chosen = receivers.firstOrNull { same(it, home) } ?: receivers.firstOrNull() ?: throw KeyError("no acceptable receiver KMS")
-        if (same(chosen, krr.receiverKms) && same(home, krr.initiatorKms)) throw KeyError("the KMSs selected are those already used")
+        val chosen = krr.choose(self, peer, keys.ownKmsUri, keys::knowsKms)
         forget(peer)
         val (key, message) = keys.makePckAt(peer, chosen)
         return keep(key, peer) to message

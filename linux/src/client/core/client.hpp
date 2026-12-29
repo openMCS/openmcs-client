@@ -786,7 +786,7 @@ class Client {
   int krr_retries_ = 0;
 
   static std::optional<std::string> krr_body(const SipResponse &response);
-  std::string krr_receiver_kms(const SipResponse &response);
+  std::string krr_receiver_kms(const SipResponse &response, const std::string &target);
 
   // Announced private call transfer (TS 24.379 clause 11.1.8.2.3), requesting side: the
   // call with the transferred user on hold, the target, and the target's dialog

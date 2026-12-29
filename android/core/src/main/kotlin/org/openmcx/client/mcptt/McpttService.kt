@@ -1217,19 +1217,23 @@ class McpttService(
 
     /**
      * TS 33.180 §5.2.8.2.5, as the Linux client's private_call_kms_redirect: what a refusal of [call] that carries a KMS
-     * Redirect Response asks for, once for a call: its PCK keyed to the first receiver KMS listed whose certificate this
-     * client holds (a user of a partner system has that system's KMS). Null: the call fails.
+     * Redirect Response asks for, once for a call: its PCK keyed to the receiver KMS it selects ([KmsRedirect.choose];
+     * a user of a partner system has that system's KMS). Null: the call fails.
      */
     internal fun kmsRedirected(call: Call, response: SipResponse): KmsRedirected? {
         if (response.status != 488 || call.redirectedKms != null) return null
         val krr = KmsRedirect.of(response.contentType, response.body) ?: return null
-        val chosen = if (krr.receiver == call.peer && krr.initiator == config.userId) krr.choose(knownKms) else null
-        event("call ${call.id}: KMS Redirect Response from ${krr.creator}: receiver KMSs ${krr.receiverList}, chosen $chosen")
-        return chosen?.let(::KmsRedirected)
+        val chosen = runCatching { krr.choose(config.userId, call.peer.orEmpty(), homeKms(), knownKms) }
+        event("call ${call.id}: KMS Redirect Response from ${krr.creator}: receiver KMSs ${krr.receiverList}, " +
+            (chosen.getOrNull()?.let { "chosen $it" } ?: chosen.exceptionOrNull()?.message))
+        return chosen.getOrNull()?.let(::KmsRedirected)
     }
 
     /** Whether this client holds the certificate of a KMS; replaced in tests. */
     internal var knownKms: (String) -> Boolean = { client.keysOf(McService.MCPTT)?.knowsKms(it) == true }
+
+    /** The user's own KMS; replaced in tests. */
+    internal var homeKms: () -> String? = { client.keysOf(McService.MCPTT)?.ownKmsUri }
 
     private suspend fun originate(type: CallType, peer: String?, group: String?, targets: List<String>, commencement: Commencement?,
                                   floorControl: Boolean = true, priority: String = "normal", toAlias: Boolean = false,

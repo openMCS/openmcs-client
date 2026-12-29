@@ -426,6 +426,7 @@ class McpttCallTypesTest {
         val keyedFor = mutableListOf<String?>()
         lab.service.pckMaker = { _, kms -> keyedFor += kms; pck to java.util.Base64.getEncoder().encodeToString(byteArrayOf(7)) }
         lab.service.knownKms = { it == "kms.b" }
+        lab.service.homeKms = { "kms.a" }
         val call = lab.service.privateCall(bob)
         assertEquals("established", call.state)
         assertEquals(listOf(null, "kms.b"), keyedFor)

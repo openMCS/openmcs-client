@@ -1167,9 +1167,10 @@ class McvideoService(
             // TS 33.180 §5.2.8.2.5: a KMS Redirect Response to our PCK: key it again to a receiver KMS we know, once.
             if (response.status == 488 && call.pckId != null && call.targetKms == null) KmsRedirect.of(response.contentType, response.body)?.let { krr ->
                 call.krr = krr
-                val chosen = krr.choose { client.videoKeys?.knowsKms(it) == true }
-                event("call ${call.id}: KMS Redirect Response from ${krr.creator}: receiver KMSs ${krr.receiverList}, chosen $chosen")
-                throw if (chosen != null) KmsRedirected(chosen) else CallError("KMS Redirect Response: no acceptable receiver KMS", 488)
+                val chosen = runCatching { krr.choose(config.userId, target.orEmpty(), client.videoKeys?.ownKmsUri) { client.videoKeys?.knowsKms(it) == true } }
+                val why = chosen.exceptionOrNull()?.message
+                event("call ${call.id}: KMS Redirect Response from ${krr.creator}: receiver KMSs ${krr.receiverList}, ${why ?: "chosen ${chosen.getOrNull()}"}")
+                throw chosen.getOrNull()?.let(::KmsRedirected) ?: CallError("KMS Redirect Response: $why", 488)
             }
             if (!response.isSuccess) {
                 val warning = response.headers["Warning"]?.let { " ($it)" } ?: ""

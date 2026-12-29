@@ -344,24 +344,31 @@ void Client::private_call_alias_redirect(const SipResponse &response) {
 }
 
 //------------------------------------------------------------------------------
-// TS 33.180 clause 5.2.8.2.5 and annex D.4: the first receiver KMS a KMS Redirect Response lists that this client holds
-// a certificate for; throws without one.
-std::string Client::krr_receiver_kms(const SipResponse &response) {
+// TS 33.180 clause 5.2.8.2.5 and annex D.4: the receiver KMS that a KMS Redirect Response to this client's PCK for the
+// target selects (redirected_receiver_kms), followed once for a call; throws when it selects none.
+std::string Client::krr_receiver_kms(const SipResponse &response, const std::string &target) {
   const auto redirect = keying::parse_krr(*krr_body(response));
-  const auto chosen = std::find_if(redirect.receiver_list.begin(), redirect.receiver_list.end(),
-                                   [&](const std::string &kms) { return keys_->knows_kms(kms); });
-  status_["last_krr"] = {{"creator", redirect.creator},
-                         {"receiver_kms", redirect.receiver_kms},
-                         {"receiver_list", redirect.receiver_list},
-                         {"chosen", chosen == redirect.receiver_list.end() ? "" : *chosen}};
-  event("kms_redirect_received", status_["last_krr"]);
-  if (chosen == redirect.receiver_list.end()) throw std::runtime_error("no acceptable receiver KMS");
-  return *chosen;
+  Json record{{"creator", redirect.creator},
+              {"receiver_kms", redirect.receiver_kms},
+              {"receiver_list", redirect.receiver_any ? Json("ANY") : Json(redirect.receiver_list)},
+              {"chosen", ""}};
+  std::string failed;
+  try {
+    record["chosen"] =
+        client_rules::redirected_receiver_kms(redirect, user(), target, keys_->known_kms(), krr_retries_, 1);
+  } catch (const std::exception &error) {
+    failed = error.what();
+    record["reason"] = failed;
+  }
+  status_["last_krr"] = record;
+  event("kms_redirect_received", record);
+  if (!failed.empty()) throw std::runtime_error(failed);
+  return record["chosen"];
 }
 
 //------------------------------------------------------------------------------
 // TS 33.180 clause 5.2.8.2.5: a KMS Redirect Response; key the PCK again to the
-// first receiver KMS listed that this client holds a certificate for, in the same request otherwise: an emergency call,
+// receiver KMS it selects (krr_receiver_kms), in the same request otherwise: an emergency call,
 // a call without floor control, or one placed for a remote, transfer or forwarding request stays what it is.
 void Client::private_call_kms_redirect(const std::string &target, const SipResponse &response) {
   private_emergency_refused();
@@ -369,7 +376,7 @@ void Client::private_call_kms_redirect(const std::string &target, const SipRespo
     if (followup_ && followup_->target == target) report_followup(false);
   };
   try {
-    const auto chosen = krr_receiver_kms(response);
+    const auto chosen = krr_receiver_kms(response, target);
     ++krr_retries_;
     schedule([this, target, failed, kms = chosen, call = placed_call_] {
       if (!dialog_.empty()) return failed();
@@ -544,7 +551,7 @@ bool Client::ambient_call_kms_redirect(const std::string &arguments, const std::
                                        const SipResponse &response) {
   std::string kms;
   try {
-    kms = krr_receiver_kms(response);
+    kms = krr_receiver_kms(response, target);
   } catch (const std::exception &error) {
     event("kms_redirect_failed", {{"reason", error.what()}});
     return false;

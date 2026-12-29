@@ -427,10 +427,29 @@ class KmsRedirectTest {
         val r = KmsRedirect.parse(krr)
         assertEquals("sip:mcvideo@mcx.test", r.creator); assertEquals("https://other", r.receiverKms)
         assertEquals(listOf("https://kms2", "https://kms:8443"), r.receiverList); assertTrue(r.initiatorAny)
-        assertEquals("https://kms:8443", r.choose { it == "https://kms:8443" })
-        assertNull(r.choose { false })
+        assertEquals("https://kms:8443", r.choose(alice, bob, "https://kms:8443") { false }) // the home KMS
+        assertEquals("https://kms2", r.choose(alice, bob, "https://home") { it == "https://kms2" })
         assertEquals(r, KmsRedirect.of(KmsRedirect.CONTENT_TYPE, krr.toByteArray()))
         assertNull(KmsRedirect.of("application/sdp", "v=0".toByteArray()))
+    }
+
+    private val alice = "sip:alice.mcvideo@mcx.test"
+    private val bob = "sip:bob.mcvideo@mcx.test"
+
+    /** TS 33.180 §5.2.8.2.5: a redirect that is not followed. */
+    @Test fun notForThisCallOrWithoutAnAcceptableKms() {
+        val r = KmsRedirect.parse(krr)
+        fun refused(redirect: KmsRedirect, peer: String = bob, home: String? = "https://home") =
+            assertTrue(runCatching { redirect.choose(alice, peer, home) { it == "https://kms2" } }.exceptionOrNull() is org.openmcx.client.security.KeyError)
+        refused(r, peer = "sip:carol@mcx.test")
+        refused(r.copy(initiator = bob))
+        refused(r, home = null)
+        refused(r.copy(receiverList = listOf("https://unknown")))
+        refused(r.copy(initiatorAny = false, initiatorList = listOf("https://kms2")))
+        // "ANY" receiver: the home KMS, unless it was just refused.
+        val any = r.copy(receiverList = emptyList(), receiverAny = true)
+        assertEquals("https://home", any.choose(alice, bob, "https://home") { false })
+        refused(any.copy(receiverKms = "https://home", initiatorKms = "https://home"))
     }
 
     @Test fun anyWithUrisIsRefused() {

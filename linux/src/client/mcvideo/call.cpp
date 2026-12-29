@@ -1330,29 +1330,10 @@ bool Client::mcvideo_kms_redirect(unsigned generation, const SipResponse &respon
                    {"receiver_kms", krr.receiver_kms},
                    {"initiator_list", krr.initiator_any ? Json("ANY") : Json(krr.initiator_list)},
                    {"receiver_list", krr.receiver_any ? Json("ANY") : Json(krr.receiver_list)}});
-    if (krr.initiator != mcvideo_user() || krr.receiver != target)
-      throw std::runtime_error("a KMS Redirect Response for another MIKEY message");
-    if (mcvideo_krr_count_ >= 3) throw std::runtime_error("too many KMS Redirect Responses");
     const auto known = mcvideo_keys_->known_kms();
-    if (known.empty()) throw std::runtime_error("KMS identity not provisioned");
-    const auto &home = known.front();
-    const auto listed = [](const std::vector<std::string> &list, const std::string &uri) {
-      return std::find(list.begin(), list.end(), uri) != list.end();
-    };
-    if (!krr.initiator_any && !listed(krr.initiator_list, home))
-      throw std::runtime_error("no acceptable initiator KMS");
-    std::vector<std::string> receivers;
-    if (krr.receiver_any)
-      receivers = known;
-    else
-      for (const auto &uri : krr.receiver_list)
-        if (listed(known, uri)) receivers.push_back(uri);
-    if (receivers.empty()) throw std::runtime_error("no acceptable receiver KMS");
-    chosen = listed(receivers, home) ? home : receivers.front();
-    record["selected_initiator_kms"] = home;
+    chosen = client_rules::redirected_receiver_kms(krr, mcvideo_user(), target, known, mcvideo_krr_count_, 3);
+    record["selected_initiator_kms"] = known.front();
     record["selected_receiver_kms"] = chosen;
-    if (chosen == krr.receiver_kms && home == krr.initiator_kms)
-      throw std::runtime_error("the KMS Redirect Response selects the KMSs already used");
     record["result"] = "new MIKEY message";
   } catch (const std::exception &error) {
     record["result"] = std::string("communication fails: ") + error.what();
