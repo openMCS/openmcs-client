@@ -219,6 +219,7 @@ object Tags {
     const val SYSTEM_NOTE = "system-note"
     const val RETURN_HOME = "return-home"
     const val MIGRATE_CONFIRM = "migrate-confirm"
+    const val SYSTEM_AUTOMATIC = "system-automatic"
     fun migrate(domain: String) = "migrate-$domain"
     const val SERVER_ADDRESS_EDIT = "server-address-edit"
     const val LOG_OFF = "log-off"
@@ -441,7 +442,7 @@ private fun SettingsScreen(state: UiState, actions: UiActions, close: () -> Unit
                 style = MaterialTheme.typography.bodySmall, color = Mcx.Muted)
             // Set by the partner system's configuration while the user is in one.
             if (state.provisioned && state.migratedTo == null) ServerAddress(state, actions)
-            if (state.migratedTo != null || state.migratableSystems.isNotEmpty() || state.migrationNote != null) CurrentSystem(state, actions)
+            if (state.migratedTo != null || state.migratableSystems.isNotEmpty() || !state.systemAutomatic || state.migrationNote != null) CurrentSystem(state, actions)
             // A section of its own, like Provisioning: tap the heading to show or hide the profile.
             Row(Modifier.fillMaxWidth().clickable { profile = !profile }.testTag(Tags.PROFILE_INFO), verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { Section("Show MCX profile") }
@@ -567,6 +568,16 @@ private fun CurrentSystem(state: UiState, actions: UiActions) {
         state.migrationNote?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = Mcx.WarnInk, modifier = Modifier.testTag(Tags.SYSTEM_NOTE))
         }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Choose the system automatically")
+                Text("In the mobile network of a partner system the app moves you there, and back again in your own, when you are not in a call.",
+                    style = MaterialTheme.typography.bodySmall, color = Mcx.Muted)
+            }
+            Switch(checked = state.systemAutomatic, onCheckedChange = actions::setSystemAutomatic, modifier = Modifier.testTag(Tags.SYSTEM_AUTOMATIC))
+        }
+        if (state.migratedTo == null && !state.systemAutomatic && state.migratableSystems.isEmpty())
+            Text("No partner system for this network" + (state.systemNetwork?.let { " ($it)" } ?: ""), style = MaterialTheme.typography.bodySmall, color = Mcx.Muted)
         if (state.migratedTo == null) for (domain in state.migratableSystems)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(domain, Modifier.weight(1f))

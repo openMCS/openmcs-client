@@ -1967,6 +1967,44 @@ class McxClient(
         return true
     }
 
+    /** The user's profiles of [service] other than the active one that name partner systems, with their indexes. */
+    private suspend fun otherProfiles(service: McService): List<Pair<Int, List<MigratablePartner>>> {
+        val user = when (service) {
+            McService.MCPTT -> config.mcptt?.userId
+            McService.MCVIDEO -> config.mcvideo?.userId
+            McService.MCDATA -> config.mcdata?.userId
+        } ?: return emptyList()
+        val token = requireToken()
+        // No document lists the user's profiles: they are asked for by their index (TS 24.484 §8.3.1A).
+        return (1..8).filter { it != profileIndexOf(service) }.mapNotNull { index ->
+            runCatching {
+                MigratablePartner.ofProfile(org.openmcx.client.body.Xml.parse(documents.serviceProfile(service.name.lowercase(), user, index, token)), service)
+            }.getOrNull()?.takeIf { it.isNotEmpty() }?.let { index to it }
+        }
+    }
+
+    /** The partner systems of the active MCPTT user profile, then, with [others], those of the user's other ones, for [MigrationChoice]. */
+    suspend fun partnerSystems(others: Boolean): List<MigrationChoice.System> =
+        (profile?.migratablePartners.orEmpty() + if (others) otherProfiles(McService.MCPTT).flatMap { it.second } else emptyList())
+            .groupBy { it.domain }.map { (domain, entries) -> MigrationChoice.System(domain, entries.flatMap { it.configuration.networks }.distinct()) }
+
+    /**
+     * TS 24.484 §4.2.2.1.2.3: the user profile that permits migration to the partner system [domain]: the active one, else
+     * the first of the user's others, which is selected; its index goes into the request for migration. The same for
+     * MCVideo and MCData; without such a profile the user migrates without the service.
+     */
+    suspend fun selectProfilesFor(domain: String) {
+        suspend fun select(service: McService, active: List<MigratablePartner>?) {
+            if (active.orEmpty().any { it.domain == domain }) return
+            otherProfiles(service).firstOrNull { (_, partners) -> partners.any { it.domain == domain } }?.let { selectProfile(service, it.first) }
+        }
+        select(McService.MCPTT, profile?.migratablePartners)
+        if (profile?.migratablePartners.orEmpty().none { it.domain == domain }) return
+        for ((service, active) in listOf(McService.MCVIDEO to videoService?.profile?.migratablePartners, McService.MCDATA to mcdataProfile?.migratablePartners))
+            if (if (service == McService.MCVIDEO) videoService != null else config.mcdata != null)
+                runCatching { select(service, active) }.onFailure { event("${service.name} user profile for $domain: ${it.message}") }
+    }
+
     /** The partner system [domain] of the MCData user profile, or null: the user migrates without MCData. */
     fun dataMigratablePartner(domain: String): MigratablePartner? = mcdataProfile?.migratablePartners?.firstOrNull { it.domain == domain }
 

@@ -65,7 +65,7 @@ class UeConfigurationDocumentsTest {
 
     @Test fun theInitialConfiguration() {
         fun document(t101: String) = "<mcptt-UE-initial-configuration xmlns=\"urn:3gpp:mcptt:mcpttUEinitConfig:1.0\" domain=\"mcx.test\">" +
-            "<Default-user-profile User-ID=\"sip:alice@mcx.test\" user-profile-index=\"2\"/><on-network><Timers><T100>1</T100><T101>$t101</T101>" +
+            "<Default-user-profile User-ID=\"sip:alice@mcx.test\" user-profile-index=\"2\"/><on-network><HPLMN PLMN=\"001-01\"/><VPLMN PLMN=\"26202\"/><VPLMN PLMN=\"262-03\"/><Timers><T100>1</T100><T101>$t101</T101>" +
             "<T103>4</T103><T104>0</T104><T132>2</T132></Timers><App-Server-Info><idms-auth-endpoint>https://i/a</idms-auth-endpoint>" +
             "<idms-token-endpoint>https://i/t</idms-token-endpoint><http-proxy/><gms>g</gms><cms>c</cms><kms/></App-Server-Info>" +
             "<GMS-URI>sip:gms@mcx.test</GMS-URI><group-creation-XUI>x</group-creation-XUI><GMS-XCAP-root-URI>https://gms</GMS-XCAP-root-URI>" +
@@ -73,6 +73,7 @@ class UeConfigurationDocumentsTest {
             "<IPv6-Required>false</IPv6-Required></MCVideo-Service-Details></anyExt></on-network></mcptt-UE-initial-configuration>"
         val read = InitialConfiguration.parse(document("3"))
         assertEquals("mcx.test" to 2, read.domain to read.defaultProfile)
+        assertEquals(listOf("001-01", "26202", "262-03"), read.networks)
         assertEquals(3000L, read.timerMs("T101"))
         assertNull(read.timerMs("T104")) // 0: no interval to retransmit at
         assertEquals("https://gms", read.addresses["GMS-XCAP-root-URI"])

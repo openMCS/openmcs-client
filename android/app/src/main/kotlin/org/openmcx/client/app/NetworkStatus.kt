@@ -118,11 +118,15 @@ object NetworkStatus {
         }
         val inserted = TelephonyManager.SIM_STATE_READY in states
         // The registered PLMN; empty when the phone has no mobile service.
-        val mobileNetwork = telephony?.networkOperator?.takeIf { it.length >= 5 }?.let { plmn(it) }
+        val mobileNetwork = registeredPlmn(context)
         val privileges = inserted && runCatching { telephony!!.hasCarrierPrivileges() }.getOrDefault(false)
         val isim = if (privileges) isimPresent(telephony!!) else null
         return Snapshot(transport, wifiGeneration, validated, mcx, sims, mobileNetwork, privileges, isim)
     }
+
+    /** The PLMN the phone is registered in; null without mobile service. */
+    fun registeredPlmn(context: Context): String? =
+        context.getSystemService(TelephonyManager::class.java)?.networkOperator?.takeIf { it.length >= 5 }?.let { plmn(it) }
 
     private fun plmn(numeric: String) = "${numeric.take(3)}-${numeric.drop(3)}"
 

@@ -86,6 +86,17 @@ class DebugControl(private val context: Context) {
         // migrate <domain>, return: to a partner system of the user profile and back (TS 24.379 §7A.2), as the reference client
         "migrate" -> { Engine.migrate(context, args.single()); "migrating" }
         "return" -> { Engine.returnHome(context); "returned" }
+        // migration-choice auto|manual, network <PLMN>|none|phone [ms]: the system for the network (TS 24.484 §4.2.2.1.2), as
+        // the reference client; the network of the tests, which has to stay the same for the time, instead of the phone's.
+        "migration-choice" -> {
+            require(args.single() in setOf("auto", "manual")) { "migration-choice auto|manual" }
+            SystemChoice.setAutomatic(context, args.single() == "auto"); status()
+        }
+        "network" -> {
+            require(args[0] in setOf("none", "phone") || org.openmcx.client.client.MigrationChoice.digits(args[0]) != null) { "network <PLMN>|none|phone [ms]" }
+            args.getOrNull(1)?.let { SystemChoice.settleMs = it.toLong() }
+            SystemChoice.network = args[0].takeIf { it != "phone" }; status()
+        }
         "retry" -> { Engine.client!!.retryNow(); "retrying" }
         "sign-in" -> { Engine.client!!.signIn(); "signing in" }
         // The process ends as on a crash (SIGKILL, as kill -9) just after the reply, so that the tests can check that
@@ -1400,6 +1411,8 @@ class DebugControl(private val context: Context) {
             .put("token_expires_at", s.tokenExpiresAt).put("token_refreshes", s.tokenRefreshes).put("password_logins", s.passwordLogins)
             .put("last_error", s.lastError)
             .put("migratable_systems", JSONArray(s.migratableSystems)).put("migrated_to", client.migration?.domain ?: "")
+            .put("migration_choice", JSONObject().put("mode", if (SystemChoice.automatic) "auto" else "manual")
+                .put("network", SystemChoice.registered ?: "").put("systems", JSONArray(SystemChoice.selectable())))
             .put("migration_error", Engine.migrationError.value).put("migration_deauthorized", s.migrationDeauthorised)
             .put("mcvideo_migratable_systems", JSONArray(s.mcvideoMigratableSystems))
             .put("migration_without_mcvideo", s.migrationWithoutMcvideo ?: JSONObject.NULL)

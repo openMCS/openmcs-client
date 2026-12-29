@@ -165,6 +165,8 @@ class MainActivity : ComponentActivity() {
                 .onFailure { Toast.makeText(this@MainActivity, "Not migrated: ${it.message}", Toast.LENGTH_LONG).show() }
         }
 
+        override fun setSystemAutomatic(on: Boolean) = SystemChoice.setAutomatic(applicationContext, on)
+
         // In the engine's scope: a return goes on when the activity ends.
         override fun returnHome() {
             Engine.scope.launch { runCatching { Engine.returnHome(applicationContext) }.onFailure { Engine.log.add("return: ${it.message}") } }

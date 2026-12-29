@@ -64,15 +64,21 @@ void Client::fetch_group_without_members(const std::string &group) {
 }
 
 //------------------------------------------------------------------------------
+// Helper: the URL of a user profile document of this user (TS 24.484 clauses 8.3.1A, 9.3.1A and 10.3.1A).
+std::string Client::user_profile_url(const std::string &service, const std::string &id, unsigned index) const {
+  return cms_xcap_root() + "/org.3gpp." + service + ".user-profile/users/" + xcap_segment(id) + "/" + service +
+         "-user-profile-" + std::to_string(index) + ".xml";
+}
+
+//------------------------------------------------------------------------------
 // Helper: the URL of a configuration document of this user by the word of "config-fetch": profile, mcvideo-profile,
 // mcdata-profile (TS 24.484 clauses 8.3.1A, 9.3.1A, 10.3.1A), ue-init-config (clause 7.2.1.1), ue-config, mcvideo-ue-config,
 // mcdata-ue-config (clauses 8.2.1A, 9.2.1A, 10.2.1A), service-config,
 // mcvideo-service-config, mcdata-service-config (clauses 8.4, 9.4, 10.4).
 std::string Client::configuration_document_url(const std::string &document) const {
   const auto root = cms_xcap_root() + "/";
-  const auto profile = [&](const std::string &service, const std::string &id, unsigned index) {
-    return root + "org.3gpp." + service + ".user-profile/users/" + xcap_segment(id) + "/" + service + "-user-profile-" +
-           std::to_string(index) + ".xml";
+  const auto profile = [this](const std::string &service, const std::string &id, unsigned index) {
+    return user_profile_url(service, id, index);
   };
   if (document == "profile") return root + profile_document_path();
   if (document == "mcvideo-profile" && mcvideo_enabled())

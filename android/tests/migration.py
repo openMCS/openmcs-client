@@ -166,8 +166,8 @@ class AndroidLab(InterconnectLab):
         state = {'incoming': 'ringing', 'alerting': 'ringing', 'established': 'active'}.get(state, state)
         ever = {one['id']: one for one in [*(app.get('history') or []), *calls]}.values()
         return dict(
-            {key: app.get(key) for key in ('migratable_systems', 'migrated_to', 'migration_error', 'last_forwarding', 'last_error',
-                                          'pre_session')},
+            {key: app.get(key) for key in ('migratable_systems', 'migrated_to', 'migration_error', 'migration_choice',
+                                          'last_forwarding', 'last_error', 'pre_session')},
             logged_off=app.get('logged_off'), registered=app.get('registered'),
             authorized=service.get('authorised'), affiliated=groups.get(group) == 'affiliated', group_id=group,
             call_state='idle' if state in ('released', 'ended') else state, call_type=call.get('type'),
@@ -190,6 +190,8 @@ class AndroidLab(InterconnectLab):
         if name in ('migrate', 'return'):
             self.group = None
             self.app(name, *args)
+        elif name == 'network':
+            self.app(name, args[0], '5000')  # ms: how long it has to stay the same, as the lab's Linux client
         elif name == 'group':
             self.group = args[0]
         elif name == 'affiliate':

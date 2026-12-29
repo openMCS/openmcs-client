@@ -84,7 +84,9 @@ data class ServiceUeConfiguration(val service: String, val limits: Map<String, L
  */
 data class InitialConfiguration(val domain: String = "", val defaultUser: String = "", val defaultProfile: Int? = null,
                                 val timers: Map<String, Long> = emptyMap(), val addresses: Map<String, String> = emptyMap(),
-                                val servers: Map<String, String> = emptyMap(), val ipv6Required: Map<String, Boolean> = emptyMap()) {
+                                val servers: Map<String, String> = emptyMap(), val ipv6Required: Map<String, Boolean> = emptyMap(),
+                                /** The PLMN codes of <HPLMN> and <VPLMN>. */
+                                val networks: List<String> = emptyList()) {
     /** The timer [name] in ms; null without one. A 0, which the document allows, gives no interval to retransmit at. */
     fun timerMs(name: String): Long? = timers[name]?.takeIf { it > 0 }?.times(1000)
 
@@ -111,7 +113,8 @@ data class InitialConfiguration(val domain: String = "", val defaultUser: String
                     .associateWith { servers.required(it).text() } +
                     listOf("GMS-URI", "group-creation-XUI", "GMS-XCAP-root-URI", "CMS-XCAP-root-URI").associateWith { on.required(it).text() },
                 servers = details.associate { (service, e) -> service to e.required("Server-URI").text() },
-                ipv6Required = details.associate { (service, e) -> service to e.required("IPv6-Required").isTrue() })
+                ipv6Required = details.associate { (service, e) -> service to e.required("IPv6-Required").isTrue() },
+                networks = (on.children("HPLMN") + on.children("VPLMN")).filter { it.namespaceURI == NS }.map { it.getAttribute("PLMN") }.filter { it.isNotEmpty() })
         }
     }
 }

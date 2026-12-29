@@ -346,6 +346,10 @@ void Client::run_command(const std::string &cmd) {
     migrate_command(cmd.substr(8));
   } else if (cmd == "return") {
     return_command("command");
+  } else if (cmd.starts_with("migration-choice ")) {
+    migration_choice_command(cmd.substr(17));
+  } else if (cmd.starts_with("network ")) {
+    network_command(cmd.substr(8));
   } else if (cmd == "quit")
     stopping = 1;
   else

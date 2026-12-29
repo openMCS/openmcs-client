@@ -54,6 +54,7 @@ void Client::tick() {
       if (at && std::time(nullptr) >= at) mcvideo_refresh_extra_key_subscription(dialog);
   configuration_subscription_tick();
   csk_renewal_tick();
+  migration_choice_tick(now);
   status_["protected_media"] = protected_media();
   status_["protected_floor"] = protected_floor();
   status_["protected_ready"] =
@@ -687,6 +688,7 @@ void Client::run() {
   if (migrating() && cfg_["mcptt"]["migration"].contains("without_mcdata"))
     mcdata_migration_failed(cfg_["mcptt"]["migration"]["without_mcdata"]);
   cfg_.erase("migration_error");
+  start_migration_choice();
   sip_.start();
   register_and_authorize();
   schedule([this] { sign_in(); });

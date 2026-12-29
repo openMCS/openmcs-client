@@ -9,6 +9,7 @@ import org.openmcx.client.body.McService
 
 import kotlinx.coroutines.launch
 import org.openmcx.client.app.Engine
+import org.openmcx.client.app.SystemChoice
 import org.openmcx.client.app.alert.AlertCenter
 import org.openmcx.client.app.attachments.AttachmentFiles
 import org.openmcx.client.app.attachments.AttachmentKind
@@ -222,6 +223,9 @@ data class UiState(
     /** The partner system the user has migrated to (TS 24.379 §7A), or null; those of the user profile; why a stay ended. */
     val migratedTo: String? = null,
     val migratableSystems: List<String> = emptyList(),
+    /** Whether the app picks the partner system for the mobile network (TS 24.484 §4.2.2.1.2), and that network, if any. */
+    val systemAutomatic: Boolean = true,
+    val systemNetwork: String? = null,
     val migrationNote: String? = null,
     /** Ordinary private calls to this phone ring first (manual answer). */
     val ringFirst: Boolean = false,
@@ -357,6 +361,8 @@ interface UiActions {
     /** Migrate to the partner system [domain] of the user profile (TS 24.379 §7A.2), and return to the user's own. */
     fun migrate(domain: String) {}
     fun returnHome() {}
+    /** The app picks the partner system for the mobile network, or the user does. */
+    fun setSystemAutomatic(on: Boolean) {}
     /** Log off every MC service and de-register (TS 24.379 §7.2.1A step 4); [logOn] brings them back. */
     fun logOff() {}
     fun logOn() {}
@@ -628,7 +634,10 @@ fun snapshot(batteryExempt: Boolean = true): UiState {
         profileServerAddress = Engine.serverAddress.profile,
         serverAddressEdited = Engine.serverAddress.edited,
         migratedTo = client.migration?.domain,
-        migratableSystems = status.migratableSystems,
+        // §4.2.2.1.2.2.3: the user picks among the systems for the network.
+        migratableSystems = if (SystemChoice.automatic) status.migratableSystems else SystemChoice.selectable(),
+        systemAutomatic = SystemChoice.automatic,
+        systemNetwork = SystemChoice.registered,
         migrationNote = if (status.migrationDeauthorised) "Your own system ended the stay here: return to it to be in service again."
             else if (status.mcvideoMigrationDeauthorised) "Your own system ended the stay here for video."
             else if (status.mcdataMigrationDeauthorised) "Your own system ended the stay here for messages and files."

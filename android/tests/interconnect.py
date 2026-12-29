@@ -16,7 +16,8 @@ app as alice of system a, who asks for most of the calls, regroups and temporary
                                                      video_pre_established (with prepare --mcvideo)|
                                                      data_private|data_group|data_files|data_alias|data_regroup|
                                                      data_adhoc (with prepare --mcdata --mcdata-pre-established)|
-                                                     data_migration (with --mcvideo and --migration too)
+                                                     data_migration (with --mcvideo and --migration too)|
+                                                     network (with prepare --migration)
 
 MCX_OPENMCS_SERVER names another checkout of the server than ../../openmcs-server.
 """
@@ -34,7 +35,7 @@ from migration import androidlab  # it sets the path to the server's tests
 from interconnect_lab import InterconnectDataLab
 
 SCENARIOS = {name: f'interconnect_{name}_scenario' for name in
-             ('adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls',
+             ('network', 'adhoc', 'alias', 'regroup', 'regroup_aid', 'temporary', 'chat', 'regroup_calls',
               'pre_established', 'video_private', 'video_group', 'video_adhoc', 'video_alias', 'video_regroup',
               'video_pre_established', 'data_private', 'data_group', 'data_files', 'data_alias', 'data_regroup',
               'data_adhoc', 'data_migration')}  # fmt: skip
@@ -544,7 +545,9 @@ def main():
         scenario.body(lab)
 
     sys.argv = [sys.argv[0], '--directory', str(args.directory)]
-    lab = AndroidMigrationLab if args.scenario == 'data_migration' else {'video': AndroidVideoLab, 'data': AndroidDataLab}.get(args.scenario.split('_')[0], AndroidLab)
+    # The labs whose user changes the system have a group in each.
+    lab = {'data_migration': AndroidMigrationLab, 'network': migration.AndroidLab}.get(args.scenario) or {
+        'video': AndroidVideoLab, 'data': AndroidDataLab}.get(args.scenario.split('_')[0], AndroidLab)  # fmt: skip
     lab(f'android-{args.scenario}', __doc__).run(body)
 
 

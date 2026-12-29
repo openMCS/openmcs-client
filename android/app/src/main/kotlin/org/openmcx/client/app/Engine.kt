@@ -236,6 +236,7 @@ object Engine {
         transportKeySummary = provisioning.transportKeySummary()
         if (transportKeySummary.isNotEmpty()) log.add("transport keys: " + transportKeySummary.entries.joinToString { "${it.key} ${it.value.sorted()}" })
         client = c
+        scope.launch { SystemChoice.follow(context.applicationContext, c, home.sip.publicUserId) }
         // A partner system that does not admit the user: back to their own, which shows why.
         if (partner != null) refusalWatch = scope.launch {
             val reason = c.refusal.await()
@@ -534,6 +535,7 @@ object Engine {
     private var refusalWatch: kotlinx.coroutines.Job? = null
     /** One migration or return at a time. */
     private val moving = kotlinx.coroutines.sync.Mutex()
+    val migrating: Boolean get() = moving.isLocked
     /** Why the last stay in a partner system ended, when not by the user; empty for none. */
     val migrationError = MutableStateFlow("")
 
@@ -544,8 +546,9 @@ object Engine {
      */
     fun migrate(context: Context, domain: String) {
         val c = client ?: throw IllegalStateException("not started")
-        val partner = try {
-            c.migratablePartner(domain)
+        try {
+            // One that another user profile allows is not in the active one yet.
+            if (c.migration != null || !SystemChoice.known(domain)) c.migratablePartner(domain)
         } catch (e: IllegalStateException) {
             c.reportError(e.message ?: "$e"); throw e
         }
@@ -554,6 +557,8 @@ object Engine {
         scope.launch {
             try {
                 log.add("migration to $domain started")
+                c.selectProfilesFor(domain)
+                val partner = c.migratablePartner(domain)
                 val provisioning = Provisioning(context)
                 val bundle = provisioning.bundle()
                 val endpoints = Endpoints.of((Migration.overrides(bundle, domain)["endpoints"] as? kotlinx.serialization.json.JsonObject)
@@ -604,6 +609,11 @@ object Engine {
         } finally {
             moving.unlock()
         }
+    }
+
+    /** The return for the network the phone is in ([SystemChoice]). */
+    fun returnForNetwork(context: Context) {
+        scope.launch { runCatching { returnHome(context) }.onFailure { log.add("return: ${it.message}") } }
     }
 
     /** The log-off in the system left, unless done already; its servers may be out of reach, so not for longer than 5 s. */

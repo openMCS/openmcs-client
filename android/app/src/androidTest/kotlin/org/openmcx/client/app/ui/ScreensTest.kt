@@ -79,6 +79,7 @@ class ScreensTest {
         override fun setServerAddress(host: String?) { recorded += "server address $host" }
         override fun migrate(domain: String) { recorded += "migrate $domain" }
         override fun returnHome() { recorded += "return home" }
+        override fun setSystemAutomatic(on: Boolean) { recorded += "automatic $on" }
         override fun callGroupPriority(group: String, priority: String) { recorded += "group $priority $group" }
         override fun callPrivateEmergency(target: String) { recorded += "private emergency $target" }
         override fun callPriority(emergency: Boolean, enabled: Boolean) { recorded += "priority $emergency $enabled" }
@@ -620,7 +621,10 @@ class ScreensTest {
         compose.onNodeWithTag(Tags.RETURN_HOME).performClick()
         state = state.copy(migratedTo = null, migrationNote = "The partner system did not admit you: registration: 403 Forbidden")
         compose.onNodeWithTag(Tags.SYSTEM_NOTE).assertExists()
-        assertEquals(listOf("migrate b.test", "return home"), recorded)
+        compose.onNodeWithTag(Tags.SYSTEM_AUTOMATIC).performClick()
+        state = state.copy(systemAutomatic = false, systemNetwork = "26203", migratableSystems = emptyList(), migrationNote = null)
+        compose.onNodeWithText("No partner system for this network (26203)").assertExists()
+        assertEquals(listOf("migrate b.test", "return home", "automatic false"), recorded)
     }
 
     @Test

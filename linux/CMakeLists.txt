@@ -94,6 +94,12 @@ target_include_directories(test_client_rules PRIVATE src/client/core)
 target_compile_options(test_client_rules PRIVATE -Wall -Wextra -Wpedantic)
 add_test(NAME client_rules COMMAND test_client_rules)
 
+# The choice of the MC system for the registered network (src/client/core/migration_choice.hpp).
+add_executable(test_migration_choice tests/test_migration_choice.cpp)
+target_include_directories(test_migration_choice PRIVATE src/client/core)
+target_compile_options(test_migration_choice PRIVATE -Wall -Wextra -Wpedantic)
+add_test(NAME migration_choice COMMAND test_migration_choice)
+
 # The background job of the sign-in (src/client/core/handoff.hpp).
 find_package(Threads REQUIRED)
 add_executable(test_handoff tests/test_handoff.cpp)

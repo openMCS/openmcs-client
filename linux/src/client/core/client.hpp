@@ -21,6 +21,7 @@
 #include "client_rules.hpp"
 #include "handoff.hpp"
 #include "location_user_config.hpp"
+#include "migration_choice.hpp"
 #include "transport_key_config.hpp"
 #include "mcx/floor.hpp"
 #include "mcx/group_dynamic_data.hpp"
@@ -1224,6 +1225,26 @@ class Client {
   // configuration of the system the client goes on in after this run, and that change waiting for the log-off.
   std::vector<MigratablePartner> migratable_, mcvideo_migratable_, mcdata_migratable_; // of each service's user profile
   std::optional<Json> next_system_, leaving_for_;
+  // The choice of the system for the registered network (TS 24.484 clause 4.2.2.1.2; migration_choice.hpp): "network
+  // <PLMN>|none" gives the network, "migration-choice auto|manual" the setting, kept in a file next to the status. The
+  // partner systems of the user's other user profiles are read when no entry of the active one is for the network.
+  struct ProfilePartners {
+    unsigned index;
+    std::vector<MigratablePartner> partners;
+  };
+  MigrationChoice choice_;
+  std::vector<ProfilePartners> other_profiles_;
+  [[nodiscard]] std::filesystem::path migration_choice_file() const;
+  void start_migration_choice();
+  void migration_choice_command(const std::string &cmd);
+  void network_command(const std::string &cmd);
+  void migration_choice_tick(std::uint64_t now);
+  void show_migration_choice();
+  void choice_systems();
+  [[nodiscard]] bool idle_for_migration() const;
+  [[nodiscard]] std::string user_profile_url(const std::string &service, const std::string &id, unsigned index) const;
+  [[nodiscard]] std::vector<ProfilePartners> profiles_with_partners(const std::string &service, unsigned except);
+  void select_profiles_for(const std::string &domain);
   void take_migratable_partners(const std::string &profile, const std::string &service);
   [[nodiscard]] Json partner_configuration(const MigratablePartner &partner, const Json &tokens) const;
   void migrate_command(const std::string &domain);
