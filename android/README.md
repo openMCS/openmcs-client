@@ -14,7 +14,7 @@ interoperability-certified implementation.
 | MCData short data service | TS 24.282 §9.2.2, one-to-one and group, with delivery and read notifications (§9.2.1.3, §12.2); over the media plane (MSRP, the phone as the active or the passive endpoint): long messages, SDS sessions, files, their emergency and imminent peril and their release (§9.2.3, §9.2.4, §10.2.5, §13.2; [CONFORMANCE.md](docs/CONFORMANCE.md#mcdata-media-plane-phase-4)) |
 | Pre-established sessions | MCPTT (TS 24.379 §8: calls by REFER, received by Connect, re-INVITE or INVITE with Replaces) and MCData (TS 24.282 §18.3, §9.2.5: SDS and SDS sessions by REFER, emergency included); host candidates only; the phone listens only for the session's MSRP connection ([CONFORMANCE.md](docs/CONFORMANCE.md#pre-established-sessions-phase-5)) |
 | MCData file distribution, MCVideo, emergency alerts, location | [ATTACHMENTS.md](docs/ATTACHMENTS.md), [VIDEO.md](docs/VIDEO.md), [ALERTS.md](docs/ALERTS.md), [LOCATION.md](docs/LOCATION.md) |
-| Migration to a partner system | MCPTT, MCVideo and MCData together: §7A.2 of TS 24.379, TS 24.281 and TS 24.282 with the tokens of TS 33.180 §5.1.4.2; the user picks the system in Settings and returns ([Partner systems](#partner-systems)) |
+| Migration to a partner system | MCPTT, MCVideo and MCData together: §7A.2 of TS 24.379, TS 24.281 and TS 24.282 with the tokens of TS 33.180 §5.1.4.2; the app changes the system with the network, or the user picks it in Settings and returns ([Partner systems](#partner-systems)) |
 | Start-up | OIDC with PKCE (TS 24.482), CMS user profile and GMS group documents, REGISTER, service authorisation by PUBLISH poc-settings, affiliation |
 | Floor control | TS 24.380 floor participant; AMR-WB speech (RFC 4867) through the platform codec |
 | Transport | One outbound TLS flow with mutual authentication and CRLF keepalives (RFC 5626). The phone never listens for SIP |
@@ -117,6 +117,7 @@ Debug builds listen on the abstract socket `@mcxclient-control` for one JSON req
 |---|---|
 | `status` | Phase, registration, authorisation and affiliation per service, calls (with floor events and payload hashes per talk burst), SDS inbox and outbox |
 | `migrate <domain>`, `return` | Migrate to a partner system of the user profile, and return (TS 24.379 §7A.2). `migrate` answers once the migration has begun, or with why it cannot. `status`: `migratable_systems`, `migrated_to` (empty in the user's own system), `migration_error` (why a partner system did not admit the user), `migration_deauthorized`, and for MCVideo `mcvideo_migratable_systems`, `migration_without_mcvideo` (why the user is there without it), `mcvideo_migration_deauthorized`; a failure before the log-off is in `last_error`. `last_forwarding` has the last forwarded private call (`by`, `target`, `reason`, `kms_uri`) |
+| `migration-choice auto\|manual`, `network <PLMN>\|none\|phone [ms]` | Who chooses the partner system, the app by the network or the user; the network to assume instead of the phone's (`phone`: the phone's own again), and how long it must last before it counts (30000). `status`: `migration_choice` |
 | `events [N]` | The last N client events, including the SIP start lines |
 | `private <mcptt-id> [auto\|manual\|force] [no-floor] [emergency [alert]] [implicit\|explicit] [granted] [<wav>]`, `group [<group>] [emergency\|imminent] [implicit\|explicit] [granted] [<wav>]`, `adhoc <id> <id>…` | Place a call; `implicit` requests the floor in the INVITE (TS 24.380 §14.2.5), `granted` adds `mc_granted` (§14.2.4), the WAV is the burst sent once granted; without either, `mcptt.implicit_floor_request` and `mcptt.offer_granted` decide |
 | `answer`, `reject`, `hangup` | Call control |
@@ -197,6 +198,13 @@ brings it back with the sign-in kept. A stay lasts over a restart of the app: it
 in `provisioning/migration.json`, encrypted as `bundle.json`, until the return, a log-off or a new profile. After a
 log-off in the partner system and a restart of the app the user signs in again in their own system.
 
+**Choose the system automatically** (on at first): the app follows the network the phone is registered in (its PLMN). After
+30 s in a network of a partner system, and out of a call, it migrates there, and returns when the phone is back in the
+network of the user's own system (TS 24.484 clause 4.2.2.1.2). If only another of the user's profiles allows that
+system, the app selects it first. What the user does with **Migrate** or **Return** stands until the network changes.
+With the switch off, the list has the partner systems for the current network, and nothing happens by itself. A phone
+without mobile service stays where it is.
+
 **Limitation:** the app does not use IMS AKA in a partner system. It registers there by SIP digest, which it does not use
 on mobile data, so migration needs Wi-Fi or Ethernet, also for a user whose card registers by IMS AKA at home (that case
 is not tested).
@@ -222,7 +230,8 @@ otherwise. The key moves into the Android Keystore at its first use.
 `tests/migration.py` runs the server's migration scenario (MCPTT, or MCPTT and MCVideo in a lab with MCVideo) with the app as
 the user who migrates, and
 `tests/interconnect.py` those of calls, functional aliases, regroups and temporary groups of two systems, MCPTT and MCVideo,
-and the MCData ones (messages, files, aliases, regroups, ad hoc groups, and migration with all three services),
+and the MCData ones (messages, files, aliases, regroups, ad hoc groups, and migration with all three services), and the choice of the system by
+the network (`--scenario network`),
 with the app as one of the users; their docstrings have the commands. Redroid neither encodes nor decodes H.264, so
 `tests/emulator.py` runs the MCVideo ones of `interconnect.py` with the app on the Android emulator, on the lab's network
 over Wi-Fi, and compares every picture it sends and receives with the other side's.

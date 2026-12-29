@@ -292,7 +292,18 @@ MCVideo and MCData go along when their user profiles name that system too, each 
 is refused leaves the others in service (status `migration_without_mcvideo`, `migration_without_mcdata`) and is tried
 again. The MCData content server, message store and notification server are then those of the partner system.
 
-The Android app does the same (`core` `client/Migration.kt`, `McxClient`; `app` `Engine.migrate`): see
+Which system the client should be in follows from the registered network (`core/migration_choice.hpp`, TS 24.484 clause
+4.2.2.1.2). This client cannot see the network, so the command `network <PLMN>|none` gives it; `migration-choice
+auto|manual` is the setting, kept beside the status file. The status `migration_choice` has `mode`, `network` and
+`systems`, those the user may choose from. A network counts after `mcptt.network_settle_ms` (default 30000) and once the
+user is out of a call; it leads to one attempt, and what the user does by command afterwards stands until the network
+changes. The other user profiles are fetched when the active one names no system for the network (indexes 1 to 8, as
+no document lists them).
+
+For MCData, `mcdata-fa follow|unfollow <alias>` shows who has an alias, and `mcdata-fa watch|unwatch <user>` which
+aliases a user has, of a partner system too.
+
+The Android app does the same (`core` `client/Migration.kt` and `client/MigrationChoice.kt`, `McxClient`; `app` `Engine.migrate`): see
 [Partner systems](../android/README.md#partner-systems).
 
 ### 2.4 Incoming request pipeline

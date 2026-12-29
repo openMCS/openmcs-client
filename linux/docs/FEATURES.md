@@ -80,6 +80,12 @@ headless MC UE in a container, driven by commands. This page is a map, not a con
   profile names, `return` back. The client works in one system at a time. A call left to migrate ends with the Reason
   "User migration" (clause 6.2.4). MCVideo goes along when the MCVideo user profile names that system too; when only
   MCVideo is refused there, the client stays with MCPTT and tells why (`migration_without_mcvideo` in the status).
+  MCData goes along in the same way (TS 24.282 clause 7A.2).
+- **Choice of the system by the network** (TS 24.484 clause 4.2.2.1.2): `network <PLMN>|none` tells the client the network
+  it is registered in. `migration-choice auto` (at first): after 30 s in the network (`mcptt.network_settle_ms`), and
+  out of a call, the client goes to the first partner system of the user profile for that network, or back to the
+  user's own. When only another of the user's profiles names such a system, it is selected first.
+  `migration-choice manual`: the user chooses, from the systems for the network. Status `migration_choice`.
 - **Location** (TS 24.379 clause 13, TS 24.282 clause 17, TS 24.281 clause 18): configurations, triggers, reports and
   requests, for each service.
 - **Key management** (TS 33.180): the KMS, key material and group keys from the GMS. Each MCPTT, MCVideo and MCData
@@ -283,7 +289,7 @@ has it: the lab scenarios run each server feature through this client.
 - XML confidentiality protection of every element and attribute of TS 24.281 clause 4.8; a body that cannot be
   decrypted is refused (403, warning 140)
 - The KMS of a private call's target from the user profile (`<PrivateCallKMSURI>`), other KMSs' certificates from
-  the KMS CertCache, and KMS redirect (488 with a KRR)
+  the KMS CertCache, and KMS redirect (488 with a KRR), "ANY" and the list of allowed initiator KMSs included
 - Leaving and rejoining an ad hoc group call (`mcvideo-rejoin`)
 - Transmission and reception priority (`mc_priority`, `mc_reception_priority`) offered from the user profile's
   `<Priority>`, negotiated, and used in Transmission and Receive Media Requests
@@ -303,7 +309,8 @@ has it: the lab scenarios run each server feature through this client.
 ## What is not supported
 
 - Off-network (ProSe) operation
-- Migration for MCData, for MCVideo without MCPTT, and from one partner system straight to another
+- Migration of MCVideo or MCData without MCPTT, and from one partner system straight to another
+- The choice of the partner system by the network slice (S-NSSAI)
 - MCVideo pre-established sessions (and ambient viewing over them)
 - A jitter buffer with a playout delay, decoder-based loss concealment (the lost speech is silence), and reordering
   or concealment for multi-talker mixing, live audio (`media.live`) and video

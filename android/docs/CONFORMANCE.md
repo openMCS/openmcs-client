@@ -176,7 +176,9 @@ Driven by the phone's position: the fused fix, or the debug override `location-p
 `tests/migration.py` runs the migration scenario of the server's lab of two systems with the app (redroid, Android 15) as
 the user who migrates: 87 checks passed on 2026-12-27 over TLS with media, floor, confidentiality and integrity
 protection, and in clear SIP; 124 checks of the longer scenario (ad hoc calls, the Reason of a call left) the same day in
-clear SIP only; 128 checks on 2026-12-28 in clear SIP. The deauthorisation notification of §7A.2.3 is checked by the unit
+clear SIP only; 128 checks on 2026-12-28 in clear SIP. On 2026-12-29, after the choice of the
+system by the network was added: 145 in clear SIP, 154 protected, and the network scenario (39 checks, clear). On the emulator, whose
+own network was that of the partner system, the app went there by itself after 30 s. The deauthorisation notification of §7A.2.3 is checked by the unit
 test only.
 
 In a lab prepared with `--mcvideo` it runs the MCVideo migration scenario (TS 24.281 §7A.2): the user migrates with both
@@ -208,7 +210,8 @@ with the same limit on pictures.
 | The user's request for an MCVideo regroup using a preconfigured group, of groups or users, and for its removal (debug command `video-regroup`; the app has no screen for it) | TS 24.281 §21.2.1.1, §21.3.1.1, §21.2.1.2 | `McvideoService.requestRegroup` | `McvideoServicesTest.regroupRequested`, `tests/interconnect.py --scenario video_regroup` |
 | A private call to a user who has migrated: the forwarded call to their MCPTT ID there, its PCK for the KMS of `<PrivateCallKMSURI>` | TS 24.379 §11.1.1.3.2 step 4a), §11.1.1.2.1.1 | `PrivateServices.placeFollowUp`, `McpttService.pckMaker` | `PrivateServicesTest.forwardedBecauseTheUserHasMigrated`, `McpttPreSessionTest.theForwardedCallIsKeyedToTheKmsOfTheRequest` |
 | The certificates of external KMSs from the Home KMS (KmsCertCache) | TS 33.180 §5.2.8.3, D.2.5, D.3.2 | `KmsDocuments.parseCertCache`, `KeyClient` | `KmsExchangeTest.externalKmsCertificates` |
-| **Not implemented:** the choice of the partner system by the registered PLMN (TS 24.484 §4.2.2.1.2.2): the user picks it; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1) | | | |
+| The choice of the partner system by the registered PLMN, automatic (at first) or by the user from those for the network; the user profile that allows it selected first, of the indexes 1 to 8 | TS 24.484 §4.2.2.1.2.2.2 conditions 1 and 2, §4.2.2.1.2.2.3, §4.2.2.1.2.3 | `MigrationChoice`, `SystemChoice`, `McxClient.selectProfilesFor` | `MigrationChoiceTest`, `tests/interconnect.py --scenario network` |
+| **Not implemented:** the S-NSSAI of a partner system as a condition (TS 24.484 §4.2.2.1.2.2.2 condition 3): an ordinary app cannot read the allowed slices; the REGISTER for migration (§7A.2.1) with IMS AKA: the app registers by SIP digest in the partner system, so not on mobile data (TS 33.203 clauses N.1, O.1.1) | | | |
 
 ## MCPTT priority state machines (annex G)
 
