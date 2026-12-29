@@ -16,6 +16,8 @@ while [ $# -gt 0 ]; do
 done
 field() { python3 -c "import json,sys; c=json.load(open(sys.argv[1])); print($2)" "$config"; }
 if [ -n "$request" ]; then
+  # The real engine logs its events on the same output, before the request.
+  echo '{"event":"crl_fetched","uri":"http://crl.example.test/lab.crl"}'
   echo '{"url":"https://idms.example.test/authorize?state=s1","state":"s1","nonce":"n1","code_verifier":"v1"}'
   exit 0
 fi
