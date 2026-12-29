@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -1074,11 +1075,12 @@ fun CallPanel(call: CallItem, actions: UiActions, user: String = "", speaker: Bo
                 TalkRing(ring, used, if (remaining != null && remaining < 5000) Mcx.Stop else look.fill,
                     pulsing = (call.floor == "requesting" || call.floor == "offered") && !still)
                 var held by remember { mutableStateOf(false) }
+                val muted by rememberUpdatedState(call.muted) // the tap handler outlives the call state it was made with
                 if (duplex) PttKey(ring * 0.84f, look, if (call.muted) "MUTED" else "LIVE", held,
                     Modifier.testTag(Tags.MUTE)
                         .semantics { role = Role.Button; contentDescription = if (call.muted) "Unmute the microphone" else "Mute the microphone" }
                         .pointerInput(call.id) {
-                            detectTapGestures(onPress = { held = true; tryAwaitRelease(); held = false }, onTap = { actions.setMuted(!call.muted) })
+                            detectTapGestures(onPress = { held = true; tryAwaitRelease(); held = false }, onTap = { actions.setMuted(!muted) })
                         })
                 else PttKey(ring * 0.84f, look, "PTT", held,
                     Modifier.testTag(Tags.PTT)
