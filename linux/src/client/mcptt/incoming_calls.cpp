@@ -571,6 +571,8 @@ SipResponse Client::incoming_clear_notify(const SipMessage &message) {
   // TS 24.282 clause 22.2.1.3: this user's MCData functional alias status.
   if (mcdata_enabled() && !message.dialog_id.empty() && message.dialog_id == mcdata_alias_dialog_)
     return mcdata_alias_notify(message);
+  if (mcdata_enabled() && !message.dialog_id.empty() && mcdata_alias_follows_.contains(message.dialog_id))
+    return mcdata_alias_follow_notify(message); // the users of an alias, or another user's aliases
   if (mcdata_enabled() && !message.dialog_id.empty() &&
       (message.dialog_id == mcdata_subscription_ || message.dialog_id == mcdata_fetch_))
     return mcdata_affiliation_notify(message);

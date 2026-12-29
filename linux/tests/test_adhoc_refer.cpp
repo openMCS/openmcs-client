@@ -346,18 +346,16 @@ void test_mcdata_rejoin_and_release() {
   check(parsed.entry.body.size() == 1 && parsed.entry.body.front().content_type == mcx::mcdata::info_mime &&
             parsed.entry.body.front().body == mcdata_info,
         "24.2.5.2.1 2): Content-Type and body (the MCData-Info) in the headers portion");
-  for (const bool release : {true, false}) {
-    const auto headers = mcx::adhoc_refer::mcdata_bye_headers(identity, session, contact, release);
+  for (const std::string reason : {"SIP;cause=200;text=\"User requested release\"", "SIP;cause=200;text=\"User migration\"", ""}) {
+    const auto headers = mcx::adhoc_refer::mcdata_bye_headers(identity, session, contact, reason);
     const auto bye = mcx::parse_pre_established_refer(headers, {});
     check(bye.leave && bye.session_identity == identity, "24.2.3.2.1 6), 7) / 24.2.4.2.1: Refer-To with BYE");
     check(values(headers, "Refer-Sub") == std::vector<std::string>{"false"} &&
               values(headers, "Supported") == std::vector<std::string>{"norefersub"} &&
               values(headers, "Target-Dialog").size() == 1,
           "24.2.3.2.1 4), 5), 8): Refer-Sub, Supported, Target-Dialog");
-    check(values(headers, "Reason") ==
-              (release ? std::vector<std::string>{"SIP;cause=200;text=\"User requested release\""}
-                       : std::vector<std::string>{}),
-          "24.2.3.2.1 8A): the Reason of a release only (none in the leave of 24.2.4.2.1)");
+    check(values(headers, "Reason") == (reason.empty() ? std::vector<std::string>{} : std::vector<std::string>{reason}),
+          "24.2.3.2.1 8A), 24.2.4.2.1 9): the Reason of a release or of a migration, none in another leave");
   }
 }
 

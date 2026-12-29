@@ -119,6 +119,7 @@ class PreEstablishedTest {
         override val userId = alice
         override val clientId = "urn:uuid:1"
         override fun localAddress() = "127.0.0.1"
+        override var leavingToMigrate = false
         override fun contact(feature: String) = "<sip:alice@127.0.0.1;transport=tls>;+g.3gpp.mcdata.$feature"
         override fun resourcePriority(level: String) = "mcdatap.$level"
         override suspend fun invite(parts: List<Part>, headers: List<Pair<String, String>>): Pair<SipResponse, Dialog?> {
@@ -710,6 +711,17 @@ class PreEstablishedTest {
         assertEquals("SIP;cause=200;text=\"User requested release\"", header(function.refers[3].third, "Reason"))
         assertTrue(function.byes.isEmpty())
         assertEquals(1, function.invites.size)
+    }
+
+    /** §24.2.4.2.1 step 9): the ad hoc group session left to migrate, then the pre-established session released. */
+    @Test fun adhocLeftToMigrate() = runBlocking {
+        val (function, services) = established()
+        val media = services.second
+        media.openSession("adhoc=$bob", group = false)
+        function.leavingToMigrate = true
+        media.logOff()
+        assertEquals("SIP;cause=200;text=\"User migration\"", header(function.refers[1].third, "Reason"))
+        assertEquals(1, function.byes.size)
     }
 
     /** §24.2.2.2.1 9): by criteria, the Refer-To names the MCData-Info; 10): the group of an ad hoc alert, the list's entry. */

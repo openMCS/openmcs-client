@@ -344,17 +344,18 @@ inline Refer mcdata_rejoin_refer(std::string_view session_identity, std::string_
 // TS 24.282 clauses 24.2.3.2.1 (release, `release` true) and 24.2.4.2.1 (leave): the REFER outside a dialog to the
 // session's identity (3), the caller's): 4) Refer-Sub "false", 5) Supported "norefersub", 6)-7) the Refer-To the
 // MCData session identity with the "method" "BYE", 8) Target-Dialog the session; the release's 8A) Reason "SIP;
-// cause=200;text="User requested release"" (RFC 3326); P-Preferred-Service the SDS (FD: the FD) ICSI and the Contact
-// (TS 24.229).
+// cause=200;text="User requested release"" (RFC 3326), or that of a user who leaves to migrate (24.2.4.2.1 step 9: "User
+// migration"); P-Preferred-Service the SDS (FD: the FD) ICSI and the Contact (TS 24.229).
 inline std::vector<SipHeader> mcdata_bye_headers(std::string_view session_identity, const DialogIdentifiers &session,
-                                                 std::string_view contact_target, bool release, bool fd = false) {
+                                                 std::string_view contact_target, std::string_view reason,
+                                                 bool fd = false) {
   std::vector<SipHeader> headers{{"Refer-To", bye_refer_to(session_identity)},
                                  {"Refer-Sub", "false"},
                                  {"Supported", "norefersub"},
                                  {"Target-Dialog", target_dialog_value(session)},
                                  {"P-Preferred-Service", fd ? mcdata::fd_icsi : mcdata::sds_icsi},
                                  {"Contact", mcdata_adhoc_contact(contact_target, fd)}};
-  if (release) headers.push_back({"Reason", "SIP;cause=200;text=\"User requested release\""});
+  if (!reason.empty()) headers.push_back({"Reason", std::string(reason)});
   return headers;
 }
 

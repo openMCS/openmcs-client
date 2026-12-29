@@ -366,6 +366,90 @@ SipResponse Client::mcdata_alias_notify(const SipMessage &message) {
 }
 
 //------------------------------------------------------------------------------
+// TS 24.282 clause 22.2.1.3 for others: "follow <alias> [fetch]", the users who have activated an alias (step 2 with the
+// alias and <request-type> "fa-user-status-determination"), and "watch <MCData ID> [fetch]", the aliases of another user
+// ("functional-alias-status-determination"). Expires 4294967295 or, with fetch, 0 (steps 4 and 5); "unfollow" and
+// "unwatch" send Expires 0 in the dialog. As for the MCPTT aliases, without a simple-filter body.
+void Client::mcdata_alias_follow(const std::string &action, const std::vector<std::string> &arguments) {
+  if (!mcdata_authorized_) throw std::runtime_error("functional alias status determination requires MCData authorisation");
+  if (arguments.empty() || arguments.size() > 2 || (arguments.size() == 2 && arguments[1] != "fetch"))
+    throw std::runtime_error("usage: mcdata-fa follow <alias> [fetch] | unfollow <alias> | watch <MCData ID> [fetch] | "
+                             "unwatch <MCData ID>");
+  const auto target = arguments.front();
+  const bool users = action.ends_with("follow");
+  const auto held = std::find_if(
+      mcdata_alias_follows_.begin(), mcdata_alias_follows_.end(),
+      [&](const auto &entry) { return entry.second.target == target && entry.second.users == users; });
+  const auto answered = [this, target, users](const SipResponse &response) {
+    if (response.status_code < 200) return;
+    mcdata_alias_follow_result_ = {{"target", target}, {"status", response.status_code}};
+    if (response.status_code >= 300)
+      std::erase_if(mcdata_alias_follows_, [&](const auto &entry) {
+        return entry.second.target == target && entry.second.users == users;
+      });
+    event("mcdata_functional_alias_follow_answered", mcdata_alias_follow_result_);
+  };
+  if (action.starts_with("un")) {
+    if (held == mcdata_alias_follows_.end()) throw std::runtime_error("not subscribed to the alias status of " + target);
+    sip_.request_in_dialog(held->first, "SUBSCRIBE", "", "",
+                           {{"Event", "presence"}, {"Accept", "application/pidf+xml"}, {"Expires", "0"}}, answered);
+    return;
+  }
+  if (held != mcdata_alias_follows_.end()) throw std::runtime_error("already subscribed to the alias status of " + target);
+  const bool fetch = arguments.size() == 2;
+  mcdata::Info info;
+  info.request_uri = target;
+  info.request_type = users ? "fa-user-status-determination" : "functional-alias-status-determination";
+  const auto dialog = sip_.subscribe(
+      mcdata_service(), "presence", fetch ? 0u : 4294967295u,
+      {{"P-Preferred-Service", mcdata::icsi}, {"Accept", "application/pidf+xml"}}, answered, mcdata::info_mime,
+      mcdata_encrypt_xml({{mcdata::info_mime, mcdata::info_xml(info)}}, mcdata_xml_key()).front().body);
+  mcdata_alias_follows_[dialog] = {target, users};
+  event("mcdata_functional_alias_follow_requested", {{"target", target}, {"users", users}, {"fetch", fetch}});
+}
+
+//------------------------------------------------------------------------------
+// TS 24.282 clause 22.2.1.3, last paragraph: the NOTIFY of such a subscription: the users of the alias, or the aliases
+// of the user with their status. Subscription-State terminated ends it.
+SipResponse Client::mcdata_alias_follow_notify(const SipMessage &message) {
+  SipResponse response;
+  response.status_code = 200;
+  if (asserted_identity(message) != mcdata_service()) {
+    response.status_code = 403;
+    return response;
+  }
+  const auto follow = mcdata_alias_follows_.at(message.dialog_id);
+  for (const auto &part :
+       message.parts.empty() ? std::vector<BodyPart>{{message.content_type, message.body}} : message.parts) {
+    if (part.content_type != "application/pidf+xml") continue;
+    FunctionalAliasStatus notified;
+    try {
+      notified = parse_functional_alias_status(part.body);
+    } catch (const std::exception &) {
+      response.status_code = 400;
+      return response;
+    }
+    if (!notified.mcdata || notified.entity != follow.target ||
+        (notified.per_alias != follow.users && !notified.entries.empty())) {
+      response.status_code = 400;
+      return response;
+    }
+    auto users = Json::array(), aliases = Json::object();
+    for (const auto &entry : notified.entries)
+      if (follow.users)
+        users.push_back(entry.user);
+      else
+        aliases[entry.alias] = entry.status;
+    const auto &seen = follow.users ? users : aliases;
+    (follow.users ? mcdata_alias_users_ : mcdata_user_aliases_)[follow.target] = seen;
+    event("mcdata_functional_alias_follow_notified", {{"target", follow.target}, {"seen", seen}});
+  }
+  if (get_header(message.headers, "Subscription-State").starts_with("terminated"))
+    mcdata_alias_follows_.erase(message.dialog_id);
+  return response;
+}
+
+//------------------------------------------------------------------------------
 // TS 24.282 clause 12.2.1.1 with clause 6.2.3.1: a disposition notification to the sender of a received message.
 void Client::mcdata_notify(Json &received, mcdata::DispositionNotification type) {
   mcdata::Info info;

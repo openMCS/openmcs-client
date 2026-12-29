@@ -1232,6 +1232,7 @@ class Client {
   void log_off_when_left(unsigned waits);
   // TS 24.379 clauses 6.2.4.1 step 4 and 6.2.4.2 step 9: the user leaves the call to migrate to a partner system.
   bool leaving_to_migrate_ = false;
+  std::string mcdata_closing_; // the dialog of the MCData communication left to migrate, until it has ended
   [[nodiscard]] std::vector<SipHeader> migration_reason() const;
   void leave_when_logged_off();
   [[nodiscard]] bool migrating() const { return cfg_.at("mcptt").contains("migration"); }
@@ -3468,6 +3469,15 @@ private:
   // TS 24.282 clause 22.2.1.3 p6: the status of the MCData user for each functional alias the last NOTIFY of the
   // subscription named (activating, activated, deactivating, take-over-possible), by alias.
   std::map<std::string, std::string> mcdata_alias_statuses_;
+  // The same clause for the users of an alias ("mcdata-fa follow") and the aliases of another user ("mcdata-fa watch"):
+  // the subscriptions by dialog, the last answer to one and what the NOTIFYs gave.
+  struct McdataAliasFollow {
+    std::string target;
+    bool users = false; // of an alias
+  };
+  std::map<std::string, McdataAliasFollow> mcdata_alias_follows_;
+  Json mcdata_alias_follow_result_ = nullptr;
+  Json mcdata_alias_users_ = Json::object(), mcdata_user_aliases_ = Json::object();
 
   // MCData location rules (mcdata/location_rules.cpp): TS 24.282 clause 22.2.1.4 (functional aliases) and clause
   // 8.2.6.2 (the MCData user profile's affiliation rules). Where the client was in each rule's areas at the last
@@ -3495,6 +3505,10 @@ private:
   void mcdata_alias_subscribe();
 
   SipResponse mcdata_alias_notify(const SipMessage &message);
+
+  void mcdata_alias_follow(const std::string &action, const std::vector<std::string> &arguments);
+
+  SipResponse mcdata_alias_follow_notify(const SipMessage &message);
 
   void mcdata_notify(Json &received, mcdata::DispositionNotification type);
 

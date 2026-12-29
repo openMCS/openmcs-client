@@ -444,7 +444,8 @@ class McdataPreSession internal constructor(private val s: McdataMediaService.In
                 "Supported" to "norefersub", "Target-Dialog" to targetDialog(d),
                 "P-Preferred-Service" to (if (c.kind == "fd") Icsi.MCDATA_FD else Icsi.MCDATA_SDS),
                 "Contact" to if (c.adhoc) adhocContact(c.kind == "fd") else peer.contact("sds")) +
-                if (c.adhoc) reason.filter { "User requested release" in it.second } else emptyList())
+                // §24.2.3.2.1 step 8A), §24.2.4.2.1 step 9)
+                if (c.adhoc) reason.filter { "User requested release" in it.second || "User migration" in it.second } else emptyList())
         }.getOrNull()
         s.event("communication ${c.id}: REFER BYE over the pre-established session: ${response?.status}")
         // Refused, or the participating function released it first: the communication is over on this side all the same.

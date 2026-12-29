@@ -15,6 +15,7 @@ import org.openmcx.client.body.Multipart
 import org.openmcx.client.body.Part
 import org.openmcx.client.body.ResourceLists
 import org.openmcx.client.client.ServiceHandler
+import org.openmcx.client.mcptt.McpttService
 import org.openmcx.client.sip.Dialog
 import org.openmcx.client.sip.ServerTransaction
 import java.net.DatagramPacket
@@ -425,7 +426,7 @@ class IpconService(
         if (s.state == "open") s.state = "closed"
         s.job?.cancel(); s.socket?.close()
         changed(s)
-        dialog?.let { peer.bye(it) }
+        dialog?.let { peer.bye(it, if (peer.leavingToMigrate) listOf("Reason" to McpttService.USER_MIGRATION) else emptyList()) }
         event("closed")
     }
 

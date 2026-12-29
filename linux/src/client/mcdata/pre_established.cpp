@@ -468,10 +468,12 @@ void Client::mcdata_pre_leave(const std::vector<SipHeader> &extra_headers) {
   const auto session = pre.communication_uri.empty() ? pre.uri : pre.communication_uri;
   std::vector<SipHeader> headers;
   if (pre.adhoc) {
-    bool release = false;
+    std::string reason; // of a release for all, or of a leave to migrate; not that of a transmission failure
     for (const auto &header : extra_headers)
-      if (header.name == "Reason" && header.value.find("User requested release") != std::string::npos) release = true;
-    headers = adhoc_refer::mcdata_bye_headers(session, *ids, sip_.contact_target(), release, pre.adhoc_fd);
+      if (header.name == "Reason" && (header.value.find("User requested release") != std::string::npos ||
+                                      header.value.find("User migration") != std::string::npos))
+        reason = header.value;
+    headers = adhoc_refer::mcdata_bye_headers(session, *ids, sip_.contact_target(), reason, pre.adhoc_fd);
   } else {
     headers = {{"Refer-To", bye_refer_to(session)},
                {"Refer-Sub", "false"},

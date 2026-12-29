@@ -26,6 +26,7 @@ import org.openmcx.client.msrp.SocketMsrpAcceptor
 import org.openmcx.client.msrp.MsrpListener
 import org.openmcx.client.msrp.MsrpMessage
 import org.openmcx.client.msrp.MsrpSession
+import org.openmcx.client.mcptt.McpttService
 import org.openmcx.client.sip.Dialog
 import org.openmcx.client.sip.InviteAccept
 import org.openmcx.client.sip.NameAddr
@@ -80,6 +81,8 @@ interface McdataMediaPeer {
     suspend fun bye(dialog: Dialog, headers: List<Pair<String, String>> = emptyList())
     suspend fun info(dialog: Dialog, parts: List<Part>, headers: List<Pair<String, String>>): SipResponse
     fun event(text: String)
+    /** The user logs off to migrate to a partner system: the communications left say so (TS 24.282 §24.2.4.1.1 step 3). */
+    val leavingToMigrate: Boolean get() = false
     val protection: McdataProtection? get() = null
     /**
      * TS 24.282 §6.6.3.2 (TS 33.180 §9.5.3): the MCData signalling bodies of an MSRP SEND sealed under the CSK, or
@@ -125,6 +128,7 @@ class ClientMediaPeer(private val client: McxClient) : McdataMediaPeer {
     // TS 24.484 §10.4.2.1: the levels "emergency", "imminent" ("imminent_peril" in this service's words) and "normal".
     override fun resourcePriority(level: String) = client.serviceResourcePriorities["mcdata"]
         ?.get(if (level == "imminent_peril") "imminent" else level)?.takeIf { it.isNotBlank() }
+    override val leavingToMigrate get() = client.leavingToMigrate
     override fun aliasInUse() = client.aliasesOf(McService.MCDATA).value.let { a -> a.inUse?.takeIf { it in a.active } }
     override suspend fun invite(parts: List<Part>, headers: List<Pair<String, String>>) = inviteTo(mcdata.psi, parts, headers)
     override suspend fun inviteTo(uri: String, parts: List<Part>, headers: List<Pair<String, String>>): Pair<SipResponse, Dialog?> =
@@ -1487,7 +1491,8 @@ class McdataMediaService(
     }
 
     override suspend fun logOff() {
-        _communications.value.filter { !it.ended && !it.preEstablished }.forEach { runCatching { close(it) } }
+        val reason = McpttService.USER_MIGRATION.takeIf { peer.leavingToMigrate }
+        _communications.value.filter { !it.ended && (!it.preEstablished || (it.adhoc && reason != null)) }.forEach { runCatching { close(it, reason) } }
         preSession.logOff()
         listeners.keys.toList().forEach { listeners.remove(it)?.close() }
     }

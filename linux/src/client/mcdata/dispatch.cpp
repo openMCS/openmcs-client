@@ -631,6 +631,7 @@ void Client::mcdata_tick() {
 //   sds-adhoc [delivery|read|both] [app=<n>] [priority=<n>] <ID,ID,...|criteria=<criteria>|group=<ad hoc group>> <text>
 //   sds-fa [delivery|read|both] [app=<n>] [priority=<n>] <functional alias> <text>
 //   mcdata-fa activate|takeover|deactivate <alias>...   mcdata-fa use <alias>|none
+//   mcdata-fa follow <alias> [fetch] | unfollow <alias> | watch <MCData ID> [fetch] | unwatch <MCData ID>   (clause 22.2.1.3)
 //   sds-reply [delivery|read|both] [escaped] <message ID> <text>     (same conversation, InReplyTo)
 //   sds-display <message ID>          (display indication, TS 24.282 clause 9.2.1.3)
 //   mcdata-affiliate [<group>...] | mcdata-deaffiliate [<group>...]   (clause 8.2.2: without a group, the configured
@@ -1178,6 +1179,8 @@ void Client::mcdata_fa_command(std::istringstream &words) {
     mcdata_alias_in_use_ = aliases.front() == "none" ? std::string{} : aliases.front();
     return;
   }
+  if (action == "follow" || action == "unfollow" || action == "watch" || action == "unwatch")
+    return mcdata_alias_follow(action, aliases);
   if (action == "bind" || action == "unbind") {
     if (aliases.size() < 2) throw std::runtime_error("usage: mcdata-fa bind|unbind <alias> <group>...");
     return mcdata_fa_binding(action == "bind", aliases.front(),
@@ -1397,6 +1400,9 @@ void Client::mcdata_status() {
   status_["mcdata_functional_alias_subscription_result"] = mcdata_alias_subscription_result_;
   status_["mcdata_functional_aliases_take_over_possible"] = mcdata_takeover_possible_;
   status_["mcdata_functional_alias_statuses"] = mcdata_alias_statuses_;
+  status_["mcdata_alias_follow_result"] = mcdata_alias_follow_result_;
+  status_["mcdata_alias_users"] = mcdata_alias_users_;
+  status_["mcdata_user_aliases"] = mcdata_user_aliases_;
   status_["mcdata_alert_state"] = mdea_name(mdea_);
   // TS 24.282 annex G.4: the priority states (for the record; a test observes them by the requests they shape)
   status_["mcdata_priority_states"] = {{"mdeg", mdeg_name(mdeg_)},   {"mdegc", mdegc_name(mdegc_)},

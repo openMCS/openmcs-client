@@ -184,7 +184,9 @@ void Client::leave_for(Json next) {
 // Helper: logs off once the calls have ended, or after `waits` looks 20 ms apart.
 void Client::log_off_when_left(unsigned waits) {
   if (logged_off_ || !leaving_for_) return;
-  if ((dialog_.empty() && !mcvideo_call_ && mcvideo_closing_.empty()) || waits == 0) return log_off_command();
+  const bool data_left = mcdata_closing_.empty() && !(mcdata_pre_ && !mcdata_pre_->communication.empty());
+  if ((dialog_.empty() && !mcvideo_call_ && mcvideo_closing_.empty() && data_left) || waits == 0)
+    return log_off_command();
   schedule_after(20, [this, waits] { log_off_when_left(waits - 1); });
 }
 
@@ -325,9 +327,10 @@ SipResponse Client::mcvideo_migration_deauthorized(const McpttInfo &info) {
 
 //------------------------------------------------------------------------------
 // The MCData communication over the media plane and the IP connection of a user who goes to another system are left, with
-// the Reason of a call (TS 24.282 has none for it).
+// the Reason of a call: TS 24.282 clauses 24.2.4.1.1 step 3 and 24.2.4.2.1 step 9 have it for an ad hoc group session.
 void Client::mcdata_leave_to_migrate() {
   if (!mcdata_enabled()) return;
+  if (!mcdata_media_pre_) mcdata_closing_ = mcdata_media_dialog_;
   if (mcdata_media_pre_ || !mcdata_media_dialog_.empty()) mcdata_media_close(migration_reason());
   if (!ipcon_dialog_.empty()) ipcon_close(migration_reason());
 }

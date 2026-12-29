@@ -176,6 +176,11 @@ class AndroidLab(InterconnectLab):
                                  if burst['direction'] == 'received'))  # fmt: skip
 
     # ------------------------------------------------------------------------------
+    def key_known(self, user, group):
+        """As InterconnectLab.key_known."""
+        return group in (self.app('keys').get('group_keys') or {}) if user == 'alice' else super().key_known(user, group)
+
+    # ------------------------------------------------------------------------------
     def command(self, user, text):
         """As InterconnectLab.command."""
         if user != 'alice':

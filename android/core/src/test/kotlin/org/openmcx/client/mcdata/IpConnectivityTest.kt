@@ -41,6 +41,7 @@ class IpConnectivityTest {
     private inner class Server(var status: Int = 200, var redirectTo: String? = null, val badAnswer: Boolean = false) : McdataMediaPeer {
         val invites = CopyOnWriteArrayList<Pair<List<Part>, List<Pair<String, String>>>>()
         val byes = CopyOnWriteArrayList<Dialog>()
+        override var leavingToMigrate = false
         val byeHeaders = CopyOnWriteArrayList<List<Pair<String, String>>>()
         override val userId = alice
         override val clientId = "urn:uuid:1"
@@ -151,6 +152,9 @@ class IpConnectivityTest {
         val good = Server()
         service(good).apply { open(bob); close() }
         assertTrue(good.byeHeaders.single().isEmpty())
+        val migrating = Server().apply { leavingToMigrate = true }
+        service(migrating).apply { open(bob); logOff() }
+        assertEquals(listOf("Reason" to "SIP;cause=200;text=\"User migration\""), migrating.byeHeaders.single())
     }
 
     @Test fun refusedAndRedirected() = runBlocking {

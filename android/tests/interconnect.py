@@ -273,6 +273,7 @@ class AndroidDataLab(InterconnectDataLab, AndroidLab):
                 'fd-accept': 'fd-download', 'fd-reject': 'fd-reject', 'fd-cancel': 'fd-terminate', 'sds-display': 'display'}  # fmt: skip
 
     storage_limit = False
+    follows_others = False  # the app has this for MCPTT and MCVideo
     no_conference = ('alice',)  # the app does not subscribe to the conference event of an SDS session
 
     def __init__(self, name, description):
