@@ -447,7 +447,12 @@ class AndroidDataLab(InterconnectDataLab, AndroidLab):
             options = ['--disposition', asked] if asked else []
             self.sending('media' if name == 'sds-media' else 'sds', name, [*args[bool(asked):], *options])
         elif name == 'sds-session' and args[0] in ('send', 'close', 'rejoin', 'modify'):
-            self.app(name, *args)
+            try:
+                self.app(name, *args)
+            except RuntimeError as error:
+                # Closed by the server just before: as a Linux client, which only notes it.
+                if args[0] != 'close' or 'no media plane communication is open' not in str(error):
+                    raise
         elif name == 'sds-session' and args[-1] == 'cancel':
             self.app('sds-session-priority', args[0], 'off')
         elif name == 'sds-session':
