@@ -2243,6 +2243,8 @@ std::unique_ptr<Client> protected_client(KmsStandIn &kms) {
     cfg["tls"]["crl_file"] = kms.crl_file;
     cfg["address_map"] = kms.address_map();
     cfg["security"] = kms.security();
+    // No CSK here: without this, a private call's floor control is protected as its media is (Client::protected_floor).
+    cfg["security"]["protect_floor"] = false;
   });
   c->authorized_ = true;
   c->registered_ = true;
