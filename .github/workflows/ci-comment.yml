@@ -3,7 +3,8 @@
 #
 
 # The result of a CI run as a comment on its pull request (docs/CI.md): a table of the jobs with their results and
-# times, and a link to the run. One comment per pull request, updated by each run.
+# times, and a link to the run. One comment per pull request: each run posts it anew at the end
+# and deletes the earlier one.
 #
 # A workflow of its own, started when CI has finished (workflow_run): a pull request from a fork gets a read-only
 # token in CI, so CI cannot comment itself. This workflow runs in this repository with the right to comment, and for
@@ -26,7 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Post or update the comment
+      - name: Post the comment
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -67,13 +68,10 @@ jobs:
             echo "[The run]($RUN_URL). The regressions run on the lab machine."
           } > comment.md
 
-          # One comment per pull request: the earlier one, found by its marker, is updated.
-          id=$(gh api --paginate "repos/$REPO/issues/$pr/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- openmcs-ci-comment -->"))) | .id' | head -1)
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -F body=@comment.md > /dev/null
-            echo "updated the comment on #$pr"
-          else
-            gh api "repos/$REPO/issues/$pr/comments" -F body=@comment.md > /dev/null
-            echo "commented on #$pr"
-          fi
+          # At the end of the pull request, below its latest pushes: a new comment, then the earlier ones, found by their
+          # marker, are deleted.
+          old=$(gh api --paginate "repos/$REPO/issues/$pr/comments" \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- openmcs-ci-comment -->"))) | .id')
+          gh api "repos/$REPO/issues/$pr/comments" -F body=@comment.md > /dev/null
+          for id in $old; do gh api -X DELETE "repos/$REPO/issues/comments/$id"; done
+          echo "commented on #$pr"
