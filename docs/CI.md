@@ -35,8 +35,8 @@ a run downloads only what a change of these files adds. Without a cache Gradle d
 refuses a download (429), it is tried again for about two minutes. Compiled output is not kept: every run builds and
 tests everything.
 
-When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request. GitHub starts that
-workflow from `main` only.
+When a run has finished, `.github/workflows/ci-comment.yml` writes its result on the pull request, in one
+comment that each run posts anew at the end. GitHub starts that workflow from `main` only.
 
 ### Required checks
 
@@ -49,10 +49,10 @@ behind `main` need not be updated first. The regressions on the lab machine are 
 ### Lab runs
 
 The label `lab` on a pull request starts two more stages in Jenkins on the lab machine, about half an hour:
-`8 · Lab Images` builds the images of the pull request with openmcs-server's `main`, and `11 · Android Regression` runs
-the Android client's regression on them. Both report to the pull request as checks. Jenkins looks for the label every
-5 minutes, and only counts it when a repository administrator set it; a pull request from a fork is never started this
-way. openmcs-server's [JENKINS](https://github.com/openMCS/openmcs-server/blob/main/docs/JENKINS.md) has the details.
+`Lab / 08 · Lab Images` builds the images of the pull request with openmcs-server's `main`, and
+`Lab / 11 · Android Regression` runs the Android client's regression on them. Both report to the pull request as
+checks. Jenkins looks for the label every 5 minutes, and only counts it when a repository administrator set it; a pull
+request from a fork is never started this way. openmcs-server's [JENKINS](https://github.com/openMCS/openmcs-server/blob/main/docs/JENKINS.md) has the details.
 
 ## 2. The same checks by hand
 
