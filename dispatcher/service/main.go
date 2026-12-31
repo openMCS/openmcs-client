@@ -22,13 +22,18 @@ package main
 
 import (
 	"embed"
+	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
+	_ "time/tzdata" // --time-zone, also in an image without zone files
 )
 
 //go:embed static
@@ -51,7 +56,20 @@ func main() {
 	opsAgentSuggestions := flag.String("ops-agent-suggestions",
 		"What can you help me with?|Any open incidents near me?|Which units are available?",
 		"the questions the empty chat offers, separated by |; empty: none")
+	timeZone := flag.String("time-zone", "", "the time zone of the window's clock, e.g. Europe/Berlin, whose city is shown beside it "+
+		"(default: the operator's computer's)")
+	place := flag.String("place", "", "the place shown beside the clock, e.g. \"Berlin, Germany\" (default: the time zone's city)")
+	mapTiles := flag.String("map-tiles", "", "the map's tile server, e.g. https://tiles.example.org/{z}/{x}/{y}.png: it learns which "+
+		"areas the operator looks at (default: none, the positions are shown on a plain grid)")
+	mapAttribution := flag.String("map-attribution", "", "the credit the map's licence asks for, shown on the map")
 	flag.Parse()
+	if _, err := time.LoadLocation(*timeZone); err != nil {
+		log.Fatal("--time-zone: ", err)
+	}
+	tileHost, err := tileOrigin(*mapTiles)
+	if err != nil {
+		log.Fatal(err)
+	}
 	if *opsAgent != "" && !word.MatchString(*opsAgent) {
 		log.Fatal("--ops-agent must be a SIP URI")
 	}
@@ -107,16 +125,39 @@ func main() {
 	}
 	files, _ := fs.Sub(static, "static")
 	mux := http.NewServeMux()
-	mux.Handle("GET /", pageHeaders(http.FileServer(http.FS(files))))
+	api.timeZone, api.place = *timeZone, *place
+	if *mapTiles != "" {
+		api.mapSource = map[string]any{"tiles": *mapTiles, "attribution": *mapAttribution}
+	}
+	mux.Handle("GET /", pageHeaders(http.FileServer(http.FS(files)), tileHost))
 	api.routes(mux)
 	server := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	log.Printf("dispatcher on %s, engine %s %s", *listen, *path, base)
 	log.Fatal(server.ListenAndServe())
 }
 
-func pageHeaders(h http.Handler) http.Handler {
+// tileOrigin is the origin of the map's tile server, which the page may load pictures from; "" without one.
+func tileOrigin(tiles string) (string, error) {
+	if tiles == "" {
+		return "", nil
+	}
+	for _, part := range []string{"{z}", "{x}", "{y}"} {
+		if !strings.Contains(tiles, part) {
+			return "", fmt.Errorf("--map-tiles has no %s", part)
+		}
+	}
+	u, err := url.Parse(strings.NewReplacer("{", "", "}", "").Replace(tiles))
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !tileServer.MatchString(u.Host) {
+		return "", errors.New("--map-tiles must be the http(s) URL of one tile server")
+	}
+	return u.Scheme + "://" + u.Host, nil
+}
+
+var tileServer = regexp.MustCompile(`^[A-Za-z0-9.-]+(:[0-9]+)?$`)
+
+func pageHeaders(h http.Handler, images string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data:; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws: wss:; img-src 'self' data: "+images+"; frame-ancestors 'none'")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		h.ServeHTTP(w, r)
 	})

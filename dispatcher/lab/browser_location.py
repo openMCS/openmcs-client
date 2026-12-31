@@ -12,6 +12,7 @@ import json
 import sys
 from pathlib import Path
 
+from browser_tabs import open_tab
 from playwright.sync_api import expect, sync_playwright
 
 lab = Path(sys.argv[1])
@@ -33,6 +34,7 @@ with sync_playwright() as p:
     expect(page.locator("#registration")).to_contain_text("registered", timeout=30000)
     # client-b shares its location with everyone (see location_scenario.py).
     bob = json.loads((lab / "generated" / "client-b.json").read_text())["mcptt"]["user_id"]
+    open_tab(page, "location")
     page.fill("#location input[name=targets]", bob)
     page.check("#location input[name=refresh]")
     page.click("#location button:text-is('Locate')")

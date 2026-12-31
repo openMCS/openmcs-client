@@ -23,7 +23,7 @@ checked out beside it (`../openmcs-server`).
 
 - One engine, one call at a time: the engine keeps one MCPTT call (and one MCVideo call) in one dialog. Several
   monitored groups, simultaneous group calls with a private or emergency call on top, remote affiliation, video,
-  recording, a map and operator handoff are not in v1 (greyed in the UI).
+  recording and operator handoff are not in v1 (greyed in the UI).
 - One operator per position at a time. A session's end has the engine log off before it stops (its `log-off`
   command: each MC service authorisation removed, TS 24.379 clause 7.2.1A, then the SIP de-registration), waiting
   up to 5 s for the de-registration's answer. Suspension in MCX Admin ends a session within the token lifetime,
@@ -51,7 +51,40 @@ checked out beside it (`../openmcs-server`).
 | Location | the location of users, or of the user holding a functional alias, asked (optionally a fresh report); the last report of each user listed with its position, linked to a map; users told to report every so many seconds |
 | IP connectivity | a session with a user, or with the user holding a functional alias, opened and released; sessions offered to the dispatcher accepted; the built-in IP application pings the other end's tunnel address and answers its pings, with round-trip times and packet counters |
 | Monitored groups | other groups of the user profile affiliated besides the selected one; their calls reach the dispatcher, named by their group; each group's affiliation status, priority and emergency alerts shown; a call on one at a time; not with protected media (a call needs its own group key) |
-| Coming soon | remote affiliation, video, call recording, map, operator handoff |
+| Map | the users' last reported positions and those of emergency alerts, a call or a fresh report from a marker (The window, above) |
+| Coming soon | remote affiliation, video, call recording, operator handoff |
+
+## The window
+
+- **Left, always in view**: the talk panel. All of it takes the colour of the floor (orange: the operator talks; blue:
+  someone else does; amber: asked for or queued), and says it in words with the talker's name. "You are talking" shows
+  only once the server has granted the floor. A red band names an emergency call. It has the time in the call and the
+  level of the voice sent or received. Below it, the last talkers and the calls.
+- **Middle**: the map, and under it the tabs with messages, files, call services, groups, location, message store and
+  system (IP connectivity, alert sounds, log). "Hide panel" leaves the whole height to the map;
+  the handle between them is dragged (or moved with the arrow keys) to share it, a double click sets it back.
+- **Right, always in view**: emergency alerts, missed calls, call-backs and monitored groups.
+- **Missed calls and new messages**: a call that rang and was neither answered nor rejected stays listed, with a button
+  to call back, until called back or removed (kept while the browser's tab is open). A new message, and a missed call,
+  is heard and shown for 8 seconds; the Messages tab counts the messages not read.
+- **Names**: the operator's name is at the top, the full MCPTT and MCData IDs on hover and in the System tab. Users and
+  groups of the operator's own domain are shown by name, with the full address on hover; those of another domain by
+  their full address.
+- **Size**: with a mouse the window is drawn at 90 % (the browser's zoom at 100 %), on a touch screen at 100 %.
+- **Clock**: the time, the day and the city of the operator's computer's time zone, or of `--time-zone
+  Europe/Berlin`. `--place "Berlin, Germany"` replaces the city.
+- **Light or dark screen**: light orange by default; the button at the top changes it, and the browser keeps the choice.
+- **Talk key**: hold the button, or Space when no field has the focus. The floor is given back when the window loses the
+  focus, the page closes, or the microphone or the audio connection is lost.
+- **Sounds**: floor granted, refused and given back, an incoming call, and an alarm for another user's emergency alert
+  or a call that becomes an emergency call. The alarm repeats until silenced; a new emergency sounds again. Its volume
+  (System tab, with a test) can be lowered, not turned off: set it on site, at least 10 dB(A) above the noise of the
+  room. A browser plays nothing before the operator's first click or key; the page says so until then.
+- **Map**: the last position each user reported (asked for in the Location tab) and the position sent with an emergency
+  alert. A marker opens a call to the user or asks for a fresh report. By default the positions are shown on a plain grid
+  with a scale and no other server is contacted. `--map-tiles https://tiles.example.org/{z}/{x}/{y}.png` shows a map: the
+  operator's browser then loads its pictures from that server, which learns which areas are looked at, so use one of
+  your own for real operations. `--map-attribution` is the credit its licence asks for.
 
 ## Position mode (M3): bound to MCX Admin
 
@@ -121,7 +154,7 @@ docker run ... openmcx-dispatcher:disp --listen 0.0.0.0:8080 --config /config/di
 
 Options: `--listen` (default 127.0.0.1:8080), `--engine`, `--config` (lab mode) or `--device` and `--data` (position
 mode), `--engine-args` (for example `--disable-tls`), `--outbox` (where uploaded files are kept for sending),
-`--idle-signout`, `--ops-agent <functional alias or MCData ID>`, `--ops-agent-name` (default "Ops agent") and
+`--idle-signout`, `--time-zone`, `--place`, `--map-tiles` and `--map-attribution` (The window, above), `--ops-agent <functional alias or MCData ID>`, `--ops-agent-name` (default "Ops agent") and
 `--ops-agent-alias` (default true; false when `--ops-agent` is an MCData ID), `--ops-agent-intro` (the line over an
 empty chat with it, `{name}` its name) and `--ops-agent-suggestions` (the questions the empty chat offers, separated by
 `|`). The browser must reach the page from a secure context
@@ -227,6 +260,7 @@ python3 ../openmcs-server/tools/prepare-prearranged-test.py --directory <lab> --
   --priority --broadcast --chat --functional-alias --msgstore --adhoc \
   --image openmcx:<tag> --client-image openmcx-client:dispatcher
 python3 dispatcher/lab/prepare.py <lab>                       # client-c becomes the dispatcher on 127.0.0.1:18080,
+                                                              # (--name dispatcher: under that name)
                                                               # with the lab's widest MCPTT and MCData rights
                                                               # (and every functional alias, with take-over;
                                                               # ad hoc group calls, changing their participants)
@@ -244,6 +278,13 @@ python3 dispatcher/lab/monitor_scenario.py <lab> --project disp   # DSP-65..68
 docker run --rm --network host -v playwright-py:/py -v <lab>:/lab -v $PWD/dispatcher/lab:/check -w /check \
   mcr.microsoft.com/playwright/python:v1.55.0-noble sh -c \
   '[ -d /py/playwright ] || pip install -q --break-system-packages --target /py playwright==1.55.0; PYTHONPATH=/py python3 browser_check.py /lab'
+```
+
+The talk key of both pages and the dispatcher window are checked without a lab, with a stand-in for the service:
+
+```
+docker run --rm -v playwright-py:/py -v $PWD/dispatcher:/check -w /check/lab mcr.microsoft.com/playwright/python:v1.55.0-noble \
+  sh -c 'PYTHONPATH=/py python3 browser_talk_key.py; PYTHONPATH=/py python3 browser_window.py'   # TK-01..08 on / and /client/, WN-01..25
 ```
 
 Regroups need their own lab, whose groups are the regroup's constituents: `--private-call --mcdata --regroup`, then

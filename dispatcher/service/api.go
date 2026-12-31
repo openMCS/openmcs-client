@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -18,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -33,6 +35,12 @@ type api struct {
 	// The ops agent the client UI's chat offers first (--ops-agent): an MCData ID, or a functional alias the
 	// agent holds; nil without one.
 	opsAgent map[string]any
+	// the map's tile server and credit; nil: positions on a plain grid
+	mapSource map[string]any
+	// the zone of the window's clock, "": the browser's
+	timeZone string
+	// the place shown beside it, "": the zone's city
+	place string
 }
 
 func (a *api) routes(mux *http.ServeMux) {
@@ -214,6 +222,15 @@ func (a *api) view(r *http.Request) (map[string]any, error) {
 	v["session"] = session
 	if a.opsAgent != nil {
 		v["ops_agent"] = a.opsAgent
+	}
+	if a.timeZone != "" {
+		v["time_zone"] = a.timeZone
+	}
+	if a.place != "" {
+		v["place"] = a.place
+	}
+	if a.mapSource != nil {
+		v["map"] = a.mapSource
 	}
 	if raw, err := os.ReadFile(a.engine.configPath()); err == nil {
 		type service struct {
@@ -1216,6 +1233,12 @@ func (a *api) audioSocket(ws *websocket.Conn) {
 	out := a.audio.subscribe()
 	defer a.audio.unsubscribe(out)
 	done := make(chan struct{})
+	var spoke atomic.Int64 // when this browser last sent microphone audio, 0 once dealt with
+	defer func() {
+		if spoke.Load() != 0 {
+			a.giveFloorBack()
+		}
+	}()
 	go func() {
 		defer close(done)
 		for {
@@ -1224,6 +1247,7 @@ func (a *api) audioSocket(ws *websocket.Conn) {
 				return
 			}
 			if len(frame) > 0 && len(frame) <= 4096 && len(frame)%2 == 0 && a.allowed(ws.Request()) {
+				spoke.Store(time.Now().UnixNano())
 				a.audio.send(frame)
 			}
 		}
@@ -1239,10 +1263,33 @@ func (a *api) audioSocket(ws *websocket.Conn) {
 				ws.Close()
 				return
 			}
+			// The page sends audio all the time it holds the floor: silence means it let go, or that it is gone.
+			if at := spoke.Load(); at != 0 && time.Since(time.Unix(0, at)) > silentFloor && spoke.CompareAndSwap(at, 0) {
+				a.giveFloorBack()
+			}
 		case frame := <-out:
 			if err := websocket.Message.Send(ws, frame); err != nil {
 				return
 			}
+		}
+	}
+}
+
+// silentFloor is how long the floor is kept for a page that stopped sending audio.
+const silentFloor = 2 * time.Second
+
+// giveFloorBack releases the floor held, or asked for, by a page that closed, crashed or lost its network while the
+// operator was talking: its own release never came.
+func (a *api) giveFloorBack() {
+	s, err := a.engine.state()
+	if err != nil {
+		return
+	}
+	switch s["floor_state"] {
+	case "HasPermission", "PendingRequest", "Queued":
+		log.Print("audio: the page stopped sending while it had the floor or asked for it: released")
+		if err := a.engine.command("release"); err != nil {
+			log.Printf("audio: release: %v", err)
 		}
 	}
 }

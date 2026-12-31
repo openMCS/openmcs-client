@@ -14,6 +14,7 @@ import time
 import uuid
 from pathlib import Path
 
+from browser_tabs import open_tab
 from playwright.sync_api import expect, sync_playwright
 
 lab = Path(sys.argv[1])
@@ -52,7 +53,7 @@ with sync_playwright() as p:
     page.goto(url)
     expect(page.locator("#registration")).to_contain_text("registered", timeout=30000)
     check("BRW-01 page shows the dispatcher registered", True)
-    check("BRW-02 coming-soon options are shown disabled", page.locator("#soon button:disabled").count() == 5)
+    check("BRW-02 coming-soon options are shown disabled", page.locator("#soon button:disabled").count() == 4)
 
     page.click("button[data-action=call][data-kind=normal]")
     expect(page.locator("#call-state")).to_contain_text("active", timeout=20000)
@@ -118,6 +119,7 @@ with sync_playwright() as p:
           page.locator("#transfer-now").is_disabled() and page.locator("#forward").is_disabled() and
           page.locator("#fta button").is_enabled() and page.locator("#ambient button").is_enabled())
     alice = json.loads((lab / "generated" / "client-a.json").read_text())["mcptt"]["user_id"]
+    open_tab(page, "ambient")
     page.fill("#ambient input[name=target]", alice)
     page.click("#ambient button")
     expect(page.locator("#call-state")).to_contain_text("ambient listening: listening to " + alice, timeout=20000)
@@ -128,6 +130,7 @@ with sync_playwright() as p:
     site = json.loads((lab / "generated" / "site.json").read_text())
     car = next((a["id"] for a in site.get("functional_aliases", []) if "patrol-car-12" in a["id"]), None)
     if car:
+        open_tab(page, "fa")
         page.fill("#fa input[name=alias]", car)
         page.click("#fa-activate")
         entry = page.locator("#fa-list .item", has_text=car).filter(has_text="activated").first
@@ -146,6 +149,7 @@ with sync_playwright() as p:
     # An MCData functional alias (a lab with --mcdata): activated and deactivated from the page.
     data_car = next((a["id"] for a in site.get("functional_aliases", []) if "mcdata_users" in a and "patrol-car-12" in a["id"]), None)
     if data_car:
+        open_tab(page, "fa")
         page.fill("#fa input[name=alias]", data_car)
         page.select_option("#fa select[name=service]", "mcdata")
         page.click("#fa-activate")
@@ -159,6 +163,7 @@ with sync_playwright() as p:
     # The message store (a lab with --msgstore): synchronised, a folder created and deleted from the page.
     dispatcher = json.loads((lab / "generated" / "client-c-dispatcher.json").read_text())
     if "msgstore" in dispatcher.get("endpoints", {}):
+        open_tab(page, "store-sync")
         page.click("#store-sync")
         expect(page.locator("#store-last")).to_contain_text("objects/operations/search", timeout=20000)
         name = "brw-" + uuid.uuid4().hex[:6]
@@ -175,6 +180,7 @@ with sync_playwright() as p:
     # Ad hoc group calls (a lab with --adhoc): one to client-a from the page, its participants changeable during it.
     if any("adhoc_call" in user for user in site["users"]):
         check("BRW-19a ad hoc participant changes wait for the call", page.locator("#adhoc-add").is_disabled())
+        open_tab(page, "adhoc")
         page.fill("#adhoc input[name=targets]", alice)
         page.click("#adhoc button")
         expect(page.locator("#adhoc-state")).to_contain_text("Ad hoc group sip:", timeout=20000)
@@ -185,6 +191,7 @@ with sync_playwright() as p:
     # An SDS session with client-a and enhanced status on the lab's MCData group (TS 24.282 clauses 9.2.4, 14.2).
     alice_data = json.loads((lab / "generated" / "client-a.json").read_text())["mcdata"]["user_id"]
     check("BRW-20a nothing to send before a session is open", page.locator("#session-send button", has_text="Send").is_disabled())
+    open_tab(page, "session")
     page.fill("#session input[name=target]", alice_data)
     page.click("#session button")
     expect(page.locator("#session-state")).to_contain_text("open", timeout=20000)
@@ -197,6 +204,7 @@ with sync_playwright() as p:
     expect(page.locator("#session-send button", has_text="Send")).to_be_disabled(timeout=15000)
     check("BRW-20b an SDS session with client-a opened, used and closed from the page", got)
     group = site["groups"][0]["id"]
+    open_tab(page, "status")
     page.fill("#status input[name=group]", group)
     page.click("#status button")
     value = page.locator("#status-values .item", has_text=group).locator("button").first
@@ -208,6 +216,7 @@ with sync_playwright() as p:
     # IP connectivity with client-a (TS 24.282 clause 20): opened, client-a's tunnel address pinged, released.
     alice_tunnel = json.loads((lab / "generated" / "client-a.json").read_text())["mcdata"]["ipconn"]["address"]
     check("BRW-24a nothing to ping before a session is open", page.locator("#ipcon-ping button", has_text="Ping").is_disabled())
+    open_tab(page, "ipcon")
     page.fill("#ipcon input[name=target]", alice_data)
     page.click("#ipcon button")
     expect(page.locator("#ipcon-state")).to_contain_text("open", timeout=20000)

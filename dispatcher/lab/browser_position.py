@@ -81,7 +81,7 @@ def run_check(lab: Path, url="http://127.0.0.1:18080/"):
         expect(page.locator("#signin")).to_be_hidden(timeout=90000)
         expect(page.locator("#registration")).to_contain_text("registered", timeout=30000)
         check("BP-02 activating from the link signs the operator in", True)
-        expect(page.locator("#identity")).to_contain_text(account["login"], timeout=10000)
+        expect(page.locator("#identity")).to_contain_text(account["login"], ignore_case=True, timeout=10000)
         page.wait_for_function("document.querySelectorAll('#group-select option').length >= 2", timeout=30000)
         options = page.locator("#group-select option").all_text_contents()
         check("BP-03 the group picker lists the account's groups", len(options) >= 2, options)

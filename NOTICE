@@ -32,6 +32,13 @@ Dispatcher (dispatcher/):
 
   Go standard library      BSD-3-Clause             https://go.dev
   golang.org/x/net         BSD-3-Clause             https://go.googlesource.com/net
+  Leaflet 1.9.4            BSD-2-Clause             https://leafletjs.com
+                           Copyright (c) 2010-2023 Volodymyr Agafonkin, (c) 2010-2011 CloudMade; licence text in
+                           dispatcher/service/static/leaflet/LICENSE
+  Barlow, Barlow Condensed (fonts)
+                           SIL Open Font License 1.1  https://github.com/jpt/barlow
+                           Copyright 2017 The Barlow Project Authors; licence text in
+                           dispatcher/service/static/fonts/OFL.txt
   and the Linux client above, as its engine
 
 Android app (android/), libraries pinned in android/gradle/libs.versions.toml:
