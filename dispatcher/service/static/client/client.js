@@ -541,22 +541,33 @@ $('video-full').onclick = () => {
 };
 
 // ---- audio: the browser microphone and speaker, bridged to the engine's live audio ----
-let ctx, socket, mic, talking = false, playAt = 0;
+// held: the talk key is down; talking: the floor was asked for, and is given back when the key is let go.
+let ctx, socket, mic, opening = null, held = false, talking = false, playAt = 0;
 let pendingPcm = new Int16Array(0);
 
 async function audio() {
-  if (ctx) return;
-  ctx = new AudioContext({ sampleRate: RATE });
-  socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/audio');
-  socket.binaryType = 'arraybuffer';
-  socket.onmessage = (e) => play(new Int16Array(e.data));
-  socket.onclose = () => { if (ctx) ctx.close(); ctx = null; log('audio closed'); };
+  if (!opening) opening = openAudio().finally(() => { opening = null; });
+  return opening;
+}
+async function openAudio() {
+  if (!ctx) {
+    const c = ctx = new AudioContext({ sampleRate: RATE });
+    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/audio');
+    socket.binaryType = 'arraybuffer';
+    socket.onmessage = (e) => play(new Int16Array(e.data));
+    // Without the socket nothing the operator says is heard: the floor is given back.
+    socket.onclose = () => { pttUp(); c.close(); ctx = null; mic = null; log('audio closed'); };
+  }
+  if (mic) return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     await ctx.audioWorklet.addModule('/mic-worklet.js');
-    mic = new AudioWorkletNode(ctx, 'mic');
-    ctx.createMediaStreamSource(stream).connect(mic);
-    mic.port.onmessage = (e) => { if (talking) capture(e.data); };
+    const node = new AudioWorkletNode(ctx, 'mic');
+    ctx.createMediaStreamSource(stream).connect(node);
+    node.port.onmessage = (e) => { if (talking) capture(e.data); };
+    // The microphone or headset unplugged, or its permission withdrawn: opened again at the next press.
+    stream.getAudioTracks()[0].onended = () => { pttUp(); mic = null; log('microphone lost'); };
+    mic = node;
   } catch (e) {
     log('microphone unavailable: ' + e.message + ' (the page needs https or localhost)', true);
   }
@@ -589,14 +600,18 @@ function play(pcm) {
 
 async function pttDown(e) {
   if (e) e.preventDefault();
-  if (talking || $('ptt').disabled) return;
-  await audio();
+  if (held || $('ptt').disabled) return;
+  held = true;
+  await audio(); // may wait for the user to allow the microphone
+  if (!held) return; // let go meanwhile
+  if (!mic) { held = false; log('no microphone: the floor is not asked for', true); return; }
   talking = true;
   pendingPcm = new Int16Array(0);
   $('ptt').classList.add('held');
   tryAct({ action: 'ptt' });
 }
 function pttUp() {
+  held = false;
   if (!talking) return;
   talking = false;
   $('ptt').classList.remove('held');
@@ -615,8 +630,12 @@ document.addEventListener('keydown', (e) => {
   if (callActive(state)) pttDown(e);
   else if (state.registered && (state.identity || {}).group) groupCall(state.identity.group, 'normal');
 });
-document.addEventListener('keyup', (e) => { if (e.code === 'Space' && !typing(e.target)) pttUp(); });
+document.addEventListener('keyup', (e) => { if (e.code === 'Space') pttUp(); });
+// The talk key may be let go where this page does not see it: the floor is given back when the page loses the focus, is
+// hidden or closed (keepalive: the request outlives the page).
 window.addEventListener('blur', pttUp);
+window.addEventListener('pagehide', pttUp);
+document.addEventListener('visibilitychange', () => { if (document.hidden) pttUp(); });
 
 // ---- Chat ----
 // Messages come from the engine's status (mcdata_inbox received, mcdata_sent sent, mcdata_notifications the

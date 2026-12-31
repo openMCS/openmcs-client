@@ -32,7 +32,19 @@ SESSION_HEALTHCHECK = {"test": ["CMD", "python3", "-c", ("import urllib.request;
                        "interval": "3s", "timeout": "3s", "retries": 30, "start_period": "5s"}
 
 
+def rename_user(generated: Path, client: str, name: str) -> None:
+    """Gives the client's user another name in its service IDs (MCPTT, MCData, MCVideo and MC ID) everywhere in the
+    lab. Its SIP identity and certificates are the container's and stay. Before the lab's first start only."""
+    for file in sorted(generated.glob("*.json")):
+        text = file.read_text()
+        for service in ("mcptt", "mcdata", "mcvideo", "mc"):
+            text = text.replace(f"sip:{client}.{service}@", f"sip:{name}.{service}@")
+        file.write_text(text)
+
+
 def lab_mode(args, compose, generated) -> None:
+    if args.name:
+        rename_user(generated, args.client, args.name)
     service = compose["services"][args.client]
     config = json.loads((generated / f"{args.client}.json").read_text())
     config["media"]["live"] = LIVE
@@ -218,6 +230,8 @@ def main() -> None:
                         " a lab with phones may keep it elsewhere)")
     parser.add_argument("--image", default="openmcx-dispatcher:disp")
     parser.add_argument("--client", default="client-c", help="lab mode: the client that becomes the dispatcher")
+    parser.add_argument("--name", help="lab mode: the name in the dispatcher's service IDs, dispatcher for example"
+                        " (default: the client's); before the lab's first start")
     parser.add_argument("--position", action="store_true", help="position mode, in an MCX Admin lab (client-e's slot)")
     parser.add_argument("--browser-login", action="store_true", help="lab mode: the operator signs in on IdMS's page")
     parser.add_argument("--register-expires", type=int, default=120, help="position mode: SIP registration expiry (s)")

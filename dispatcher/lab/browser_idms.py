@@ -31,6 +31,7 @@ issuer = account["oauth"]["issuer"]
 user = next(u for u in json.loads((lab / "generated" / "site.json").read_text())["users"]
             if u["mcptt_id"] == account["mcptt"]["user_id"])
 # The submit button of OpenMCS's IdMS page, or of Keycloak's (#kc-login).
+USERNAME = "input[name=user], input[name=username]"  # OpenMCS's IdMS, Keycloak
 SUBMIT = "#kc-login, button[type=submit]"
 results = []
 
@@ -65,7 +66,7 @@ with sync_playwright() as p:
     on_idms = page.locator("input[name=password]").is_visible()
     check("BL-02 the browser is on IdMS's own sign-in page", on_idms, page.url)
 
-    page.fill("input[name=username]", user["username"])
+    page.fill(USERNAME, user["username"])
     page.fill("input[name=password]", "not-the-password")
     page.click(SUBMIT)
     # OpenMCS's IdMS sends the browser back refused (RFC 6749 4.1.2.1); Keycloak keeps it on its page, which says so.
@@ -81,14 +82,14 @@ with sync_playwright() as p:
     if not page.url.startswith(issuer):
         page.click("#idms-login button")
         page.wait_for_url(issuer + "/**", timeout=15000)
-    page.fill("input[name=username]", user["username"])
+    page.fill(USERNAME, user["username"])
     page.fill("input[name=password]", user["password"])
     page.click(SUBMIT)
     page.wait_for_url(url + "**", timeout=15000)
     expect(page.locator("#registration")).to_contain_text("registered", timeout=60000)
-    expect(page.locator("#identity")).to_contain_text("signed in at " + host, timeout=10000)
+    expect(page.locator("#identity")).to_contain_text(" at " + host, timeout=10000)
     check("BL-04 signed in on IdMS's page, the dispatcher registers and names the IdMS", True)
-    expect(page.locator("#identity")).to_contain_text(account["mcptt"]["user_id"], timeout=10000)
+    expect(page.locator("#mcptt-id")).to_have_text(account["mcptt"]["user_id"], timeout=10000)
     status = engine_status()
     check("BL-05 the engine exchanged the code, no password", status.get("browser_logins") == 1 and
           status.get("password_logins") == 0 and status.get("authorized") is True, json.dumps(status)[:300])

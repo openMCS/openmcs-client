@@ -1,358 +1,355 @@
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<!-- OpenMCS Licence Information : AGPL-3.0-or-later -->
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>OpenMCS Dispatcher</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="leaflet/leaflet.css">
 <link rel="stylesheet" href="style.css">
-<script src="app.js" defer></script>
 </head>
 <body>
 <header>
-  <h1>OpenMCS Dispatcher</h1>
+  <h1><img src="logo.svg" alt="OpenMCS" width="142" height="40"> Dispatcher</h1>
+  <div id="now"><time id="clock"></time><div><span id="day"></span><span id="place"></span></div></div>
+  <button id="theme" class="plain">Dark screen</button>
+  <div class="pill off" id="registration">offline</div>
   <div id="identity">connecting…</div>
-  <div id="registration" class="pill off">offline</div>
-  <button id="signout" class="plain" hidden>Sign out</button>
+  <button class="plain" hidden="" id="signout">Log Off</button>
 </header>
-<div id="signin" class="gate" hidden>
-  <section>
+<div class="gate" hidden="" id="signin">
+<section>
+<img src="logo.svg" alt="OpenMCS" width="230" height="65">
     <h2>Sign in to this position</h2>
-    <p id="signin-reason" class="error"></p>
-    <p id="signin-error" class="error" role="alert"></p>
-    <form id="idms-login" method="get" action="/api/login/browser" hidden>
-      <p class="note">You sign in on the page of this system's identity management server (IdMS)<span id="idms-host"></span>.</p>
-      <button>Sign in with IdMS</button>
-    </form>
-    <div id="position-login">
-    <form id="login">
-      <label>Login <input name="username" autocomplete="username" required></label>
-      <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-      <button>Sign in</button>
-    </form>
-    <p class="note">Accounts activated here: <span id="accounts">none</span></p>
-    <details id="activation">
-      <summary>Activate an account on this position</summary>
-      <p class="note">Use the activation link MCX Admin issued for the dispatcher account, and the account's password.
+<p class="error" id="signin-reason"></p>
+<p class="error" id="signin-error" role="alert"></p>
+<form action="/api/login/browser" hidden="" id="idms-login" method="get">
+<p class="note">You sign in on the page of this system's identity management server (IdMS)<span id="idms-host"></span>.</p>
+<button>Sign in with IdMS</button>
+</form>
+<div id="position-login">
+<form id="login">
+<label>Login <input autocomplete="username" name="username" required=""/></label>
+<label>Password <input autocomplete="current-password" name="password" required="" type="password"/></label>
+<button>Sign in</button>
+</form>
+<p class="note">Accounts activated here: <span id="accounts">none</span></p>
+<details id="activation">
+<summary>Activate an account on this position</summary>
+<p class="note">Use the activation link MCX Admin issued for the dispatcher account, and the account's password.
         The position gets its own device key and certificate for that account.</p>
-      <form id="activate">
-        <label>Activation link <input name="url" placeholder="https://…/activate/…" required></label>
-        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
-        <button>Activate and sign in</button>
-      </form>
-    </details>
-    </div>
-    <p id="signin-busy" class="note"></p>
-  </section>
+<form id="activate">
+<label>Activation link <input name="url" placeholder="https://…/activate/…" required=""/></label>
+<label>Password <input autocomplete="current-password" name="password" required="" type="password"/></label>
+<button>Activate and sign in</button>
+</form>
+</details>
 </div>
-<div id="incoming" class="banner" hidden>
-  <span id="incoming-text">Incoming call</span>
-  <button id="answer" class="go">Answer</button>
-  <button id="reject" class="stop">Reject</button>
+<p class="note" id="signin-busy"></p>
+</section>
 </div>
+<div class="banner" hidden="" id="incoming">
+<span id="incoming-text">Incoming call</span>
+<button class="go" id="answer">Answer</button>
+<button class="stop" id="reject">Reject</button>
+</div>
+<div id="mic-off" hidden>No microphone: you cannot be heard. Connect it or allow it in the browser, then press the talk key again.</div>
+<div id="sound-off" hidden>Alert sounds are off until you click the page or press a key.</div>
+<div id="notices" role="status"></div>
 <main>
-  <section id="voice">
-    <h2>Voice</h2>
-    <div class="band">
-      <div>
-        <div class="state"><span>Call</span><b id="call-state">idle</b><span>Floor</span><b id="floor-state">–</b></div>
-        <div id="call-failure" class="error"></div>
-        <div id="participants" class="note"></div>
-        <h3>Group</h3>
-        <div class="row"><select id="group-select" aria-label="Group"></select></div>
-        <div class="row">
-          <button data-action="call" data-kind="normal">Group call</button>
-          <button data-action="call" data-kind="imminent" class="warn">Imminent peril</button>
-          <button data-action="call" data-kind="emergency" class="stop">Emergency call</button>
-          <button id="broadcast" data-action="call" data-kind="broadcast">Broadcast call</button>
-        </div>
-        <div class="row"><label title="TS 24.379 clause 10.1.2: the calls above join the selected chat group's call, or start it">
-          <input type="checkbox" id="chat"> chat group (join)</label></div>
-        <h3>Monitored groups</h3>
-        <div id="monitor-note" class="note">Calls on the groups ticked reach this position too; select a group to call it.</div>
-        <div id="monitor-list" class="list"></div>
-        <h3>During the call</h3>
-        <div class="row">
-          <button id="raise-emergency" data-action="priority" data-level="emergency" data-on="true" class="stop" disabled>Raise emergency</button>
-          <button id="raise-imminent" data-action="priority" data-level="imminent" data-on="true" class="warn" disabled>Raise imminent peril</button>
-          <button id="priority-off" disabled>Back to normal</button>
-        </div>
+  <section id="voice" aria-label="Voice">
+    <div id="deck" data-floor="none">
+      <p id="deck-priority" hidden></p>
+      <div class="words" aria-live="polite"><h2 id="deck-title">No call</h2><p id="deck-line"></p></div>
+      <time id="deck-clock" hidden></time>
+      <button class="ptt" disabled="" id="ptt">Push to Talk</button>
+      <div id="meter" aria-hidden="true"></div>
+      <div class="state"><span>Call</span><b id="call-state">idle</b><span>Floor</span><b id="floor-state">–</b></div>
+    </div>
+    <div class="controls">
+      <div id="talkers-box" hidden><h3>Recent talkers</h3>
+      <ol id="talkers"></ol></div>
+      <div class="error" id="call-failure"></div>
+      <div id="during" hidden>
+        <button class="stop wide" data-action="hangup">Hang up</button>
+        <div class="pair"><button class="stop" data-action="priority" data-level="emergency" data-on="true" disabled="" id="raise-emergency">Raise emergency</button><button class="warn" data-action="priority" data-level="imminent" data-on="true" disabled="" id="raise-imminent">Raise imminent peril</button></div>
+        <button disabled="" id="priority-off">Back to normal</button>
+        <div class="note" id="participants"></div>
       </div>
-      <div>
-        <h3>Private call</h3>
-        <form id="private">
-          <div class="row"><input name="target" placeholder="MCPTT ID, e.g. sip:bob.mcptt@mcx.test" required></div>
-          <div class="row"><label><input type="checkbox" name="emergency"> emergency</label>
-            <label><input type="checkbox" name="no_floor"> without floor control</label>
-            <label title="TS 24.379 clause 11.1.1.2.1.1: the server picks a user who activated the alias">
-              <input type="checkbox" name="to_alias"> to a functional alias</label><button>Call</button></div>
-          <div class="row"><select name="urgency" aria-label="Call-back urgency">
-              <option value="low">low</option><option value="normal" selected>normal</option><option value="high">high</option>
-            </select><button type="button" id="callback-request">Request call-back</button></div>
-        </form>
-        <div id="callbacks" class="list"></div>
+      <div id="start">
+        <h3>Group call</h3>
+        <select aria-label="Group" id="group-select"></select>
+        <button data-action="call" data-kind="normal">Group call</button>
+        <div class="pair"><button class="stop" data-action="call" data-kind="emergency">Emergency call</button><button class="warn" data-action="call" data-kind="imminent">Imminent peril</button></div>
+        <div class="row between"><label title="TS 24.379 clause 10.1.2: the calls above join the selected chat group's call, or start it">
+<input id="chat" type="checkbox"/> chat group (join)</label><button data-action="call" data-kind="broadcast" id="broadcast">Broadcast call</button></div>
       </div>
-      <div class="talk">
-        <button id="ptt" class="ptt" disabled>Hold to talk</button>
-        <label class="check"><input type="checkbox" id="speaker" checked> play received audio</label>
-      </div>
-      <div>
-        <div class="row"><button data-action="hangup" class="stop wide">Hang up</button></div>
-        <h3>Emergency alert</h3>
-        <div class="row">
-          <button data-action="alert" data-on="true" class="stop">Send alert</button>
-          <button data-action="alert" data-on="false">Cancel alert</button>
-        </div>
-        <div id="alerts" class="list"></div>
-        <h3>MCData emergency alert</h3>
-        <div class="row">
-          <button data-action="mcdata-alert" data-on="true" class="stop">Send MCData alert</button>
-          <button data-action="mcdata-alert" data-on="false">Cancel</button>
-        </div>
-        <div id="mcdata-alerts" class="list"></div>
-      </div>
+      <label class="check"><input checked="" id="speaker" type="checkbox"/> play received audio</label>
+      <h3>Private call</h3>
+      <form id="private">
+<div class="row"><input aria-label="MCPTT ID" name="target" placeholder="MCPTT ID, e.g. sip:bob.mcptt@mcx.test" required=""/></div>
+<div class="row"><label><input name="emergency" type="checkbox"/> emergency</label>
+<label><input name="no_floor" type="checkbox"/> without floor control</label>
+<label title="TS 24.379 clause 11.1.1.2.1.1: the server picks a user who activated the alias">
+<input name="to_alias" type="checkbox"/> to a functional alias</label><button>Call</button></div>
+<div class="row"><select aria-label="Call-back urgency" name="urgency">
+<option value="low">low</option><option selected="" value="normal">normal</option><option value="high">high</option>
+</select><button id="callback-request" type="button">Request call-back</button></div>
+</form>
     </div>
   </section>
-  <section id="services">
-    <h2>Call services</h2>
-    <div class="band">
-      <div>
+  <section id="work" aria-label="Map, messages and services">
+    <div class="map-bar"><h2>Map</h2><button id="map-all">Show everyone</button><button id="map-toggle" aria-controls="map-box">Hide map</button></div>
+    <div id="map-box"><div id="map"></div><p id="map-empty">No positions reported yet. Ask for them under Location.</p></div>
+    <div id="divider" role="separator" tabindex="0" aria-orientation="horizontal" aria-label="Height of the map" title="Drag to change the height of the map; double-click for the usual one"></div>
+    <div role="tablist" aria-label="Messages and services">
+      <button role="tab" id="tab-messages" aria-controls="panel-messages" aria-selected="true" tabindex="0"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4z"/></svg>Messages <span class="count" hidden></span></button>
+      <button role="tab" id="tab-files" aria-controls="panel-files" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>Files <span class="count" hidden></span></button>
+      <button role="tab" id="tab-calls" aria-controls="panel-calls" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z"/></svg>Call services</button>
+      <button role="tab" id="tab-groups" aria-controls="panel-groups" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 6.500M18 14.500a6 6 0 0 1 3.500 5.500"/></svg>Groups</button>
+      <button role="tab" id="tab-location" aria-controls="panel-location" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s7-6.500 7-12a7 7 0 0 0-14 0c0 5.500 7 12 7 12zM12 11.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5z"/></svg>Location</button>
+      <button role="tab" id="tab-store" aria-controls="panel-store" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16v13H4zM3 4h18v3H3zM9 11h6"/></svg>Message store</button>
+      <button role="tab" id="tab-system" aria-controls="panel-system" aria-selected="false" tabindex="-1"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M16 4.500v5M8 14.500v5"/></svg>System</button><button id="panel-toggle" class="plain" aria-controls="panels" aria-expanded="true">Hide panel</button></div>
+    <div id="panels">
+    <div role="tabpanel" id="panel-messages" aria-labelledby="tab-messages">
+      <div class="boxes">
+      <div class="box">
+        <h3>Send a message</h3>
+        <form id="sds">
+<div class="row">
+<input aria-label="MCData ID (sip:bob.mcdata@mcx.test) or, with group switched on, group ID (sip:operations@mcx.test)" name="target" placeholder="MCData ID (sip:bob.mcdata@mcx.test) or, with group switched on, group ID (sip:operations@mcx.test)" required=""/>
+<label><input name="group" type="checkbox"/> group</label>
+<label title="TS 24.282 clause 9.2.1.1: the server picks a user who activated the alias">
+<input name="to_alias" type="checkbox"/> functional alias</label>
+</div>
+<div class="row"><input aria-label="Message" maxlength="1000" name="text" placeholder="Message" required=""/><button>Send</button></div>
+</form><div class="list" data-empty="No messages yet." id="inbox"></div></div>
+      <div class="box">
+        <h3>Message session</h3>
+        <form id="session">
+<div class="row"><input aria-label="MCData ID, group ID, or MCData IDs separated by spaces for an ad hoc group" name="target" placeholder="MCData ID, group ID, or MCData IDs separated by spaces for an ad hoc group" required=""/></div>
+<div class="row"><select aria-label="Session kind" name="kind">
+<option value="private">one-to-one</option><option value="group">group</option><option value="adhoc">ad hoc group</option>
+</select><select aria-label="Session priority" name="priority">
+<option value="normal">normal</option><option value="imminent">imminent peril</option><option value="emergency">emergency</option>
+</select><button>Open</button></div>
+</form><form id="session-send">
+<div class="row"><input aria-label="Message in the session" maxlength="1000" name="text" placeholder="Message in the session" required=""/>
+<select aria-label="Notification asked" name="disposition">
+<option value="">no notification</option><option value="delivery">delivery</option><option value="read">read</option>
+</select><button disabled="">Send</button></div>
+<div class="row"><button disabled="" id="session-close" type="button">Close</button>
+<button disabled="" id="session-close-all" title="Ends the ad hoc group communication for every participant, where allowed" type="button">Close for all</button></div>
+</form><div class="note" id="session-state"></div><div class="list" id="session-messages"></div></div></div></div>
+    <div role="tabpanel" id="panel-files" aria-labelledby="tab-files" hidden>
+      <div class="boxes">
+      <div class="box wide">
+        <h3>Send a file</h3>
+        <form id="fd">
+<div class="row">
+<input aria-label="MCData ID (sip:bob.mcdata@mcx.test) or, with group switched on, group ID (sip:operations@mcx.test)" name="target" placeholder="MCData ID (sip:bob.mcdata@mcx.test) or, with group switched on, group ID (sip:operations@mcx.test)" required=""/>
+<label><input name="group" type="checkbox"/> group</label>
+<label><input name="to_alias" type="checkbox"/> functional alias</label>
+<label><input name="mandatory" type="checkbox"/> mandatory</label>
+</div>
+<div class="row"><input aria-label="File" name="file" required="" type="file"/><button>Send file</button></div>
+</form><div class="list" data-empty="No files yet." id="files"></div></div></div></div>
+    <div role="tabpanel" id="panel-calls" aria-labelledby="tab-calls" hidden>
+      <div class="boxes">
+      <div class="box">
         <h3>First to answer</h3>
         <form id="fta">
-          <div class="row"><input name="targets" placeholder="two or more MCPTT IDs, separated by spaces, or one functional alias" required></div>
-          <div class="row"><label><input type="checkbox" name="emergency"> emergency</label>
-            <label title="Every user who activated the alias is invited"><input type="checkbox" name="to_alias"> to a functional alias</label>
-            <button>Call</button></div>
-        </form>
-      </div>
-      <div>
+<div class="row"><input aria-label="two or more MCPTT IDs, separated by spaces, or one functional alias" name="targets" placeholder="two or more MCPTT IDs, separated by spaces, or one functional alias" required=""/></div>
+<div class="row"><label><input name="emergency" type="checkbox"/> emergency</label>
+<label title="Every user who activated the alias is invited"><input name="to_alias" type="checkbox"/> to a functional alias</label>
+<button>Call</button></div>
+</form></div>
+      <div class="box">
         <h3>Ad hoc group call</h3>
         <form id="adhoc">
-          <div class="row"><input name="targets" placeholder="MCPTT IDs, separated by spaces" required></div>
-          <div class="row"><select name="kind" aria-label="Ad hoc call kind">
-              <option value="normal">normal</option><option value="broadcast">broadcast</option>
-              <option value="imminent">imminent peril</option><option value="emergency">emergency</option>
-            </select><button>Call</button></div>
-          <div class="row"><input name="change" placeholder="during the call: MCPTT IDs to add or remove"></div>
-          <div class="row"><button id="adhoc-add" type="button" disabled>Add</button>
-            <button id="adhoc-remove" type="button" disabled>Remove</button></div>
-        </form>
-        <div id="adhoc-state" class="note"></div>
-      </div>
-      <div>
-        <h3>Ambient listening</h3>
-        <form id="ambient">
-          <div class="row"><input name="target" placeholder="MCPTT ID" required></div>
-          <div class="row"><select name="kind" aria-label="Ambient listening kind">
-              <option value="remote">listen to the user</option><option value="local">let the user listen</option>
-            </select><button>Start</button></div>
-        </form>
-      </div>
-      <div>
-        <h3>Ask a user to call</h3>
-        <form id="remote">
-          <div class="row"><input name="remote" placeholder="the user who places the call (MCPTT ID)" required></div>
-          <div class="row"><input name="target" placeholder="whom: an MCPTT ID, or a group" required></div>
-          <div class="row"><select name="kind" aria-label="Call kind">
-              <option value="remote-call">private call</option><option value="remote-group-call">group call</option>
-            </select><select name="mode" aria-label="Commencement mode">
-              <option value="">their answer mode</option><option value="auto">automatic</option>
-              <option value="manual">manual</option><option value="force-auto">forced automatic</option>
-            </select></div>
-          <div class="row"><label><input type="checkbox" name="silent"> without telling them</label><button>Ask</button></div>
-        </form>
-        <div id="outcomes" class="list"></div>
-      </div>
-      <div>
+<div class="row"><input aria-label="MCPTT IDs, separated by spaces" name="targets" placeholder="MCPTT IDs, separated by spaces" required=""/></div>
+<div class="row"><select aria-label="Ad hoc call kind" name="kind">
+<option value="normal">normal</option><option value="broadcast">broadcast</option>
+<option value="imminent">imminent peril</option><option value="emergency">emergency</option>
+</select><button>Call</button></div>
+<div class="row"><input aria-label="during the call: MCPTT IDs to add or remove" name="change" placeholder="during the call: MCPTT IDs to add or remove"/></div>
+<div class="row"><button disabled="" id="adhoc-add" type="button">Add</button>
+<button disabled="" id="adhoc-remove" type="button">Remove</button></div>
+</form><div class="note" id="adhoc-state"></div></div>
+      <div class="box">
         <h3>Transfer and forward</h3>
         <form id="transfer">
-          <div class="row"><input name="target" placeholder="to: MCPTT ID" required></div>
-          <div class="row">
-            <button id="transfer-now" type="button" title="The private call in progress, transferred">Transfer</button>
-            <button id="transfer-announce" type="button" title="Hold the call and talk to the target first">Announce</button>
-            <button id="transfer-complete" type="button">Complete</button>
-            <button id="transfer-cancel" type="button">Cancel</button>
-            <button id="forward" type="button" title="The ringing private call, forwarded">Forward</button>
-          </div>
-        </form>
-        <div id="transfer-state" class="note"></div>
-      </div>
-      <div>
+<div class="row"><input aria-label="to: MCPTT ID" name="target" placeholder="to: MCPTT ID" required=""/></div>
+<div class="row">
+<button id="transfer-now" title="The private call in progress, transferred" type="button">Transfer</button>
+<button id="transfer-announce" title="Hold the call and talk to the target first" type="button">Announce</button>
+<button id="transfer-complete" type="button">Complete</button>
+<button id="transfer-cancel" type="button">Cancel</button>
+<button id="forward" title="The ringing private call, forwarded" type="button">Forward</button>
+</div>
+</form><div class="note" id="transfer-state"></div></div>
+      <div class="box">
+        <h3>Ask a user to call</h3>
+        <form id="remote">
+<div class="row"><input aria-label="the user who places the call (MCPTT ID)" name="remote" placeholder="the user who places the call (MCPTT ID)" required=""/></div>
+<div class="row"><input aria-label="whom: an MCPTT ID, or a group" name="target" placeholder="whom: an MCPTT ID, or a group" required=""/></div>
+<div class="row"><select aria-label="Call kind" name="kind">
+<option value="remote-call">private call</option><option value="remote-group-call">group call</option>
+</select><select aria-label="Commencement mode" name="mode">
+<option value="">their answer mode</option><option value="auto">automatic</option>
+<option value="manual">manual</option><option value="force-auto">forced automatic</option>
+</select></div>
+<div class="row"><label><input name="silent" type="checkbox"/> without telling them</label><button>Ask</button></div>
+</form><div class="list" id="outcomes"></div></div>
+      <div class="box">
+        <h3>Ambient listening</h3>
+        <form id="ambient">
+<div class="row"><input aria-label="MCPTT ID" name="target" placeholder="MCPTT ID" required=""/></div>
+<div class="row"><select aria-label="Ambient listening kind" name="kind">
+<option value="remote">listen to the user</option><option value="local">let the user listen</option>
+</select><button>Start</button></div>
+</form></div></div></div>
+    <div role="tabpanel" id="panel-groups" aria-labelledby="tab-groups" hidden>
+      <div class="boxes">
+      <div class="box">
         <h3>Functional aliases</h3>
         <form id="fa">
-          <div class="row"><input name="alias" placeholder="functional alias, e.g. sip:duty-officer.alias@mcx.test" required></div>
-          <div class="row"><select name="service" aria-label="Service of the alias">
-              <option value="mcptt">for calls (MCPTT)</option><option value="mcdata">for data (MCData)</option>
-            </select></div>
-          <div class="row">
-            <button id="fa-activate" type="button">Activate</button>
-            <button id="fa-takeover" type="button" title="Take the alias over from the user who holds it, where allowed">Take over</button>
-            <button id="fa-deactivate" type="button">Deactivate</button>
-          </div>
-        </form>
-        <div id="fa-using" class="note"></div>
-        <div id="fa-list" class="list"></div>
-      </div>
-      <div>
+<div class="row"><input aria-label="functional alias" name="alias" placeholder="functional alias, e.g. sip:duty-officer.alias@mcx.test" required=""/></div>
+<div class="row"><select aria-label="Service of the alias" name="service">
+<option value="mcptt">for calls (MCPTT)</option><option value="mcdata">for data (MCData)</option>
+</select></div>
+<div class="row">
+<button id="fa-activate" type="button">Activate</button>
+<button id="fa-takeover" title="Take the alias over from the user who holds it, where allowed" type="button">Take over</button>
+<button id="fa-deactivate" type="button">Deactivate</button>
+</div>
+</form><div class="note" id="fa-using"></div><div class="list" id="fa-list"></div></div>
+      <div class="box">
         <h3>Regroup</h3>
         <form id="regroup">
-          <div class="row"><select name="kind" aria-label="Regroup kind">
-              <option value="create">groups, preconfigured</option><option value="users">users, preconfigured</option>
-              <option value="temporary">temporary group</option>
-            </select></div>
-          <div class="row"><input name="tgi" placeholder="ID of the new group, e.g. sip:ops-rg-1@mcx.test" required></div>
-          <div class="row"><input name="preconfigured" list="regroup-groups"
-              placeholder="preconfigured group whose configuration it takes"></div>
-          <div class="row"><input name="members" list="regroup-groups" required
-              placeholder="groups (or MCPTT IDs), separated by spaces"></div>
-          <div class="row"><label><input type="checkbox" name="chat" disabled> chat</label>
-            <label><input type="checkbox" name="protected" disabled> protected</label><button>Create</button></div>
-          <datalist id="regroup-groups"></datalist>
-        </form>
-        <div id="regroup-result" class="note"></div>
-        <div id="regroup-list" class="list"></div>
-      </div>
-      <div>
-        <h3>Location</h3>
-        <form id="location">
-          <div class="row"><input name="targets" required
-              placeholder="MCPTT IDs separated by spaces, or one functional alias"></div>
-          <div class="row"><label title="TS 24.379 clause 13.3.3.2: the user who activated the alias">
-              <input type="checkbox" name="to_alias"> functional alias</label>
-            <label title="Ask for a fresh report rather than the last one stored"><input type="checkbox" name="refresh"> fresh</label>
-            <button>Locate</button></div>
-          <div class="row"><input name="periodic" type="number" min="1" max="3600" value="30" aria-label="Report interval in seconds"> s <button id="location-configure" type="button"
-              title="TS 24.379 clause 13.3.2.2: the users report their position at this interval">Set reporting</button></div>
-        </form>
-        <div id="location-result" class="note"></div>
-        <div id="location-list" class="list"></div>
-      </div>
-    </div>
-  </section>
-  <section id="store">
-    <h2>Message store</h2>
-    <div class="band">
-      <div>
-        <h3>Stored objects</h3>
-        <div class="row"><button id="store-sync" class="go">Synchronise</button>
-          <label><input type="checkbox" id="store-only-found"> only search results</label></div>
-        <div id="store-objects" class="list"></div>
-      </div>
-      <div>
-        <h3>Folders</h3>
-        <div class="row"><button id="store-folders">Refresh folders</button></div>
-        <div class="row"><select id="store-folder" aria-label="Folder"></select></div>
-        <form id="store-new-folder">
-          <div class="row"><input name="name" placeholder="new folder name" pattern="[A-Za-z0-9._\-]{1,64}" required>
-            <button>Create</button></div>
-        </form>
-        <div id="store-folder-list" class="list"></div>
-      </div>
-      <div>
-        <h3>Search and upload</h3>
-        <form id="store-search">
-          <div class="row"><input name="criteria" placeholder="e.g. Direction=In flag=\Seen" required><button>Search</button></div>
-        </form>
-        <form id="store-upload">
-          <div class="row"><input type="file" name="file" required><button>Store file</button></div>
-        </form>
-        <div id="store-view" class="note"></div>
-      </div>
-      <div>
-        <h3>Notifications and storage</h3>
-        <div class="row"><button id="store-subscribe">Subscribe</button><button id="store-unsubscribe">Unsubscribe</button></div>
-        <div id="store-channel" class="note"></div>
-        <div class="row"><label><input type="checkbox" id="store-private"> all private</label>
-          <label><input type="checkbox" id="store-group"> all group</label></div>
-        <div class="row"><button id="store-enable">Store my communications</button><button id="store-disable">Stop storing</button></div>
-        <div id="store-last" class="note"></div>
-      </div>
-    </div>
-  </section>
-  <section id="data">
-    <div class="band two">
-      <div>
-        <h2>Messages (SDS)</h2>
-        <form id="sds">
-          <div class="row">
-            <input name="target" placeholder="MCData ID (sip:bob.mcdata@mcx.test) or, with group ticked, group ID (sip:operations@mcx.test)" required>
-            <label><input type="checkbox" name="group"> group</label>
-            <label title="TS 24.282 clause 9.2.1.1: the server picks a user who activated the alias">
-              <input type="checkbox" name="to_alias"> functional alias</label>
-          </div>
-          <div class="row"><input name="text" placeholder="Message" maxlength="1000" required><button>Send</button></div>
-        </form>
-        <div id="inbox" class="list"></div>
-        <h3>SDS session</h3>
-        <form id="session">
-          <div class="row"><input name="target" required
-              placeholder="MCData ID, group ID, or MCData IDs separated by spaces for an ad hoc group"></div>
-          <div class="row"><select name="kind" aria-label="Session kind">
-              <option value="private">one-to-one</option><option value="group">group</option><option value="adhoc">ad hoc group</option>
-            </select><select name="priority" aria-label="Session priority">
-              <option value="normal">normal</option><option value="imminent">imminent peril</option><option value="emergency">emergency</option>
-            </select><button>Open</button></div>
-        </form>
-        <form id="session-send">
-          <div class="row"><input name="text" placeholder="Message in the session" maxlength="1000" required>
-            <select name="disposition" aria-label="Notification asked">
-              <option value="">no notification</option><option value="delivery">delivery</option><option value="read">read</option>
-            </select><button disabled>Send</button></div>
-          <div class="row"><button id="session-close" type="button" disabled>Close</button>
-            <button id="session-close-all" type="button" disabled
-              title="Ends the ad hoc group communication for every participant, where allowed">Close for all</button></div>
-        </form>
-        <div id="session-state" class="note"></div>
-        <div id="session-messages" class="list"></div>
-      </div>
-      <div>
-        <h2>Files (FD)</h2>
-        <form id="fd">
-          <div class="row">
-            <input name="target" placeholder="MCData ID (sip:bob.mcdata@mcx.test) or, with group ticked, group ID (sip:operations@mcx.test)" required>
-            <label><input type="checkbox" name="group"> group</label>
-            <label><input type="checkbox" name="to_alias"> functional alias</label>
-            <label><input type="checkbox" name="mandatory"> mandatory</label>
-          </div>
-          <div class="row"><input type="file" name="file" required><button>Send file</button></div>
-        </form>
-        <div id="files" class="list"></div>
+<div class="row"><select aria-label="Regroup kind" name="kind">
+<option value="create">groups, preconfigured</option><option value="users">users, preconfigured</option>
+<option value="temporary">temporary group</option>
+</select></div>
+<div class="row"><input aria-label="ID of the new group" name="tgi" placeholder="ID of the new group, e.g. sip:ops-rg-1@mcx.test" required=""/></div>
+<div class="row"><input aria-label="preconfigured group whose configuration it takes" list="regroup-groups" name="preconfigured" placeholder="preconfigured group whose configuration it takes"/></div>
+<div class="row"><input aria-label="groups (or MCPTT IDs), separated by spaces" list="regroup-groups" name="members" placeholder="groups (or MCPTT IDs), separated by spaces" required=""/></div>
+<div class="row"><label><input disabled="" name="chat" type="checkbox"/> chat</label>
+<label><input disabled="" name="protected" type="checkbox"/> protected</label><button>Create</button></div>
+<datalist id="regroup-groups"></datalist>
+</form><div class="note" id="regroup-result"></div><div class="list" id="regroup-list"></div></div>
+      <div class="box">
         <h3>Enhanced status</h3>
         <form id="status">
-          <div class="row"><input name="group" placeholder="group ID, e.g. sip:operations@mcx.test" required>
-            <button>Show values</button></div>
-        </form>
-        <div id="status-values" class="list"></div>
-        <div id="statuses" class="list"></div>
+<div class="row"><input aria-label="group ID" name="group" placeholder="group ID, e.g. sip:operations@mcx.test" required=""/>
+<button>Show values</button></div>
+</form><div class="list" id="status-values"></div><div class="list" id="statuses"></div></div></div></div>
+    <div role="tabpanel" id="panel-location" aria-labelledby="tab-location" hidden>
+      <div class="boxes">
+      <div class="box wide">
+        <h3>Locate users</h3>
+        <form id="location">
+<div class="row"><input aria-label="MCPTT IDs separated by spaces, or one functional alias" name="targets" placeholder="MCPTT IDs separated by spaces, or one functional alias" required=""/></div>
+<div class="row"><label title="TS 24.379 clause 13.3.3.2: the user who activated the alias">
+<input name="to_alias" type="checkbox"/> functional alias</label>
+<label title="Ask for a fresh report rather than the last one stored"><input name="refresh" type="checkbox"/> fresh</label>
+<button>Locate</button></div>
+<div class="row"><input aria-label="Report interval in seconds" max="3600" min="1" name="periodic" type="number" value="30"/> s <button id="location-configure" title="TS 24.379 clause 13.3.2.2: the users report their position at this interval" type="button">Set reporting</button></div>
+</form><div class="note" id="location-result"></div><div class="list" data-empty="No positions reported yet." id="location-list"></div></div></div></div>
+    <div role="tabpanel" id="panel-store" aria-labelledby="tab-store" hidden>
+      <div class="boxes">
+      <div class="box">
+<h3>Stored objects</h3>
+<div class="row"><button class="go" id="store-sync">Synchronise</button>
+<label><input id="store-only-found" type="checkbox"/> only search results</label></div>
+<div class="list" id="store-objects"></div>
+</div>
+      <div class="box">
+<h3>Folders</h3>
+<div class="row"><button id="store-folders">Refresh folders</button></div>
+<div class="row"><select aria-label="Folder" id="store-folder"></select></div>
+<form id="store-new-folder">
+<div class="row"><input aria-label="new folder name" name="name" pattern="[A-Za-z0-9._\-]{1,64}" placeholder="new folder name" required=""/>
+<button>Create</button></div>
+</form>
+<div class="list" id="store-folder-list"></div>
+</div>
+      <div class="box">
+<h3>Search and upload</h3>
+<form id="store-search">
+<div class="row"><input aria-label="Search criteria" name="criteria" placeholder="e.g. Direction=In flag=\Seen" required=""/><button>Search</button></div>
+</form>
+<form id="store-upload">
+<div class="row"><input aria-label="File" name="file" required="" type="file"/><button>Store file</button></div>
+</form>
+<div class="note" id="store-view"></div>
+</div>
+      <div class="box">
+<h3>Notifications and storage</h3>
+<div class="row"><button id="store-subscribe">Subscribe</button><button id="store-unsubscribe">Unsubscribe</button></div>
+<div class="note" id="store-channel"></div>
+<div class="row"><label><input id="store-private" type="checkbox"/> all private</label>
+<label><input id="store-group" type="checkbox"/> all group</label></div>
+<div class="row"><button id="store-enable">Store my communications</button><button id="store-disable">Stop storing</button></div>
+<div class="note" id="store-last"></div>
+</div></div></div>
+    <div role="tabpanel" id="panel-system" aria-labelledby="tab-system" hidden>
+      <div class="boxes">
+      <div class="box">
+        <h3>IDs of this position</h3>
+        <div class="state"><span>Calls (MCPTT ID)</span><b id="mcptt-id"></b><span>Data (MCData ID)</span><b id="mcdata-id"></b></div>
+      </div>
+      <div class="box">
         <h3>IP connectivity</h3>
         <form id="ipcon">
-          <div class="row"><input name="target" required placeholder="MCData ID (sip:bob.mcdata@mcx.test) or functional alias">
-            <label title="TS 24.282 clause 20.2.1: the server picks a user who activated the alias">
-              <input type="checkbox" name="to_alias"> functional alias</label><button>Connect</button></div>
-        </form>
-        <form id="ipcon-ping">
-          <div class="row"><input name="address" required placeholder="the other end's address in the tunnel, e.g. 10.77.0.1"
-              pattern="\d{1,3}(\.\d{1,3}){3}">
-            <input name="count" type="number" min="1" max="100" value="3" aria-label="Echoes">
-            <input name="size" type="number" min="0" max="1400" value="32" aria-label="Bytes per echo">
-            <button disabled>Ping</button></div>
-          <div class="row"><button id="ipcon-close" type="button" disabled>Disconnect</button></div>
-        </form>
-        <div id="ipcon-state" class="note"></div>
-        <div id="ipcon-pings" class="list"></div>
-      </div>
+<div class="row"><input aria-label="MCData ID (sip:bob.mcdata@mcx.test) or functional alias" name="target" placeholder="MCData ID (sip:bob.mcdata@mcx.test) or functional alias" required=""/>
+<label title="TS 24.282 clause 20.2.1: the server picks a user who activated the alias">
+<input name="to_alias" type="checkbox"/> functional alias</label><button>Connect</button></div>
+</form><form id="ipcon-ping">
+<div class="row"><input aria-label="the other end's address in the tunnel" name="address" pattern="\d{1,3}(\.\d{1,3}){3}" placeholder="the other end's address in the tunnel, e.g. 10.77.0.1" required=""/>
+<input aria-label="Echoes" max="100" min="1" name="count" type="number" value="3"/>
+<input aria-label="Bytes per echo" max="1400" min="0" name="size" type="number" value="32"/>
+<button disabled="">Ping</button></div>
+<div class="row"><button disabled="" id="ipcon-close" type="button">Disconnect</button></div>
+</form><div class="note" id="ipcon-state"></div><div class="list" id="ipcon-pings"></div></div>
+      <div class="box">
+        <h3>Alert sounds</h3>
+        <div class="row"><label>Volume <input type="range" id="sound-volume" min="20" max="100" step="5"></label><button id="sound-test">Test the alarm</button></div><p class="note">Set the alarm well above the noise of the room, at least 10 dB(A), and test it here. It can be turned down, not off.</p></div>
+      <div class="box">
+        <h3>Log</h3>
+        <ol id="log"></ol></div>
+      <div class="box wide" id="soon">
+        <h3>Coming soon</h3>
+        <div class="row"><button disabled="" title="Coming soon">Remote affiliation</button><button disabled="" title="Coming soon">Video</button><button disabled="" title="Coming soon">Call recording</button><button disabled="" title="Coming soon">Operator handoff</button></div></div></div></div>
     </div>
   </section>
-  <section id="soon">
-    <h2>Coming soon</h2>
-    <p class="note">Not in this version. The dispatcher uses only what the OpenMCS servers already offer.</p>
-    <button disabled title="Coming soon">Remote affiliation</button>
-    <button disabled title="Coming soon">Video</button>
-    <button disabled title="Coming soon">Call recording</button>
-    <button disabled title="Coming soon">Map</button>
-    <button disabled title="Coming soon">Operator handoff</button>
-    <h2>Log</h2>
-    <ol id="log"></ol>
-  </section>
+  <aside id="watch" aria-label="Alerts and monitored groups">
+    <div id="watch-alerts">
+      <h3>Emergency alert</h3>
+      <button id="silence" class="stop" hidden>Silence the alarm</button>
+      <div class="list" data-empty="No alerts." id="alerts"></div>
+      <div class="pair"><button class="stop" data-action="alert" data-on="true">Send alert</button><button data-action="alert" data-on="false">Cancel alert</button></div>
+      <h3>MCData emergency alert</h3>
+      <div class="list" data-empty="No alerts." id="mcdata-alerts"></div>
+      <div class="pair"><button class="stop" data-action="mcdata-alert" data-on="true">Send MCData alert</button><button data-action="mcdata-alert" data-on="false" aria-label="Cancel MCData alert" title="Cancel MCData alert">Cancel</button></div>
+    </div>
+    <div>
+        <h3>Missed calls <span class="count" id="missed-count" hidden></span></h3>
+        <div class="list" data-empty="No missed calls." id="missed"></div></div>
+    <div>
+        <h3>Call-backs</h3>
+        <div class="list" data-empty="Nobody has asked for a call-back." id="callbacks"></div></div>
+    <div>
+        <h3>Monitored groups</h3>
+        <div class="note" id="monitor-note">Calls on the groups switched on reach this position too; select a group to call it.</div><div class="list" id="monitor-list"></div></div>
+  </aside>
 </main>
+<script src="leaflet/leaflet.js"></script>
+<script src="sounds.js"></script>
+<script src="map.js"></script>
+<script src="notices.js"></script>
+<script src="layout.js"></script>
+<script src="app.js"></script>
 </body>
 </html>

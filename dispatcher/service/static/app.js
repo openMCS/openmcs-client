@@ -9,7 +9,7 @@ const RATE = 16000, FRAME = 320; // the engine's live audio: 16 kHz s16le, 20 ms
 
 function log(text) {
   const li = document.createElement('li');
-  li.textContent = new Date().toLocaleTimeString() + '  ' + text;
+  li.textContent = localTime(new Date(), { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + '  ' + text;
   $('log').prepend(li);
   while ($('log').children.length > 100) $('log').lastChild.remove();
 }
@@ -17,6 +17,7 @@ function log(text) {
 async function post(url, body, json = true) {
   const res = await fetch(url, {
     method: 'POST',
+    keepalive: body.action === 'release',
     headers: json ? { 'Content-Type': 'application/json', 'X-Dispatcher': '1' } : { 'X-Dispatcher': '1' },
     body: json ? JSON.stringify(body) : body,
   });
@@ -220,7 +221,7 @@ function renderLocation(s) {
     const where = c ? c.latitude.toFixed(5) + ', ' + c.longitude.toFixed(5) : 'no coordinate';
     item(list, who + (r.emergency ? ' (emergency)' : ''), [where, r.functional_alias ? 'as ' + r.functional_alias : '',
       r.serving_ecgi ? 'cell ' + r.serving_ecgi : '', r.timestamp || ''].filter(Boolean).join(' · '),
-      c ? [['Map', '', 'https://www.openstreetmap.org/?mlat=' + c.latitude + '&mlon=' + c.longitude + '#map=16/' + c.latitude + '/' + c.longitude]] : []);
+      c ? [['Show on map', '', () => showOnMap(who)], ['OpenStreetMap', '', 'https://www.openstreetmap.org/?mlat=' + c.latitude + '&mlon=' + c.longitude + '#map=16/' + c.latitude + '/' + c.longitude]] : []);
   }
   const r = s.location_last_result;
   text($('location-result'), r && r.action ? 'Location ' + r.action + ': ' + r.status + (r.warning ? ' · ' + r.warning : '') : '');
@@ -264,14 +265,17 @@ function renderMonitor(s) {
     const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: on });
     box.disabled = on && s.call_group === g && (s.call_state || 'idle') !== 'idle'; // the call's group stays
     box.onchange = () => act({ action: 'monitor', groups: box.checked ? [...monitored, g] : monitored.filter((m) => m !== g) });
-    label.append(box, ' ' + g);
+    const name = document.createElement('span');
+    rich(name, g);
+    label.append(box, name);
     div.append(label);
+    div.dataset.state = st.priority === 'emergency' || alerts.length ? 'emergency' : on ? 'on' : 'off';
     const detail = [on ? (affiliations[g] === 'affiliated' ? 'affiliated' : affiliations[g] ? affiliations[g] : 'not affiliated') : '',
       st.priority && st.priority !== 'normal' ? st.priority : '', alerts.length ? 'emergency alert: ' + alerts.join(', ') : '',
       s.call_group === g && (s.call_state || 'idle') !== 'idle' ? 'in the call now' : ''].filter(Boolean).join(' · ');
     if (detail) {
       const small = document.createElement('small');
-      small.textContent = detail;
+      rich(small, detail);
       if (st.priority === 'emergency' || alerts.length) small.className = 'error';
       div.append(small);
     }
@@ -280,13 +284,30 @@ function renderMonitor(s) {
   if (!groups.length) item(list, 'No other group', 'the user profile names no other group');
 }
 function text(el, value) { el.textContent = value; }
+// Words with addresses in them: a user or group of the operator's own domain is shown by name (sip:, the service and the
+// domain are kept in the text, unseen, and shown as the title).
+function rich(el, words) {
+  const own = ((state.identity || {}).user || '').split('@')[1] || '';
+  el.replaceChildren();
+  let at = 0;
+  for (const m of String(words).matchAll(/(sips?:)([^\s@,;:]+?)((?:\.(?:mcptt|mcdata|mcvideo|alias))?@)([A-Za-z0-9.-]*[A-Za-z0-9])/g)) {
+    const span = document.createElement('span'), part = (value, unseen) => { const e = document.createElement(unseen ? 'i' : 'span'); e.textContent = value; span.append(e); };
+    span.className = 'who';
+    span.title = m[0];
+    const mine = m[4] === own;
+    part(m[1], mine); part(m[2]); part(m[3], mine); part(m[4], mine);
+    el.append(String(words).slice(at, m.index), span);
+    at = m.index + m[0].length;
+  }
+  el.append(String(words).slice(at));
+}
 function item(list, title, detail, buttons = []) {
   const div = document.createElement('div');
   div.className = 'item';
   const b = document.createElement('div');
-  b.textContent = title;
+  rich(b, title);
   div.append(b);
-  if (detail) { const s = document.createElement('small'); s.textContent = detail; div.append(s); }
+  if (detail) { const s = document.createElement('small'); rich(s, detail); div.append(s); }
   if (buttons.length) {
     const row = document.createElement('div');
     row.className = 'row';
@@ -333,7 +354,7 @@ function renderGroups(current, groups, regroups) {
   select.replaceChildren(...list.map((g) => {
     const option = document.createElement('option');
     option.value = g;
-    option.textContent = g + (regroups && regroups[g] ? ' (regroup)'
+    option.textContent = (sameDomain(g) ? nameOf(g) : g) + (regroups && regroups[g] ? ' (regroup)'
       : groups && !groups.includes(g) ? ' (no longer in your profile)' : '');
     option.selected = g === current;
     return option;
@@ -343,13 +364,16 @@ function renderGroups(current, groups, regroups) {
 
 function render(s) {
   state = s;
-  if (renderSession(s.session || {})) return;
+  if (renderSession(s.session || {})) { layoutSignedOut(); return; }
   const id = s.identity || {};
-  const operator = s.session.operator && s.session.operator !== id.user ? s.session.operator + ' · ' : '';
-  // The IdMS the operator signed in at (sign-in on IdMS's page).
-  text($('identity'), operator + (id.user || '?') +
-    (id.mcdata_user && id.mcdata_user !== id.user ? ' · ' + id.mcdata_user : '') +
-    (s.session.idms ? ' · signed in at ' + s.session.idms : ''));
+  // The operator by name, once if the name is the same in every service; the full IDs on hover and in the System tab.
+  // With sign-in on IdMS's page, the IdMS too.
+  const ids = [id.user, id.mcdata_user].filter(Boolean);
+  const names = s.session.operator ? [nameOf(s.session.operator)] : [...new Set(ids.map(nameOf))];
+  text($('identity'), 'Signed in as ' + (names.map((name) => name[0].toUpperCase() + name.slice(1)).join(', ') || '?') + (s.session.idms ? ' at ' + s.session.idms : ''));
+  $('identity').title = [...new Set(ids)].join('\n');
+  text($('mcptt-id'), id.user || 'none');
+  text($('mcdata-id'), id.mcdata_user || 'none');
   renderGroups(id.group, s.profile_groups, s.regroups);
   $('group-select').disabled = $('group-select').options.length < 2 || (s.call_state || 'idle') !== 'idle';
   const reg = $('registration');
@@ -371,9 +395,9 @@ function render(s) {
   const owner = s.floor_owner && s.floor_owner !== id.user ? s.floor_owner : '';
   const busy = call === 'active' && !talking && !!owner && s.floor_state !== 'HasPermission';
   $('ptt').classList.toggle('busy', busy);
-  if (!talking) $('ptt').textContent = busy ? 'Floor busy · ' + owner.replace(/^sips?:/, '').split('@')[0].replace(/\.mcptt$/, '') + ' is talking' : 'Hold to talk';
+  if (!talking) $('ptt').textContent = busy ? 'Floor busy · ' + owner.replace(/^sips?:/, '').split('@')[0].replace(/\.mcptt$/, '') + ' is talking' : 'Push to Talk';
   $('incoming').hidden = call !== 'ringing';
-  text($('incoming-text'), 'Incoming ' + (s.call_type || '') + ' call' + (s.private_peer ? ' from ' + s.private_peer : '') +
+  rich($('incoming-text'), 'Incoming ' + (s.call_type || '') + ' call' + (s.private_peer ? ' from ' + s.private_peer : '') +
     aliasesOfCall(s));
 
   const alerts = $('alerts');
@@ -385,6 +409,7 @@ function render(s) {
     const shownFor = s.alerts_group;
     const cancel = () => act({ action: 'alert', on: false, user: who, group: shownFor });
     const others = who !== id.user ? [['Cancel', '', cancel]] : [];
+    if (positions(s).has(who)) others.unshift(['Show on map', '', () => showOnMap(who)]);
     item(alerts, 'Emergency alert: ' + who, '', others);
   }
   // The call in progress raised to emergency or imminent peril, or brought back (TS 24.379 clause 10.1.1.2.1.3).
@@ -410,7 +435,7 @@ function render(s) {
 
   // The conference event package of the call (TS 24.379 clause 10.1.3.2): who is connected.
   const participants = s.conference_participants || [];
-  text($('participants'), call === 'active' && participants.length ? 'In the call: ' + participants.join(', ') : '');
+  rich($('participants'), call === 'active' && participants.length ? 'In the call: ' + participants.join(', ') : '');
   // MCData emergency alerts by group (TS 24.282 clause 16.2): another user's can be cancelled, with the right to.
   const mcdataAlerts = $('mcdata-alerts');
   mcdataAlerts.replaceChildren();
@@ -469,7 +494,8 @@ function render(s) {
   }
   for (const f of [...(s.mcdata_files_sent || [])].reverse())
     item(files, 'sent: ' + (f.name || 'file') + ' (' + (f.bytes || 0) + ' bytes)', 'to ' + (f.target || '?') + (f.status ? ' — ' + f.status : ''));
-  if (!talking) $('ptt').classList.toggle('talking', false);
+  renderMap(s);
+  layout(s);
 }
 
 // The event stream carries this browser's session as it was when the stream opened, so it
@@ -483,28 +509,42 @@ function connect() {
 }
 
 // ---- audio ----
-let ctx, socket, mic, talking = false, playAt = 0;
+// held: the talk key is down; talking: the floor was asked for, and is given back when the key is let go.
+let ctx, socket, mic, opening = null, held = false, talking = false, playAt = 0;
 let pending = new Int16Array(0);
 
 async function audio() {
-  if (ctx) return;
-  ctx = new AudioContext({ sampleRate: RATE });
-  socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/audio');
-  socket.binaryType = 'arraybuffer';
-  socket.onmessage = (e) => play(new Int16Array(e.data));
-  socket.onclose = () => { ctx.close(); ctx = null; log('audio closed'); };
+  if (!opening) opening = openAudio().finally(() => { opening = null; });
+  return opening;
+}
+async function openAudio() {
+  if (!ctx) {
+    const c = ctx = new AudioContext({ sampleRate: RATE });
+    socket = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/audio');
+    socket.binaryType = 'arraybuffer';
+    socket.onmessage = (e) => play(new Int16Array(e.data));
+    // Without the socket nothing the operator says is heard: the floor is given back.
+    socket.onclose = () => { pttUp(); c.close(); ctx = null; mic = null; log('audio closed'); };
+  }
+  if (mic) return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     await ctx.audioWorklet.addModule('mic-worklet.js');
-    mic = new AudioWorkletNode(ctx, 'mic');
-    ctx.createMediaStreamSource(stream).connect(mic);
-    mic.port.onmessage = (e) => { if (talking) capture(e.data); };
+    const node = new AudioWorkletNode(ctx, 'mic');
+    ctx.createMediaStreamSource(stream).connect(node);
+    node.port.onmessage = (e) => { if (talking) capture(e.data); };
+    // The microphone or headset unplugged, or its permission withdrawn: opened again at the next press.
+    stream.getAudioTracks()[0].onended = () => { pttUp(); mic = null; $('mic-off').hidden = false; log('microphone lost'); };
+    mic = node;
+    $('mic-off').hidden = true;
   } catch (e) {
+    $('mic-off').hidden = false;
     log('microphone unavailable: ' + e.message);
   }
 }
 
 function capture(samples) {
+  meter(samples);
   const next = new Int16Array(pending.length + samples.length);
   next.set(pending);
   for (let i = 0; i < samples.length; i++) next[pending.length + i] = Math.max(-1, Math.min(1, samples[i])) * 0x7fff;
@@ -517,10 +557,11 @@ function capture(samples) {
 }
 
 function play(pcm) {
-  if (!$('speaker').checked || !pcm.length) return;
+  if (!$('speaker').checked || !pcm.length || !ctx) return;
   const buffer = ctx.createBuffer(1, pcm.length, RATE);
   const data = buffer.getChannelData(0);
   for (let i = 0; i < pcm.length; i++) data[i] = pcm[i] / 0x8000;
+  meter(data);
   const source = ctx.createBufferSource();
   source.buffer = buffer;
   source.connect(ctx.destination);
@@ -531,19 +572,24 @@ function play(pcm) {
 
 async function pttDown(e) {
   e.preventDefault();
-  if ($('ptt').disabled || talking) return;
-  await audio();
+  if ($('ptt').disabled || held) return;
+  held = true;
+  if (!mic) $('ptt').textContent = 'Opening the microphone…';
+  await audio(); // may wait for the operator to allow the microphone
+  if (!held) return; // let go meanwhile
+  if (!mic) { pttUp(); log('no microphone: the floor is not asked for'); return; }
   talking = true;
   pending = new Int16Array(0);
-  $('ptt').classList.add('talking');
-  $('ptt').textContent = 'Talking… release to stop';
+  $('ptt').textContent = 'Keep holding…'; // layout() says when the floor is granted
   act({ action: 'ptt' });
 }
 function pttUp() {
+  if (held && !talking) $('ptt').textContent = 'Push to Talk';
+  held = false;
   if (!talking) return;
   talking = false;
   $('ptt').classList.remove('talking');
-  $('ptt').textContent = 'Hold to talk';
+  $('ptt').textContent = 'Push to Talk';
   act({ action: 'release' });
 }
 
@@ -761,10 +807,15 @@ gate($('login'), '/api/login', ['username', 'password']);
 gate($('activate'), '/api/activate', ['url', 'password']);
 $('signout').onclick = () => post('/api/logout', {}).then(connect).catch((err) => log('error: ' + err.message));
 const ptt = $('ptt');
-ptt.addEventListener('pointerdown', pttDown);
+ptt.addEventListener('pointerdown', (e) => { ptt.setPointerCapture(e.pointerId); pttDown(e); });
 ptt.addEventListener('pointerup', pttUp);
-ptt.addEventListener('pointerleave', pttUp);
+ptt.addEventListener('lostpointercapture', pttUp);
 ptt.addEventListener('pointercancel', pttUp);
 document.addEventListener('keydown', (e) => { if (e.code === 'Space' && e.target === document.body && !e.repeat) pttDown(e); });
-document.addEventListener('keyup', (e) => { if (e.code === 'Space' && e.target === document.body) pttUp(); });
+document.addEventListener('keyup', (e) => { if (e.code === 'Space') pttUp(); });
+// The talk key may be let go where this page does not see it: the floor is given back when the page loses the focus, is
+// hidden or closed (keepalive: the request outlives the page).
+window.addEventListener('blur', pttUp);
+window.addEventListener('pagehide', pttUp);
+document.addEventListener('visibilitychange', () => { if (document.hidden) pttUp(); });
 connect();

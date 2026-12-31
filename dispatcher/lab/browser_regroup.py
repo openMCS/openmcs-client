@@ -12,6 +12,7 @@ import json
 import sys
 from pathlib import Path
 
+from browser_tabs import open_tab
 from playwright.sync_api import expect, sync_playwright
 
 lab = Path(sys.argv[1])
@@ -37,6 +38,7 @@ with sync_playwright() as p:
     page.goto(url)
     expect(page.locator("#registration")).to_contain_text("registered", timeout=30000)
     # A group regroup needs its preconfigured group; a temporary group has none, but may be chat or protected.
+    open_tab(page, "regroup")
     page.fill("#regroup input[name=tgi]", north.replace("-north@", "-regroup-9@"))
     page.fill("#regroup input[name=members]", north + " " + south)
     page.click("#regroup button")
@@ -52,10 +54,10 @@ with sync_playwright() as p:
     page.click("#regroup button")
     entry = page.locator("#regroup-list .item", has_text=temp)
     expect(entry).to_be_visible(timeout=25000)
-    expect(page.locator("#group-select option", has_text=temp + " (regroup)")).to_have_count(1)
+    expect(page.locator(f"#group-select option[value='{temp}']", has_text="(regroup)")).to_have_count(1)
     entry.locator("button", has_text="Delete").click()
     expect(entry).to_have_count(0, timeout=25000)
-    expect(page.locator("#group-select option", has_text=temp)).to_have_count(0)
+    expect(page.locator(f"#group-select option[value='{temp}']")).to_have_count(0)
     check("BRW-16 a temporary group formed from the page, offered in the group picker, deleted", True)
     # And a group regroup with its preconfigured group, removed from its list entry.
     rg = north.replace("-north@", "-regroup-9@")
