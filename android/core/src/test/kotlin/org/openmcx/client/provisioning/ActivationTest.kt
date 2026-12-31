@@ -109,7 +109,8 @@ class ActivationTest {
         val security = ClientConfig.parse(Activation.bundle(with(initial), "p", "erin", "s").toString()).security!!
         assertEquals("https://kms", security.kmsUri)
         assertEquals("https://http-proxy:8443/gms/org.openmobilealliance.groups", security.gmsUri)
-        assertFalse(security.protectMedia || security.protectFloor || security.kmsViaProxy)
+        assertFalse(security.protectMedia || security.kmsViaProxy)
+        assertEquals(null, security.protectFloor) // as the group documents say
         // Without an initial configuration: the package's kms endpoint; without either, no KMS settings.
         val endpoints = Json.parseToJsonElement(pkg.toString().replace("\"gms\":\"https://http-proxy:8443/gms\"",
             "\"gms\":\"https://http-proxy:8443/gms\",\"kms\":\"https://kms:8443\"")).jsonObject

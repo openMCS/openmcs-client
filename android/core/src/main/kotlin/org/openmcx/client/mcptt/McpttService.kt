@@ -770,7 +770,25 @@ class McpttService(
     }
 
     internal val protectedMedia get() = client.config.security?.protectMedia == true
-    internal val protectedFloor get() = client.config.security?.protectFloor == true
+
+    /**
+     * Whether the floor control of [call] is protected (TS 33.180 §9.4.2): `security.protect_floor` when the configuration
+     * sets it, for every call; else a private call's as its media, and a group call's as its group document says (TS 24.481
+     * §7.2.4.2; a regroup's is its preconfigured group's), as the server applies it per group. An ad hoc group has no
+     * document: only the configuration protects its. Outside a call (a pre-established session's control channel): as the
+     * selected group's, as the Linux client.
+     */
+    internal fun protectedFloor(call: Call?): Boolean {
+        val security = client.config.security ?: return false
+        security.protectFloor?.let { return it }
+        val group = when (call?.type) {
+            null -> services.state.value.selectedGroup
+            CallType.PREARRANGED, CallType.CHAT -> call.groupId
+            CallType.ADHOC -> null
+            else -> return security.protectMedia
+        }
+        return group != null && regroups.configurationOf(group)?.protectFloor == true
+    }
 
     /** The packet keys of a call whose speech is in the clear: floor control under the CSK when it is protected. */
     /** TS 24.379 §4.4.2 warning 136 (format with the host). */
@@ -933,6 +951,7 @@ class McpttService(
      * speech under its [pck] (7.4), a group call's under its [gmk] (7.3).
      */
     internal fun protection(pck: KeyMessage?, localInitiator: Boolean, gmk: KeyMessage?, call: Call): CallProtection? {
+        val protectedFloor = protectedFloor(call)
         val csk = client.cskOf(McService.MCPTT).takeIf { protectedFloor }
         if (protectedFloor && csk == null) throw CallError("no MCPTT CSK for protected floor control")
         return when {

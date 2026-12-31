@@ -696,7 +696,7 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
                 if (Stun.isStun(raw)) { stun(IceStream.CONTROL, 1, raw, packet.socketAddress as InetSocketAddress); continue }
                 val media = call?.media
                 // TS 24.380 §13.3.3: protected, a packet that does not authenticate is dropped, never read in the clear.
-                val clear = if (!svc.protectedFloor) raw else controlKeys()?.unprotectControl(raw)
+                val clear = if (!svc.protectedFloor(call)) raw else controlKeys()?.unprotectControl(raw)
                 if (clear == null) { event("control channel: packet failed authentication, dropped"); continue }
                 runCatching {
                     if (McpcMessage.isMcpc(clear)) McpcMessage.decode(clear)?.let { control(it) }
@@ -709,7 +709,7 @@ class McpttPreSession internal constructor(private val svc: McpttService) {
     private suspend fun send(message: McpcMessage) {
         val r = remote ?: return
         val clear = message.encode()
-        val data = if (!svc.protectedFloor) clear else controlKeys()?.protectControl(clear)
+        val data = if (!svc.protectedFloor(call)) clear else controlKeys()?.protectControl(clear)
             ?: return event("control: $message not sent: no usable floor key")
         val to = selectedRemote(r)
         withContext(Dispatchers.IO) { ports?.floor?.send(DatagramPacket(data, data.size, InetSocketAddress(to.address, to.floorPort))) }

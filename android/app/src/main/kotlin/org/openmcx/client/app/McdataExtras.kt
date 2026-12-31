@@ -32,6 +32,9 @@ object McdataExtras {
     /** The regroups using a preconfigured group this client was told of (TS 24.282 §23.2.1.3, §23.2.1.4). */
     @Volatile var regroups: org.openmcx.client.mcdata.McdataRegroups? = null
         private set
+    /** Interworking Security Data with an LMR interworking function (TS 29.582 §17.3). */
+    @Volatile var securityData: org.openmcx.client.mcdata.SecurityDataService? = null
+        private set
     /** The last control of communications storage (§21.3.2.2) and its answer. */
     val storageControl = kotlinx.coroutines.flow.MutableStateFlow<StorageControlResult?>(null)
     @Volatile private var client: McxClient? = null
@@ -54,6 +57,7 @@ object McdataExtras {
         client.mcdataRegroupGroups = notices::constituents
         client.handlers.add(notices)
         regroups = notices
+        securityData = org.openmcx.client.mcdata.SecurityDataService(mcdata.userId, mcdata.psi) { client.event(it) }.also { client.handlers.add(it) }
         // TS 24.282 §14.2.1: the operational values come from the group document at the GMS (TS 24.481 §6.3.3).
         enhancedStatus = EnhancedStatusService(sds) { group ->
             val token = client.tokens?.accessToken ?: throw IllegalStateException("not signed in")
@@ -71,6 +75,10 @@ object McdataExtras {
     /** TS 24.282 §23.2.1.1, §23.2.1.2, §23.3.1.1: ask for a regroup or its removal. */
     suspend fun regroup(regroup: org.openmcx.client.mcdata.McdataRegroup) =
         (regroups ?: throw IllegalStateException("MCData not provisioned")).request(client!!, regroup)
+
+    /** TS 29.582 §17.3.1: an opaque LMR security payload to a user behind an interworking function, or the function itself. */
+    suspend fun sendSecurityData(target: String, message: org.openmcx.client.mcdata.InterworkingSecurityData) =
+        (securityData ?: throw IllegalStateException("MCData not provisioned")).send(client!!, target, message)
 
     /**
      * TS 24.282 §21.3.2.2: enable or disable the storage of this user's private and group communications (all, or the
@@ -103,6 +111,6 @@ object McdataExtras {
 
     fun stop() {
         store?.stop()
-        ipcon = null; enhancedStatus = null; store = null; client = null; storageControl.value = null; regroups = null
+        ipcon = null; enhancedStatus = null; store = null; client = null; storageControl.value = null; regroups = null; securityData = null
     }
 }

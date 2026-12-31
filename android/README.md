@@ -92,6 +92,9 @@ tests/scenarios.py a1               # S1-S11; results in lab/run/a1/android-scen
 lab/androidlab.py down a1                   # logs the phones off first, then removes the lab and lab/run/a1 (--keep keeps it)
 ```
 
+`create --iwf` makes a lab with an interworking function to TETRA instead: client-a calls the terminals of a FlowStation
+base station (the tetra repository's `docs/tutorial-tetra-to-android.md`).
+
 The whole set of scenarios, each unit on a fresh lab with a summary: `tools/regress.py` ([docs/REGRESSION.md](docs/REGRESSION.md)).
 
 In the lab, `client-a` is alice, `client-b` is bob and `client-c` is client-c. All three are members of

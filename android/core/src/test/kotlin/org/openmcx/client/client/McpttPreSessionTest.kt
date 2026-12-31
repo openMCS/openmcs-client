@@ -337,7 +337,7 @@ class McpttPreSessionTest {
         assertTrue(lab.service.preSession.usable)
     }
 
-    private val protectedMedia = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},"""
+    private val protectedMedia = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true, "protect_floor": false},"""
 
     /**
      * End-to-end security over the session (TS 33.180 §7.2, §7.5): the session's speech is offered RTP/SAVP; a private

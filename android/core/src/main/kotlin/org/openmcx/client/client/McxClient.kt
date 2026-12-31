@@ -319,7 +319,7 @@ class McxClient(
 
     /**
      * Whether [service] has key management: MCVideo whenever the configuration names a KMS (as before); MCPTT when it
-     * protects media or floor control or its service configuration asks for XML protection (TS 24.379 clause 7.2.2
+     * protects media or floor control, or leaves floor control to the group documents, or its service configuration asks for XML protection (TS 24.379 clause 7.2.2
      * step 3: the CSK with the service authorisation "if either confidentiality protection is enabled ... or integrity
      * protection is enabled", as the Linux client); MCData when it protects payloads, signalling or authenticates
      * payloads, or its service configuration asks for XML protection (TS 24.282 clause 6.6: the MCData client signs and
@@ -329,9 +329,23 @@ class McxClient(
         val security = config.security ?: return false
         return when (service) {
             McService.MCVIDEO -> config.mcvideo != null
-            McService.MCPTT -> config.mcptt != null && (security.protectMedia || security.protectFloor || protection.required(service))
+            McService.MCPTT -> config.mcptt != null && (security.protectMedia || security.protectFloor != false || protection.required(service))
             McService.MCDATA -> config.mcdata?.let { it.protectPayload || it.protectSignalling || it.authenticatePayload } == true ||
                 (config.mcdata != null && protection.required(service))
+        }
+    }
+
+    /**
+     * The keys of [service] before its authorisation. Where only a group document could ask for them (MCPTT with nothing
+     * but `protect_floor` left open), a KMS that fails does not keep the user from the service: it is authorised without a
+     * CSK, and a call on a group whose floor control is protected is refused.
+     */
+    private suspend fun provisionOwnKeys(service: McService, token: String) {
+        val security = config.security
+        val required = service != McService.MCPTT || security == null || security.protectMedia || security.protectFloor == true || protection.required(service)
+        if (required) return provisionKeys(service, token)
+        try { provisionKeys(service, token) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+            event("${service.name}: no keys, groups with protected floor control cannot be called: ${e.message}")
         }
     }
 
@@ -1871,7 +1885,7 @@ class McxClient(
         setPhase("registering-for-migration")
         val token = requireToken()
         dropCsk(service)
-        if (keyed(service)) provisionKeys(service, token)
+        if (keyed(service)) provisionOwnKeys(service, token)
         val primary = migration.primaryId
         val index = migration.profileIndex
         val info = when (service) {
@@ -2089,7 +2103,7 @@ class McxClient(
         setPhase("authorising-${service.name.lowercase()}")
         val token = tokens?.accessToken ?: throw IllegalStateException("no access token")
         val answerMode = answerModeOf(service)
-        if (keyed(service)) provisionKeys(service, token)
+        if (keyed(service)) provisionOwnKeys(service, token)
         // TS 24.379, TS 24.281 and TS 24.282 clause 7.2.2 step 3: the CSK goes to the server with each authorisation,
         // in application/mikey, a renewal's a new one ([renewalCsk]).
         val renewal = serviceState(service).authorised && (authEtags[service] != null || serviceState(service).byRegister)
@@ -2109,7 +2123,7 @@ class McxClient(
             event("${service.name}: the server no longer holds this client's service authorisation (412)")
             authEtags.remove(service)
             bindingLost(service)
-            if (keyed(service)) { csks.remove(service); cskUploads.remove(service); provisionKeys(service, token) }
+            if (keyed(service)) { csks.remove(service); cskUploads.remove(service); provisionOwnKeys(service, token) }
             request = serviceRequest(service, "PUBLISH", "poc-settings", parts()).also { it.headers.add("Expires", "4294967295") }
             response = ua.send(request)
         }

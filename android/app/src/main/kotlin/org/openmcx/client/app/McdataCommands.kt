@@ -20,7 +20,7 @@ import org.openmcx.client.mcdata.sendAdhoc
 internal object McdataCommands {
     val NAMES = setOf("ipcon", "ipcon-ping", "ipcon-status", "sds-status", "sds-status-values", "sds-status-received",
         "msgstore-ctrl", "msgstore", "sds-adhoc", "mcdata-adhoc-determine", "mcdata-gdd-subscribe", "mcdata-gdd-resubscribe", "mcdata-gdd-unsubscribe", "mcdata-gdd",
-        "mcdata-regroup")
+        "mcdata-regroup", "mcdata-intersd", "mcdata-intersd-received")
 
     suspend fun execute(cmd: String, args: List<String>): Any = when (cmd) {
         // TS 24.282 §20.2.1: ipcon <MCData ID> | ipcon fa=<functional alias> | ipcon close
@@ -92,6 +92,19 @@ internal object McdataCommands {
                 users = list.takeIf { args.getOrNull(3)?.startsWith("users=") == true }.orEmpty()))
             JSONObject().put("action", args[0]).put("regroup", args[1]).put("status", r.status).put("warning", r.warning ?: "")
         }
+        // TS 29.582 §17.3.1: mcdata-intersd <MCData ID> <hex payload> [network=tetra|p25|none]; §17.3.2: the received ones
+        "mcdata-intersd" -> {
+            val network = args.getOrNull(2) ?: "network=tetra"
+            require(args.size in 2..3 && Regex("([0-9a-fA-F]{2})+").matches(args[1]) && network in setOf("network=tetra", "network=p25", "network=none")) {
+                "usage: mcdata-intersd <MCData ID> <hex payload> [network=tetra|p25|none]" }
+            val r = McdataExtras.sendSecurityData(args[0], org.openmcx.client.mcdata.InterworkingSecurityData(
+                org.openmcx.client.mcdata.ExternalNetwork.entries.firstOrNull { "network=${it.name.lowercase()}" == network },
+                args[1].chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
+            JSONObject().put("target", args[0]).put("status", r.status).put("warning", r.warning ?: "")
+        }
+        "mcdata-intersd-received" -> JSONArray(McdataExtras.securityData?.received?.value.orEmpty().map { d ->
+            JSONObject().put("from", d.from).put("network", d.network?.name?.lowercase() ?: JSONObject.NULL)
+                .put("payload", d.payload.joinToString("") { "%02x".format(it) }) })
         // TS 24.282 §8.2.7: mcdata-gdd-subscribe <group> [fetch], mcdata-gdd-resubscribe <group>, mcdata-gdd-unsubscribe <group>,
         // mcdata-gdd (the data of each group)
         "mcdata-gdd-subscribe" -> JSONObject().put("status", procedures().gddSubscribe(args[0], fetch = "fetch" in args.drop(1)).status)

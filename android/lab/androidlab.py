@@ -20,6 +20,8 @@ redroid containers as the MC UEs, each running the Android client.
     lab/androidlab.py admin-activate m1 client-a --user p1   # a new user in MCX Admin, activated on the phone from its code
     lab/androidlab.py admin-activate m1 --user p2 --qr       # the same for a phone the lab does not drive: shows its QR code
     lab/androidlab.py down a1               # the containers and lab/run/a1 (--keep keeps the directory)
+    lab/androidlab.py create --name t1 --iwf   # client-a beside a TETRA base station and its terminals (the openMCX tetra
+                                            # repository's docs/tutorial-tetra-to-android.md); with --phone-device: a phone
     lab/androidlab.py create --name n1 --pre-established --nat-client client-a   # client-a behind a NAT router (nat_client)
 
 The server side comes from OpenMCS's own fixture generator (tools/prepare-prearranged-test.py),
@@ -152,7 +154,7 @@ def provisioning(ref: dict, site: dict, role: str, debug: bool, fd: dict | None 
         "media": {"port_range": [20000, 20400], "amr_wb_mode": 2},
     }
     if mcdata:
-        bundle["mcdata"] = {"user_id": mcdata["user_id"], "psi": mcdata["service_uri"], "groups": [mcdata["group_id"]],
+        bundle["mcdata"] = {"user_id": mcdata["user_id"], "psi": mcdata["service_uri"], "groups": list(dict.fromkeys([mcdata["group_id"], *mcdata.get("groups", [])])),
                             "max_payload_size_sds_cplane_bytes": 1000, "tdu1_seconds": 10,
                             # MCData functional aliases (TS 24.282 clause 22): those whose MCData user list names this user.
                             "functional_aliases": [fa["id"] for fa in site.get("functional_aliases", [])
@@ -490,6 +492,33 @@ def nat_routes(name: str) -> None:
         print(f"{role}: behind the NAT router {nat['router']} ({nat['address']}); routes: {out.stdout.strip()}")
 
 
+def interworking_fixture(openmcx: Path, fixture: Path) -> None:
+    """The lab with an interworking function to a TETRA system (openmcs-server config/lab-iwf.json, compose.iwf.yaml and
+    compose.brew.yaml) in the form of the fixture generator's: generated/ and compose.json. The TETRA base station runs on
+    the host and connects to the IWF's port 15000 on the loopback address."""
+    generated = fixture / "generated"
+    fixture.mkdir(parents=True)
+    subprocess.run([sys.executable, str(openmcx / "tools/provision.py"), "--input", str(openmcx / "config/lab-iwf.json"),
+                    "--brew", "--output", str(generated)], check=True)
+    files = [word for name in ("compose", "compose.iwf", "compose.brew")
+             for word in ("-f", str(openmcx / f"docker/compose/{name}.yaml"))]
+    merged = json.loads(subprocess.run([*compose_bin(openmcx), *files, "config", "--format", "json"], check=True,
+                                       capture_output=True, text=True).stdout)
+    # The names compose gives by the project, which is the lab's at "up".
+    merged.pop("name", None)
+    for kind in ("networks", "volumes"):
+        merged[kind] = {name: {} for name in merged.get(kind) or {}}
+    for service in merged["services"].values():
+        for volume in service.get("volumes", []):
+            if volume["type"] == "bind":
+                volume["source"] = (volume["source"].replace(str(openmcx / "config/generated"), str(generated))
+                                    .replace(str(openmcx / "artifacts"), str(fixture / "artifacts")))
+    (fixture / "artifacts").mkdir()
+    if (openmcx / "artifacts/speech").is_dir():  # what the Linux client talks
+        shutil.copytree(openmcx / "artifacts/speech", fixture / "artifacts/speech")
+    (fixture / "compose.json").write_text(json.dumps(merged, indent=2) + "\n")
+
+
 def create(args) -> None:
     openmcx = Path(args.openmcx).resolve()
     lab = RUNS / args.name
@@ -596,7 +625,16 @@ def create(args) -> None:
     # Further options of the fixture generator, as given (e.g. --private-services for a conformance lab whose peers need
     # the private call service rights); recorded in lab.json.
     command += list(args.fixture_arg or [])
-    subprocess.run(command, check=True)
+    if args.iwf:
+        # client-a is the Android client, client-b stays the C++ mcx-client; media in the clear, floor control protected
+        # (the group document's <protect-floor-control-signalling>), so every client needs the KMS.
+        interworking_fixture(openmcx, fixture)
+        args.protected, args.reference_client, args.server_image = True, ["client-b"], "openmcx:0.1"
+        if set(phones) - {"client-a"}:
+            sys.exit("--iwf: the phone is client-a")
+    else:
+        subprocess.run(command, check=True)
+    roles = ["client-a"] if args.iwf else CLIENTS
     generated = fixture / "generated"
     compose = json.loads((fixture / "compose.json").read_text())
     site = json.loads((generated / "site.json").read_text())
@@ -699,7 +737,7 @@ def create(args) -> None:
         users = [json.loads((generated / f"{r}.json").read_text())["mcdata"]["user_id"] for r in (phones or CLIENTS)]
         fd = file_distribution(fixture, compose, users, args.fd_max_bytes, args.fd_availability_seconds, args.file_transfer_timeout_ms)
         site = json.loads((generated / "site.json").read_text())
-    for role in CLIENTS:
+    for role in roles:
         ref = json.loads((generated / f"{role}.json").read_text())
         bundle = lab / "provisioning" / role
         bundle.mkdir(parents=True)
@@ -841,10 +879,10 @@ def create(args) -> None:
                 "chat": args.chat, "broadcast": args.broadcast, "regroup": args.regroup, "private_services": args.private_services,
                 "pre_established": args.pre_established, "mcdata_pre_established": args.mcdata_pre_established,
                 "mcvideo_pre_established": args.mcvideo_pre_established, "mcdata_lab_hooks": args.mcdata_lab_hooks,
-                "reference_clients": args.reference_client or [], "client_image": args.client_image,
+                "reference_clients": (args.reference_client or []) + (["iwf"] if args.iwf else []), "iwf": args.iwf, "client_image": args.client_image,
                 "admin": args.admin, "admin_image": args.admin_image, "keycloak": args.keycloak,
                 "mcptt_server": mcptt_server_name(compose["services"]), "fixture_args": args.fixture_arg or [],
-                "clients": [] if args.phones_only else [c for c in CLIENTS if c not in phones and c not in (args.reference_client or [])]}
+                "clients": [] if args.phones_only else [c for c in roles if c not in phones and c not in (args.reference_client or [])]}
     if nat_clients:
         meta_doc["nat_clients"] = nat_clients
     if phones:
@@ -1292,6 +1330,9 @@ def main() -> None:
     c.add_argument("--reference-client", action="append", choices=["client-c", "client-d"],
                    help="keep this client of the fixture: the C++ mcx-client, as a further party beside the phones")
     c.add_argument("--client-image", help="the mcx-client image for --reference-client (linux/tools/build-image of openmcs-client, flag --server)")
+    c.add_argument("--iwf", action="store_true",
+                   help="the lab with an interworking function to a TETRA system (TS 23.283): client-a the Android client, "
+                        "a TETRA base station on the host connects with Brew (images openmcx:0.1, openmcx-client:0.1, openmcx-iwf:0.1)")
     c.add_argument("--fixture-arg", action="append", metavar="ARG",
                    help="a further option for openmcs-server tools/prepare-prearranged-test.py, as given (repeat; "
                         "write --fixture-arg=--private-services)")

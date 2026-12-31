@@ -277,12 +277,14 @@ data class ClientConfig(
     /**
      * The KMS (TS 33.180 5.3), the Key Parameters wire profile agreed for the deployment (E.6), and
      * whether media (SRTP) and transmission control (SRTCP under the CSK) are protected.
+     * [protectFloor] (`protect_floor`) applies to every MCPTT and MCVideo call when it is set. Null, when it is not: each
+     * MCPTT group call's floor control as its group document says (TS 24.481 §7.2.4.2), a private call's as its media.
      */
     data class Security(
         val kmsUri: String, val messageType: Int, val algorithm: Int, val keyParametersIei: Int, val encryptedPayloadIei: Int,
         /** TS 33.180 table 8.5.4.2-2: the profile's code of DP_AES_256_GCM, if it names one ([WireProfile.algorithm256]). */
         val algorithm256: Int?,
-        val protectMedia: Boolean, val protectFloor: Boolean,
+        val protectMedia: Boolean, val protectFloor: Boolean?,
         /** The GMS's identity (`…/org.openmobilealliance.groups`), which signs the GMKs; its XCAP root precedes that. */
         val gmsUri: String? = null,
         /**
@@ -393,7 +395,7 @@ data class ClientConfig(
                             code.intOrNull?.takeIf { value -> !code.isString && value in 0..255 }
                                 ?: throw ConfigError("key_parameter_profile.algorithm_256 must be an octet")
                         },
-                        it.bool("protect_media", false), it.bool("protect_floor", false), it.optStr("gms_uri"),
+                        it.bool("protect_media", false), if ("protect_floor" in it) it.bool("protect_floor", false) else null, it.optStr("gms_uri"),
                         (it["mikey_clock_skew_s"] as? JsonPrimitive)?.let { skew ->
                             skew.longOrNull?.takeIf { value -> !skew.isString && value in 0..0xffffffffL }
                                 ?: throw ConfigError("mikey_clock_skew_s must be a number of seconds")

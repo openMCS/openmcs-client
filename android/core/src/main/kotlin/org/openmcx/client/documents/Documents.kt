@@ -176,7 +176,9 @@ data class GroupDocument(val uri: String, val members: List<String>, val service
                          /** TS 24.481 §7.2.4.2, §7.2.8: the group's permitted and mandatory geographic areas (TS 24.379 §9.2.1.7.3). */
                          val areas: GroupAreas = GroupAreas(), val type: String = "prearranged", val preconfiguredUseOnly: Boolean = false,
                          val userPriorities: Map<String, Int> = emptyMap(), val temporaryConstituents: List<String> = emptyList(),
-                         val regroupedInto: List<String> = emptyList()) {
+                         val regroupedInto: List<String> = emptyList(),
+                         /** <protect-floor-control-signalling> (TS 24.481 §7.2.4.2; TS 33.180 §9.4.2). */
+                         val protectFloor: Boolean = false) {
     val chat get() = type == "chat"
     val mcptt get() = services.any { it.endsWith("icsi.mcptt") }
     /** TS 24.481 §7.2.2: the MCData services are told apart ("….mcdata.sds", "….mcdata.fd"). */
@@ -204,6 +206,7 @@ data class GroupDocument(val uri: String, val members: List<String>, val service
                 uri = service.getAttribute("uri"),
                 members = entries.map { it.getAttribute("uri") },
                 services = service.descendants("service").map { it.getAttribute("enabler") }.toSet(),
+                protectFloor = service.descendants("protect-floor-control-signalling").firstOrNull()?.text()?.trim() in setOf("true", "1"),
                 protectMedia = service.descendants("protect-media").firstOrNull()?.text() == "true",
                 fd = fd,
                 type = type,

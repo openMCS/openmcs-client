@@ -192,7 +192,7 @@ class McpttCallTypesTest {
     @Test
     fun aGroupKeyUnavailableIsReported() {
         val log = EventLog()
-        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true, "protect_floor": false},""",
             groups = "\"$group\"", log = log)
         lab.service.groupKeyUnavailable("sip:other@mcx.test", "key subscription refused 403")
         assertTrue(log.last(500).none { "group key unavailable" in it })
@@ -211,7 +211,7 @@ class McpttCallTypesTest {
     fun aGroupKeyFailureBeforeTheSelectionIsReportedOnTheSelection() {
         val log = EventLog()
         val temporary = "sip:operations-temp-4@mcx.test"
-        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true, "protect_floor": false},""",
             groups = "\"$group\"", log = log)
         lab.service.groupKeyUnavailable(temporary, "key subscription ended (terminated;reason=noresource)")
         assertTrue(log.last(500).none { "group key unavailable for $temporary" in it })
@@ -385,7 +385,7 @@ class McpttCallTypesTest {
      */
     @Test
     fun protectedFirstToAnswerWithoutAValidPckIsReleased() = runBlocking {
-        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true, "protect_floor": false},""",
             answer = { r -> ok(r, McpttInfo(sessionType = "first-to-answer", calledPartyId = carol)) })
         val failed = runCatching { lab.service.firstToAnswerCall(listOf(bob, carol)) }.exceptionOrNull()
         assertTrue("$failed", failed is CallError && failed.message!!.contains("PCK refused"))
@@ -414,7 +414,7 @@ class McpttCallTypesTest {
         val pck = org.openmcx.client.security.KeyMessage(ByteArray(16) { 3 }, ByteArray(16) { 4 }, 0x10000051, org.openmcx.client.security.Mikey.nowNtp())
         var redirects = 1
         var receivers = "<KmsUri>kms.unknown</KmsUri><KmsUri>kms.b</KmsUri>"
-        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true},""",
+        val lab = start(security = """"security": {"kms_uri": "https://kms:8443", "key_parameter_profile": {}, "protect_media": true, "protect_floor": false},""",
             statusFor = { r -> if (r.method == "INVITE" && r.to.tag == null && redirects-- > 0) 488 else null },
             refusal = { krr(receivers) },
             answer = { r ->
@@ -1337,6 +1337,44 @@ class McpttCallTypesTest {
         assertNull(second.adhocEmergency)
         assertEquals("normal", normal.priority)
         lab.service.hangup(normal, releaseAll = false)
+        lab.client.stop()
+    }
+
+    /**
+     * Whether a call's floor control is protected (TS 33.180 §9.4.2), as the Linux client decides it: `protect_floor` for
+     * every call when set; else the group document's <protect-floor-control-signalling> (TS 24.481 §7.2.4.2) for a group
+     * call, the media's protection for a private one, nothing for an ad hoc one; outside a call the selected group's.
+     */
+    @Test fun floorProtectionPerCall() {
+        val lab = start()
+        fun security(settings: String) {
+            val parsed = config(security = """"security": {"kms_uri": "https://kms", "key_parameter_profile": {}$settings},""").security
+            ClientConfig::class.java.getDeclaredField("security").apply { isAccessible = true }.set(lab.client.config, parsed)
+        }
+        fun document(uri: String, protect: String) = org.openmcx.client.documents.GroupDocument.parse(
+            """<group xmlns="urn:oma:xml:poc:list-service"><list-service uri="$uri"><list/>$protect</list-service></group>""")
+        val element = "protect-floor-control-signalling xmlns=\"urn:3gpp:ns:mcpttGroupInfo:1.0\""
+        val guarded = "sip:guarded@mcx.test"; val open = "sip:open@mcx.test"; val plain = "sip:plain@mcx.test"
+        val documents = mapOf(guarded to document(guarded, "<$element>true</protect-floor-control-signalling>"),
+            open to document(open, "<$element>false</protect-floor-control-signalling>"), plain to document(plain, ""))
+        McxClient::class.java.getDeclaredField("groupDocuments").apply { isAccessible = true }.set(lab.client, documents)
+        fun protected(type: CallType, group: String? = null) = lab.service.protectedFloor(org.openmcx.client.mcptt.Call(1, type, true, bob, group))
+        security("")
+        assertTrue(protected(CallType.PREARRANGED, guarded))
+        assertTrue(protected(CallType.CHAT, guarded))
+        assertFalse(protected(CallType.PREARRANGED, open))
+        assertFalse(protected(CallType.PREARRANGED, plain))
+        assertFalse(protected(CallType.PREARRANGED, "sip:unknown@mcx.test"))
+        assertFalse(protected(CallType.PRIVATE))
+        assertFalse(protected(CallType.ADHOC))
+        security(""", "protect_media": true""")
+        assertTrue(protected(CallType.PRIVATE))
+        assertFalse(protected(CallType.PREARRANGED, open))
+        assertFalse(protected(CallType.ADHOC))
+        security(""", "protect_floor": false, "protect_media": true""")
+        assertFalse(protected(CallType.PREARRANGED, guarded) || protected(CallType.PRIVATE))
+        security(""", "protect_floor": true""")
+        assertTrue(protected(CallType.PREARRANGED, open) && protected(CallType.PRIVATE) && protected(CallType.ADHOC))
         lab.client.stop()
     }
 }
