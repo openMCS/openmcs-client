@@ -492,13 +492,13 @@ def nat_routes(name: str) -> None:
         print(f"{role}: behind the NAT router {nat['router']} ({nat['address']}); routes: {out.stdout.strip()}")
 
 
-def interworking_fixture(openmcx: Path, fixture: Path) -> None:
-    """The lab with an interworking function to a TETRA system (openmcs-server config/lab-iwf.json, compose.iwf.yaml and
+def interworking_fixture(openmcx: Path, fixture: Path, source: Path) -> None:
+    """The lab with an interworking function to a TETRA system ([source]: openmcs-server config/lab-iwf.json, compose.iwf.yaml and
     compose.brew.yaml) in the form of the fixture generator's: generated/ and compose.json. The TETRA base station runs on
     the host and connects to the IWF's port 15000 on the loopback address."""
     generated = fixture / "generated"
     fixture.mkdir(parents=True)
-    subprocess.run([sys.executable, str(openmcx / "tools/provision.py"), "--input", str(openmcx / "config/lab-iwf.json"),
+    subprocess.run([sys.executable, str(openmcx / "tools/provision.py"), "--input", str(source),
                     "--brew", "--output", str(generated)], check=True)
     files = [word for name in ("compose", "compose.iwf", "compose.brew")
              for word in ("-f", str(openmcx / f"docker/compose/{name}.yaml"))]
@@ -628,7 +628,7 @@ def create(args) -> None:
     if args.iwf:
         # client-a is the Android client, client-b stays the C++ mcx-client; media in the clear, floor control protected
         # (the group document's <protect-floor-control-signalling>), so every client needs the KMS.
-        interworking_fixture(openmcx, fixture)
+        interworking_fixture(openmcx, fixture, Path(args.iwf_input or openmcx / "config/lab-iwf.json").resolve())
         args.protected, args.reference_client, args.server_image = True, ["client-b"], "openmcx:0.1"
         if set(phones) - {"client-a"}:
             sys.exit("--iwf: the phone is client-a")
@@ -1333,6 +1333,8 @@ def main() -> None:
     c.add_argument("--iwf", action="store_true",
                    help="the lab with an interworking function to a TETRA system (TS 23.283): client-a the Android client, "
                         "a TETRA base station on the host connects with Brew (images openmcx:0.1, openmcx-client:0.1, openmcx-iwf:0.1)")
+    c.add_argument("--iwf-input", metavar="JSON", help="with --iwf: this lab description instead of openmcs-server config/lab-iwf.json "
+                                                       "(for example with client-a on IMS AKA)")
     c.add_argument("--fixture-arg", action="append", metavar="ARG",
                    help="a further option for openmcs-server tools/prepare-prearranged-test.py, as given (repeat; "
                         "write --fixture-arg=--private-services)")
