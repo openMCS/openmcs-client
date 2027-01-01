@@ -285,16 +285,16 @@ function renderMonitor(s) {
 }
 function text(el, value) { el.textContent = value; }
 // Words with addresses in them: a user or group of the operator's own domain is shown by name (sip:, the service and the
-// domain are kept in the text, unseen, and shown as the title).
+// domain are kept in the text, unseen, and shown as the title), its first letter drawn as a capital (style.css).
 function rich(el, words) {
   const own = ((state.identity || {}).user || '').split('@')[1] || '';
   el.replaceChildren();
   let at = 0;
   for (const m of String(words).matchAll(/(sips?:)([^\s@,;:]+?)((?:\.(?:mcptt|mcdata|mcvideo|alias))?@)([A-Za-z0-9.-]*[A-Za-z0-9])/g)) {
     const span = document.createElement('span'), part = (value, unseen) => { const e = document.createElement(unseen ? 'i' : 'span'); e.textContent = value; span.append(e); };
-    span.className = 'who';
-    span.title = m[0];
     const mine = m[4] === own;
+    span.className = mine ? 'who own' : 'who';
+    span.title = m[0];
     part(m[1], mine); part(m[2]); part(m[3], mine); part(m[4], mine);
     el.append(String(words).slice(at, m.index), span);
     at = m.index + m[0].length;
@@ -370,7 +370,7 @@ function render(s) {
   // With sign-in on IdMS's page, the IdMS too.
   const ids = [id.user, id.mcdata_user].filter(Boolean);
   const names = s.session.operator ? [nameOf(s.session.operator)] : [...new Set(ids.map(nameOf))];
-  text($('identity'), 'Signed in as ' + (names.map((name) => name[0].toUpperCase() + name.slice(1)).join(', ') || '?') + (s.session.idms ? ' at ' + s.session.idms : ''));
+  text($('identity'), 'Signed in as ' + (names.join(', ') || '?') + (s.session.idms ? ' at ' + s.session.idms : ''));
   $('identity').title = [...new Set(ids)].join('\n');
   text($('mcptt-id'), id.user || 'none');
   text($('mcdata-id'), id.mcdata_user || 'none');
@@ -395,7 +395,7 @@ function render(s) {
   const owner = s.floor_owner && s.floor_owner !== id.user ? s.floor_owner : '';
   const busy = call === 'active' && !talking && !!owner && s.floor_state !== 'HasPermission';
   $('ptt').classList.toggle('busy', busy);
-  if (!talking) $('ptt').textContent = busy ? 'Floor busy · ' + owner.replace(/^sips?:/, '').split('@')[0].replace(/\.mcptt$/, '') + ' is talking' : 'Push to Talk';
+  if (!talking) $('ptt').textContent = busy ? 'Floor busy · ' + nameOf(owner) + ' is talking' : 'Push to Talk';
   $('incoming').hidden = call !== 'ringing';
   rich($('incoming-text'), 'Incoming ' + (s.call_type || '') + ' call' + (s.private_peer ? ' from ' + s.private_peer : '') +
     aliasesOfCall(s));

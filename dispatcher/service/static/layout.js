@@ -5,7 +5,9 @@
 'use strict';
 // The page around the forms: the talk panel's colour and words, the tabs and their counts, the clock, and what is to be
 // heard (sounds.js). app.js calls layout() at the end of each render.
-const nameOf = (uri) => String(uri || '').replace(/^sips?:/, '').split('@')[0].replace(/\.(mcptt|mcdata|alias)$/, '');
+// The name of a user or group from its address, with a capital first letter as in the phones' app.
+const nameOf = (uri) => String(uri || '').replace(/^sips?:/, '').split('@')[0].replace(/\.(mcptt|mcdata|mcvideo|alias)$/, '')
+  .replace(/^./, (c) => c.toUpperCase());
 const PRIORITY_WORDS = { emergency: 'Emergency', imminent: 'Imminent peril' };
 const ASKING = /^(PendingRequest|Queued)$/;
 const sameDomain = (uri) => uri.split('@')[1] === ((latest.identity || state.identity || {}).user || '').split('@')[1];
