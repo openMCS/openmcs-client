@@ -236,6 +236,8 @@ button.wide.stop { background: var(--main); color: var(--on-main); }
 input:not([type]), input[type=password], input[type=number], select { border-color: var(--edge); }
 .who i { display: none; }
 .who { font-weight: 500; }
+.who.own > span { display: inline-block; }
+.who.own > span::first-letter { text-transform: uppercase; }
 
 .map-bar { position: absolute; z-index: 5; top: .625rem; right: .625rem; padding: 0; }
 .map-bar h2 { display: none; }
