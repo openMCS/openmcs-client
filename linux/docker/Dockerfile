@@ -9,7 +9,7 @@
 # /client and the needed openmcx-server files under /openmcx-server.
 
 ARG DEV_IMAGE=openmcx-dev:0.7
-ARG RUNTIME_BASE=ubuntu:26.04@sha256:da6fc2be547864451aa253836dd926da33623312df4a9a243e35dc877c378a78
+ARG RUNTIME_BASE=ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 # The Ubuntu release of RUNTIME_BASE and of the development image (24.04 or 26.04): the library package names differ.
 ARG UBUNTU=26.04
 
@@ -36,14 +36,16 @@ RUN --mount=type=cache,id=openmcx-ccache,target=/ccache \
 FROM ${RUNTIME_BASE} AS openmcx-client
 ARG UBUNTU
 ENV DEBIAN_FRONTEND=noninteractive
+# The security updates since the base image was made; pebble (a service manager of that image, not a package) is not
+# used here.
 RUN case "$UBUNTU" in \
       24.04) libs="libxml2 libopenh264-7" ;; \
       26.04) libs="libxml2-16 libopenh264-8" ;; \
       *) echo "no package list for Ubuntu $UBUNTU (24.04 or 26.04)" >&2; exit 1 ;; \
     esac \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl python3 \
+    && apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends ca-certificates curl python3 \
        libcurl4t64 libssl3t64 libuuid1 libopencore-amrwb0 libvo-amrwbenc0 $libs \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* /usr/bin/pebble
 COPY --from=build /build/mcx-client.stripped /usr/local/bin/mcx-client
 COPY openmcx-server/tools/healthcheck.py /healthcheck.py
 COPY LICENSE NOTICE /usr/share/doc/openmcx-client/
